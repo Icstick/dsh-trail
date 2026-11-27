@@ -112,7 +112,8 @@ dsh-trail init [--force] 写一份配置样例
 ```
 
 每一件都对着真 Host 验过，清单和证据在 [docs/state.md](docs/state.md)；daemon 那一层的设计、边界和
-实测记录在 [docs/daemon-plan.md](docs/daemon-plan.md)。
+实测记录在 [docs/daemon-plan.md](docs/daemon-plan.md)。文档怎么分、哪份什么时候算数，见
+[docs/README.md](docs/README.md)。
 
 两格并排：`dsh-trail open <会话A> <会话B>`。
 
