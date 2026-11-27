@@ -483,3 +483,34 @@ steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1
 ### 测试与数字
 
 302 个单测，全绿（比上一批 298 多 4 条：队列编辑三条、死分支清理一条）。
+## 第十二批（2026-11-27 19:12）：死字段清空，以及推送前那遍审计
+
+### completionsKind 清零
+
+上一批删了分支，这一批把字段本身删掉：`bottom` / `session-completions` / `commands-run` /
+`session-view` 四处赋值，加五个测试 fixture。唯一一条只断言字段的测试，改成断言补全**返回什么**——
+那才是它本来在测的事。
+
+`grep completionsKind src test` 现在是零命中。
+
+### 推送前把 20 个提交过了一遍
+
+`origin/master` 是 `3d864df`（Mikage Yuki，雪那边的那条），到 HEAD 共 20 个提交。逐个看过，判定：
+
+| 判据 | 结论 |
+|---|---|
+| 增量 | 20/20 都是净增量，插入 2988 行 / 删除 438 行 |
+| 回退 | 无。删除只有三处，都有理由：`ui/layout.mjs` 零调用、`cli/shared.mjs` 合并、`ui/text-utils.mjs` 移到 `render/` |
+| 重复 | 无。没有同一问题被修两次，也没有 revert |
+| 半成品 | 无。`console.log` 全部在 `verify/` 与 `cli/` 的正常输出里 |
+| 说明 | 除一条纯文档提交外，每个都有正文写清「为什么」和「怎么验的」——真 TUI、live Host、从 `app.asar` 读 schema |
+
+### 身份
+
+这个仓里出现过三个名字：**Mikage Akari**（早期 DSH agent 与 ChatGPT 窗口里的 Codex 共用同一个默认身份）、
+**Mikage Yuki**（雪）。从 `5168ca9` 起，DSH 侧的提交用内联身份
+`Akari (DSH) <akari+dsh@arknights-prts>`，仓库配置没动，提交后 `git log -1 --format='%an <%ae>'` 核过。
+
+### 附带修的一处
+
+`README.md` 末尾少一个换行（`43cdca7` 顺手删掉的），补回来了。
