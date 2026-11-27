@@ -1,0 +1,7 @@
+# Display names for this repository. Git reads this for log/shortlog/blame, so
+# the chain reads as one author without rewriting any commit.
+#
+# The DSH agent window committed twice as "Akari (DSH)" while every other commit
+# from the same machine used "Mikage Akari"; they are the same hand, so they
+# display as one. Mikage Yuki is a different machine and stays as it is.
+Mikage Akari <akari@arknights-prts>  Akari (DSH) <akari+dsh@arknights-prts>
