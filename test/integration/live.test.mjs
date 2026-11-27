@@ -19,8 +19,10 @@ const rpcFor = () => {
 
 const firstSession = async rpc => {
   const listed = await rpc('session/list', { _request: {} })
-  const items = listed?.items ?? []
-  assert.ok(items.length > 0, 'Host reports no sessions')
+  // A subagent Session cannot be followed by bare id: it answers session/agent-busy
+  // and wants its parent's durable address. They sort first, so filter them out.
+  const items = (listed?.items ?? []).filter(item => item.origin !== 'subagent')
+  assert.ok(items.length > 0, 'Host reports no top-level sessions')
   // Prefer an idle Session: a running one can be slow to hand over a snapshot,
   // which made this suite fail whenever the machine happened to be busy.
   const chosen = items.find(item => item.running === false) ?? items[0]

@@ -5,3 +5,6 @@
 # from the same machine used "Mikage Akari"; they are the same hand, so they
 # display as one. Mikage Yuki is a different machine and stays as it is.
 Mikage Akari <akari@arknights-prts>  Akari (DSH) <akari+dsh@arknights-prts>
+# One commit was made with a name typed on the command line instead of the repo
+# config. Same author, same machine: display it as one.
+Mikage Akari <akari@arknights-prts>  dsh-trail agent <akari@arknights-prts>
