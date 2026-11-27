@@ -4,6 +4,7 @@ import { renderUserText } from '../render/text.mjs'
 import { paletteOf } from './palette.mjs'
 import { renderEvent } from './render-events.mjs'
 import { firstLine, clip } from '../render/text-utils.mjs'
+import { S } from '../render/symbols.mjs'
 import { breakpoint } from './responsive.mjs'
 import { visibleWidth, clipTo, charWidth } from './width.mjs'
 
@@ -82,7 +83,7 @@ export function buildUnits(state, { width, details, theme, folded = null, anchor
     if (entry.done) continue
     if (entry.text) for (const line of entry.text.split('\n')) streamLines.push(C.assistant + '  ' + line + C.reset)
     if (entry.reasoning && streamMode !== 'hidden') {
-      streamLines.push(C.reasoning + '  \u2726 ' + (streamMode === 'full' ? entry.reasoning.trimEnd() : firstLine(entry.reasoning)) + C.reset)
+      streamLines.push(C.reasoning + '  ' + S.reasoning + ' ' + (streamMode === 'full' ? entry.reasoning.trimEnd() : firstLine(entry.reasoning)) + C.reset)
     }
   }
   if (streamLines.length > 0) units.push({ id: 'stream', kind: 'stream', lines: streamLines })

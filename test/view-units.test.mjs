@@ -5,6 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildLines, buildUnits } from '../src/ui/view.mjs'
+import { S } from '../src/render/symbols.mjs'
 
 const fixture = () => ({
   events: [
@@ -39,18 +40,18 @@ const GOLDEN = [
   '',
   '\u001b[36m▎ ❯ 先看下 src/main.mjs\u001b[0m',
   '',
-  '\u001b[90m  ✦ 先确认 import\u001b[0m',
+  '\u001b[90m  ' + S.reasoning + ' 先确认 import\u001b[0m',
   '\u001b[1m\u001b[37m  结论\u001b[0m',
   '\u001b[37m  跑得通\u001b[0m',
-  '\u001b[33m  ⚙ read · src/main.mjs\u001b[0m',
+  '\u001b[33m  ' + S.tool + ' read · src/main.mjs\u001b[0m',
   '\u001b[2m  ↳ 2 行结果已折叠（/details toolResult summary 展开）  500ms\u001b[0m',
   '\u001b[35m  ⧗ pwsh · npm test\u001b[0m',
   '\u001b[35m  ⧗ pwsh 完成 · npm test\u001b[0m',
-  '\u001b[2m  ⚖ run_code 请求授权\u001b[0m',
+  '\u001b[2m  ' + S.approval + ' run_code 请求授权\u001b[0m',
   '\u001b[2m    needs danger-full-access\u001b[0m',
   '\u001b[2m    evidence: ev_1\u001b[0m',
-  '\u001b[2m  ⚖ run_code 已拒绝\u001b[0m',
-  '\u001b[31m  ✖ boom\u001b[0m',
+  '\u001b[2m  ' + S.approval + ' run_code 已拒绝\u001b[0m',
+  '\u001b[31m  ' + S.error + ' boom\u001b[0m',
   '\u001b[2m  ⤷ 子代理 checker\u001b[0m',
 ]
 

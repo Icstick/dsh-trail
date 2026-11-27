@@ -3,6 +3,7 @@
 // event looks like.
 import { markdownLines } from './markdown.mjs'
 import { firstLine, clip, toolSummary, formatDuration } from '../render/text-utils.mjs'
+import { S } from '../render/symbols.mjs'
 
 /**
  * @param event one journal event
@@ -31,9 +32,9 @@ export function renderEvent(event, ctx) {
           const mode = level('reasoning')
           if (mode === 'hidden') continue
           if (mode === 'full') {
-            for (const line of block.text.trimEnd().split('\n')) push('  \u2726 ' + line, C.reasoning)
+            for (const line of block.text.trimEnd().split('\n')) push('  ' + S.reasoning + ' ' + line, C.reasoning)
           } else {
-            push('  \u2726 ' + firstLine(block.text), C.reasoning)
+            push('  ' + S.reasoning + ' ' + firstLine(block.text), C.reasoning)
           }
         }
       }
@@ -43,7 +44,7 @@ export function renderEvent(event, ctx) {
       const data = event.data ?? {}
       const tool = data.toolName ?? data.tool ?? '工具'
       if (data.id) approvalTools.set(data.id, tool)
-      push('  \u2696 ' + tool + ' 请求授权', C.dim)
+      push('  ' + S.approval + ' ' + tool + ' 请求授权', C.dim)
       // The reason is multi-line and carries the evidence id on its own line;
       // showing only the first line loses what the decision is actually about.
       const reasonLines = String(data.reason ?? '').split('\n').map(line => line.trim()).filter(Boolean)
@@ -57,13 +58,13 @@ export function renderEvent(event, ctx) {
       const label = outcome === 'allowed-once'
         ? '已允许（本次）'
         : outcome === 'rejected' ? '已拒绝' : outcome ? '已' + outcome : '已处理'
-      push('  \u2696 ' + (tool ? tool + ' ' : '') + label, C.dim)
+      push('  ' + S.approval + ' ' + (tool ? tool + ' ' : '') + label, C.dim)
       break
     }
     case 'approval/policy': {
       const policy = event.data?.policy ?? ''
-      if (policy === 'ask') push('  \u2696 审批策略：每次询问', C.dim)
-      else if (policy === 'never') push('  \u2696 审批策略：从不询问', C.dim)
+      if (policy === 'ask') push('  ' + S.approval + ' 审批策略：每次询问', C.dim)
+      else if (policy === 'never') push('  ' + S.approval + ' 审批策略：从不询问', C.dim)
       break
     }
     case 'tool/call': {
@@ -71,7 +72,7 @@ export function renderEvent(event, ctx) {
       // Remember when it started so the result can report how long it took.
       if (event.data?.callId && typeof event.time === 'number') state.toolStarted.set(event.data.callId, event.time)
       if (mode === 'hidden') break
-      push('  \u2699 ' + toolSummary(event.data), C.tool)
+      push('  ' + S.tool + ' ' + toolSummary(event.data), C.tool)
       if (mode === 'full' && event.data?.arguments) {
         const raw = typeof event.data.arguments === 'string' ? event.data.arguments : JSON.stringify(event.data.arguments)
         for (const line of raw.split('\n').slice(0, 12)) push('     ' + line.slice(0, Math.max(12, width - 8)), C.reasoning)
@@ -116,7 +117,7 @@ export function renderEvent(event, ctx) {
       const data = event.data ?? {}
       const name = data.name ?? data.toolName ?? 'tool'
       if (data.isError) {
-        push('    \u2716 ' + name + ' · ' + clip(JSON.stringify(data.content ?? ''), 100), C.error)
+        push('    ' + S.error + ' ' + name + ' · ' + clip(JSON.stringify(data.content ?? ''), 100), C.error)
       } else {
         const hint = typeof data.content === 'string' ? firstLine(data.content) : ''
         push('    \u00b7 ' + name + (hint ? ' · ' + clip(hint, 70) : ''), C.dim)
@@ -135,11 +136,11 @@ export function renderEvent(event, ctx) {
     case 'agent/error': {
       const errorMode = level('error')
       if (errorMode === 'full') {
-        for (const line of JSON.stringify(event.data ?? {}, null, 1).split('\n').slice(0, 24)) push('  \u2716 ' + line, C.error)
+        for (const line of JSON.stringify(event.data ?? {}, null, 1).split('\n').slice(0, 24)) push('  ' + S.error + ' ' + line, C.error)
       } else {
         const data = event.data ?? {}
         const message = data.message ?? data.error?.message ?? data.reason ?? data
-        push('  \u2716 ' + clip(typeof message === 'string' ? message : JSON.stringify(message), 120), C.error)
+        push('  ' + S.error + ' ' + clip(typeof message === 'string' ? message : JSON.stringify(message), 120), C.error)
       }
       break
     }

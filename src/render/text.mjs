@@ -1,6 +1,7 @@
 // Plain-text rendering: the same shape the full-screen view will draw, before any chrome.
 import { blocksOf } from '../session/store.mjs'
 import { clip, toolSummary } from './text-utils.mjs'
+import { S } from './symbols.mjs'
 
 /** Title of a session list item, whatever shape the projections put it in. */
 export const titleOf = item => {
@@ -26,7 +27,7 @@ export const shortAge = timestamp => {
   return Math.floor(hours / 24) + ' 天'
 }
 
-const toolLine = (name, args) => '  ⚙ ' + toolSummary({ name, arguments: args })
+const toolLine = (name, args) => '  ' + S.tool + ' ' + toolSummary({ name, arguments: args })
 
 export function renderEvent(event, details = 'summary') {
   const lines = []
@@ -37,7 +38,7 @@ export function renderEvent(event, details = 'summary') {
         if (block?.type === 'text' && block.text?.trim()) {
           for (const line of block.text.trimEnd().split('\n')) lines.push('  ' + line)
         } else if (block?.type === 'reasoning' && details === 'full') {
-          lines.push('  ✦ ' + clip(block.text, 200))
+          lines.push('  ' + S.reasoning + ' ' + clip(block.text, 200))
         }
       }
       break
@@ -46,7 +47,7 @@ export function renderEvent(event, details = 'summary') {
       lines.push(toolLine(data.name, data.arguments))
       break
     case 'tool/ptc-dispatch':
-      if (data.isError) lines.push('  ✖ ' + data.name + ' · ' + clip(JSON.stringify(data.content), 120))
+      if (data.isError) lines.push('  ' + S.error + ' ' + data.name + ' · ' + clip(JSON.stringify(data.content), 120))
       break
     case 'job/registered':
       lines.push('  ⧗ ' + (data.kind ?? 'job') + ' · ' + clip(data.label, 70))

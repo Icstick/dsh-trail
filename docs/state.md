@@ -13,6 +13,7 @@
 - 消息单元：每条消息有 id，可 **Ctrl+P / Ctrl+N 走**（正文标 `▸`，视口跟随）、`/fold` 折叠、`/copy` 复制
 - `/trajectory` 轮次面板：`Enter` 跳到那一轮
 - 分屏（左右/上下）、每格独立滚动、宽屏侧栏（≥120 列）
+- 行首符号 `⚙ ⚖ ✦ ✖` 带 U+FE0E（文本呈现选择子）：终端想按 emoji 画成双宽时会被这一位按回来，行不会整体错位一格
 
 **改**
 - 会话：`/rename`、`/fork`、`/new [目录]`、`/archive` / `/unarchive`
@@ -61,7 +62,7 @@ macOS 只在代码里推断过，没实测。
 ## 测试
 
 ```
-npm test          329 个单元测试，不需要 Host
+npm test          339 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

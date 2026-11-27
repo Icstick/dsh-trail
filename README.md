@@ -276,12 +276,13 @@ workspace 与 queue 各自成模块）。
 ## 测试
 
 ```
-npm test          329 个单元测试，不需要 Host
+npm test          339 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
 单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题、
-响应式断点、侧栏，外加边界用例（空会话、5000 字符单行、一列终端、畸形帧）。
+响应式断点、侧栏、行首符号的文本呈现选择子，外加边界用例（空会话、5000 字符单行、一列终端、
+畸形帧）。
 另有几类起真进程或真流的测试：`cli` 起二进制验非 TTY / 坏配置 / 未知 host / 无凭据时的
 `--help`，`session-keys` 用假 stdin 验键位真的走键位表，`pane` 与 `workspaces` 验断流重连与
 续传，`rpc` 验 Host 不回包时超时，`view-units` 用一份 golden 钉住「单元层改完输出不变」。
