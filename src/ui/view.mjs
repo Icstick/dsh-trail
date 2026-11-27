@@ -40,8 +40,13 @@ export function buildLines(state, { width, details, theme }) {
   for (const event of state.events) {
     const userText = renderUserText(event)
     if (userText) {
+      // A left rule and a blank line above make the turn boundary readable at a
+      // glance; without it every message runs into the previous answer.
       push('', null)
-      push('❯ ' + userText, C.user)
+      userText.split('\n').forEach((line, index) => {
+        push('\u258e ' + (index === 0 ? '\u276f ' : '  ') + line, C.user)
+      })
+      push('', null)
       continue
     }
     switch (event.type) {
