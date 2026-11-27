@@ -74,6 +74,28 @@ export function buildLines(state, { width, details, theme }) {
         }
         break
       }
+      case 'approval/asked': {
+        const data = event.data ?? {}
+        const tool = data.toolName ?? data.tool ?? '工具'
+        push('  \u2696 ' + tool + ' 请求授权', C.dim)
+        const reason = String(data.reason ?? '').split('\n')[0].trim()
+        if (reason) push('    ' + reason.slice(0, 100), C.dim)
+        break
+      }
+      case 'approval/decided': {
+        const outcome = event.data?.outcome ?? ''
+        const label = outcome === 'allowed-once'
+          ? '已允许（本次）'
+          : outcome === 'rejected' ? '已拒绝' : outcome ? '已' + outcome : '已处理'
+        push('  \u2696 ' + label, C.dim)
+        break
+      }
+      case 'approval/policy': {
+        const policy = event.data?.policy ?? ''
+        if (policy === 'ask') push('  \u2696 审批策略：每次询问', C.dim)
+        else if (policy === 'never') push('  \u2696 审批策略：从不询问', C.dim)
+        break
+      }
       case 'tool/call': {
         const mode = level('toolCall')
         if (mode === 'hidden') break
