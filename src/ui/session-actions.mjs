@@ -6,7 +6,7 @@ import { runCommand } from './commands-run.mjs'
 import { applyCompletion } from './commands.mjs'
 
 export function createActions(ctx) {
-  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap } = ctx
+  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq } = ctx
 
   const submit = async () => {
     // Enter while editing a queued item replaces that item instead of sending a
@@ -57,7 +57,7 @@ export function createActions(ctx) {
     if (await runCommand(text, {
       state: ctx.state, details, rpc, ui, extra: ctx.extra, noteTimer, redraw,
       sessionId: panes[ctx.focus].sessionId,
-      workspaces, keymap,
+      workspaces, keymap, jumpToSeq,
       // Commands that produce a Session (fork) open it in the pane they came from.
       openInPane: nextId => openInPane(panes[ctx.focus])(nextId),
       // /quit has to end the process. Restoring the terminal alone left a live

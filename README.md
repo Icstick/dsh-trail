@@ -193,7 +193,7 @@ dsh-trail init [--force] 写一份配置样例
 | `/archive` | 归档当前会话；`/unarchive` 撤销。归档的会话在 `/sessions` 和 resume 里不出现 |
 | `/workspace` | 列出工作区（会话数、归档数）；`<序号>` 切过去，`new <目录>` 建，`rename <序号> <标题>` 改名，`up`/`down <序号>` 排序，`delete <序号> yes` 删（只取消分组，会话和文件都留着） |
 | `/queue` | 看排队；面板里 `e` 改写当前项、`d` 删、`s` 转插话；也可以直接 `/queue rm|steer|edit <序号> [文字]` |
-| `/trajectory` | 轮次轨迹与耗时 |
+| `/trajectory` | 轮次轨迹与耗时；`Enter` 跳到那一轮的开头 |
 | `/help` `/quit` | 快捷键 / 退出 |
 
 审批和提问会直接弹在输入行上方：提问用数字选、Enter 提交；审批按 `y` 允许一次、
@@ -269,7 +269,7 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          311 个单元测试，不需要 Host
+npm test          313 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

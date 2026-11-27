@@ -117,7 +117,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
 
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => requestRedraw() })
 
-  const redraw = createScreenView({
+  const screenView = createScreenView({
     screen, keymap, details, theme, panes, layers, ui,
     focus: () => focus,
     split: () => split,
@@ -126,6 +126,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     state: () => state,
     extra: () => extra,
   })
+  const redraw = screenView.draw
 
   const settlePending = async (outcome) => {
     const item = pending.first
@@ -172,6 +173,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   })
   const actions = createActions({
     rpc, ui, panes, details, noteTimer, redraw, restore, workspaces, keymap,
+    jumpToSeq: screenView.jumpToSeq,
     openInPane: pane => sessionId => openInPane(pane)(sessionId),
     get focus() { return focus },
     get state() { return state },

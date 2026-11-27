@@ -14,7 +14,7 @@ const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
  * @returns {Promise<boolean>} true when the text was a command this module handled
  */
 export async function runCommand(text, ctx) {
-  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId, workspaces, keymap } = ctx
+  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId, workspaces, keymap, jumpToSeq } = ctx
   const registry = workspaces?.state
 
   if (text === '/quit' || text === '/exit') { exit(); return true }
@@ -443,15 +443,30 @@ export async function runCommand(text, ctx) {
   if (text === '/trajectory' || text === '/traj') {
     const outline = state.projections?.turnOutline ?? []
     const stats = state.projections?.sessionStats ?? {}
-    const panel = ['轨迹 · ' + (stats.turns ?? outline.length) + ' 轮 · ' + (stats.steps ?? '?') + ' 步 · LLM '
-      + seconds(stats.llmMs) + ' · 工具 ' + seconds(stats.toolMs)]
-    for (const item of outline.slice(-6)) {
-      const prompt = String(item.prompt ?? '').replace(/\s+/gu, ' ').trim().slice(0, 56)
-      panel.push('  #' + item.turn + '  ' + prompt)
+    if (outline.length === 0) {
+      closeList(ui)
+      ui.popupOverride = ['轨迹', '  这个会话还没有轮次记录']
+      extra.note = 'Esc 关闭'
+      noteTimer(); redraw(); return true
     }
-    if (outline.length === 0) panel.push('  这个会话还没有轮次记录')
-    ui.popupOverride = panel
-    extra.note = 'Esc 关闭'
+    const recent = outline.slice(-20).reverse()
+    ui.popupOverride = null
+    openList(ui, {
+      title: '轨迹 · ' + (stats.turns ?? outline.length) + ' 轮 · ' + (stats.steps ?? '?') + ' 步 · LLM '
+        + seconds(stats.llmMs) + ' · 工具 ' + seconds(stats.toolMs),
+      hint: '↑↓ 选 · Enter 跳到那一轮 · Esc 收起',
+      rows: recent.map(item => ({
+        label: '#' + String(item.turn).padStart(3) + '  ' + String(item.prompt ?? '').replace(/\s+/gu, ' ').trim().slice(0, 48),
+        onEnter: () => {
+          // The outline carries the seq the turn starts at; the unit layer turns
+          // that into a scroll position.
+          const moved = jumpToSeq ? jumpToSeq(item.seq) : false
+          closeList(ui)
+          extra.note = moved ? '已跳到第 ' + item.turn + ' 轮' : '这一轮不在已加载的历史里（往上翻会拉更早）'
+          noteTimer(); redraw()
+        },
+      })),
+    })
     noteTimer(); redraw(); return true
   }
 

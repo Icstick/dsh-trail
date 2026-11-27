@@ -1,5 +1,5 @@
 // Painting the session view: split panes, status bars and the layer stack.
-import { buildLines, statusBar } from './view.mjs'
+import { buildLines, buildUnits, statusBar } from './view.mjs'
 
 import { visibleWidth } from './width.mjs'
 import { sidePanel, panelOverhead } from './sidepanel.mjs'
@@ -7,15 +7,23 @@ import { sidePanel, panelOverhead } from './sidepanel.mjs'
 export function createScreenView(ctx) {
   const { screen, keymap, details, theme, panes, layers, ui } = ctx
 
-  return () => {
-    const focus = ctx.focus()
-    const split = ctx.split()
+  /** The width one pane's transcript gets, given the current layout. */
+  const bodyWidth = () => {
     const width = screen.size().columns
-    const visible = split ? panes : [panes[focus]]
+    const visible = ctx.split() ? panes : [panes[ctx.focus()]]
     // The side panel only earns its space when there is one pane and a wide
     // terminal; splitting already spends the width on a second transcript.
     const panel = visible.length === 1 ? sidePanel(ctx.state(), ctx.extra(), width) : null
-    const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length) - panelOverhead(panel))
+    return {
+      each: Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length) - panelOverhead(panel)),
+      panel,
+      visible,
+    }
+  }
+
+  const draw = () => {
+    const focus = ctx.focus()
+    const { each, panel, visible } = bodyWidth()
     // A Session with no conversation yet shows a wordmark instead of an empty
     // transcript, so the first screen is not a blank rectangle.
     const hasContent = pane => pane.state.events.some(event =>
@@ -50,4 +58,33 @@ export function createScreenView(ctx) {
       })(),
     })
   }
+
+  /**
+   * Put the first unit at or after `seq` at the top of the viewport. The scroll
+   * value is a distance from the bottom in *wrapped* rows, so the lines before
+   * the target have to be measured the way the screen measures them -- rowsOf()
+   * is the same memo the screen draws from.
+   * @returns true when the target exists and the viewport moved
+   */
+  const jumpToSeq = seq => {
+    const pane = panes[ctx.focus()]
+    if (!pane) return false
+    const { each } = bodyWidth()
+    const units = buildUnits(pane.state, { width: each, details: details.values, theme, folded: ui.folded })
+    const lines = units.flatMap(unit => unit.lines)
+    let lineIndex = 0
+    let found = false
+    for (const unit of units) {
+      if (typeof unit.event?.seq === 'number' && unit.event.seq >= seq) { found = true; break }
+      lineIndex += unit.lines.length
+    }
+    if (!found) return false
+    let rowsBefore = 0
+    for (let index = 0; index < lineIndex; index += 1) rowsBefore += screen.rowsOf(lines[index], each).length
+    const max = Math.max(0, (screen.lastTotal ?? 0) - (screen.lastBody ?? 1))
+    pane.scroll = Math.min(max, Math.max(0, max - rowsBefore))
+    return true
+  }
+
+  return { draw, jumpToSeq }
 }

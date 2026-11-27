@@ -142,19 +142,18 @@ test('/trajectory summarises turns, steps and time', async () => {
     turnOutline: [{ turn: 11, prompt: 'eleventh' }, { turn: 12, prompt: 'twelfth' }],
   })
   assert.equal(await runCommand('/trajectory', ctx), true)
-  const panel = ctx.ui.popupOverride
-  assert.ok(Array.isArray(panel))
-  assert.match(panel[0], /12 轮/)
-  assert.match(panel[0], /340 步/)
-  assert.match(panel[0], /123\.5s/)
-  assert.match(panel[0], /65\.0s/)
-  assert.ok(panel.some(line => line.includes('twelfth')))
+  assert.match(ctx.ui.list.title, /12 轮/)
+  assert.match(ctx.ui.list.title, /340 步/)
+  assert.equal(ctx.ui.list.rows.length, 2, 'one row per turn')
+  assert.match(ctx.ui.list.title, /123\.5s/)
+  assert.match(ctx.ui.list.title, /65\.0s/)
+  assert.ok(ctx.ui.list.rows[0].label.includes('twelfth'), 'newest turn first')
 })
 
 test('/traj is an alias for /trajectory', async () => {
-  const { ctx } = setup({ sessionStats: { turns: 1, steps: 2, llmMs: 0, toolMs: 0 } })
+  const { ctx } = setup({ sessionStats: { turns: 1, steps: 2, llmMs: 0, toolMs: 0 }, turnOutline: [{ turn: 1, seq: 4, prompt: 'one' }] })
   assert.equal(await runCommand('/traj', ctx), true)
-  assert.ok(Array.isArray(ctx.ui.popupOverride))
+  assert.equal(ctx.ui.list.rows.length, 1)
 })
 
 test('/trajectory with no outline says so instead of showing an empty panel', async () => {
@@ -571,4 +570,27 @@ test('/fold on an empty Session says so instead of throwing', async () => {
   await runCommand('/fold', ctx)
   assert.equal(ctx.ui.folded.size, 0)
   assert.match(ctx.extra.note, /还没有可折叠的内容/)
+})
+
+test('Enter on a turn row asks the view to jump to that seq', async () => {
+  const calls = []
+  const { ctx } = setup({ turnOutline: [
+    { turn: 11, seq: 300, prompt: 'eleventh' },
+    { turn: 12, seq: 420, prompt: 'twelfth' },
+  ], sessionStats: { turns: 12, steps: 340, llmMs: 0, toolMs: 0 } })
+  ctx.jumpToSeq = seq => { calls.push(seq); return true }
+  await runCommand('/trajectory', ctx)
+  assert.deepEqual(ctx.ui.list.rows.map(row => row.label.split('  ')[0]), ['# 12', '# 11'], 'newest first')
+  await ctx.ui.list.rows[0].onEnter()
+  assert.deepEqual(calls, [420])
+  assert.equal(ctx.ui.list, null)
+  assert.match(ctx.extra.note, /已跳到第 12 轮/)
+})
+
+test('a jump that misses says the turn is not loaded instead of pretending', async () => {
+  const { ctx } = setup({ turnOutline: [{ turn: 3, seq: 9, prompt: 'three' }], sessionStats: {} })
+  ctx.jumpToSeq = () => false
+  await runCommand('/trajectory', ctx)
+  await ctx.ui.list.rows[0].onEnter()
+  assert.match(ctx.extra.note, /不在已加载的历史里/)
 })
