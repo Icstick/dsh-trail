@@ -51,7 +51,7 @@
 | A6 提示驱动 | 完成 | 状态栏前缀提示来自 keymap.label() |
 | B1 ui/pane.mjs | 完成 | 单元测试：connected / queue / retarget |
 | B2 ui/bottom.mjs | 完成 | 四级路由 + 撤销 |
-| B3 main 瘦身 | 进行中 | 721 → 668 行（目标 250） |
+| B3 main 瘦身 | 进行中 | 721 → 455 行（目标 250） |
 | C1 collapsed 占位 | 完成 | 三个连续折叠只出一行提示，带行数 |
 | C2 提示去重 | 完成 | 同上 |
 | C3 撤销粒度 | 完成 | abc 一次退回空 |

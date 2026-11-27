@@ -21,6 +21,7 @@ import { createPane } from './ui/pane.mjs'
 import { runCommand } from './ui/commands-run.mjs'
 import { createActions } from './ui/session-actions.mjs'
 import { createScrolling } from './ui/scrolling.mjs'
+import { createScreenView } from './ui/session-screen.mjs'
 import { createCli } from './cli/commands.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
 import { createTheme } from './ui/theme.mjs'
@@ -189,29 +190,15 @@ async function open(sessionId, secondId) {
 
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => requestRedraw() })
 
-  const redraw = () => {
-    const width = screen.size().columns
-    const visible = split ? panes : [panes[focus]]
-    const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length))
-    const rendered = visible.map(pane => ({
-      lines: buildLines(pane.state, { width: each, details: details.values, theme }),
-      status: statusBar(pane.state, pane.extra) + (pane === panes[focus] ? ' ◀' : ''),
-      scroll: pane.scroll ?? 0,
-    }))
-    const prefixLabel = keymap.label('app:prefix')
-    const hint = prefix
-      ? '  [' + prefixLabel + ' … w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · x 关格 · Esc 取消]'
-      : (panes.length > 1 ? '  [' + prefixLabel + ' 前缀]' : '')
-    screen.drawPanes({
-      panes: rendered,
-      orientation,
-      input: ui.input,
-      prompt: ui.steer ? '⇢ ' : '❯ ',
-      composing: ui.steer,
-      layerLines: layers.lines(),
-      status: statusBar(state, extra) + (panes.length > 1 ? ' ◀' : '') + hint,
-    })
-  }
+  const redraw = createScreenView({
+    screen, keymap, details, theme, panes, layers, ui,
+    focus: () => focus,
+    split: () => split,
+    orientation: () => orientation,
+    prefix: () => prefix,
+    state: () => state,
+    extra: () => extra,
+  })
 
   const settlePending = async (outcome) => {
     const item = pending.first

@@ -1,0 +1,32 @@
+// Painting the session view: split panes, status bars and the layer stack.
+import { buildLines, statusBar } from './view.mjs'
+
+export function createScreenView(ctx) {
+  const { screen, keymap, details, theme, panes, layers, ui } = ctx
+
+  return () => {
+    const focus = ctx.focus()
+    const split = ctx.split()
+    const width = screen.size().columns
+    const visible = split ? panes : [panes[focus]]
+    const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length))
+    const rendered = visible.map(pane => ({
+      lines: buildLines(pane.state, { width: each, details: details.values, theme }),
+      status: statusBar(pane.state, pane.extra) + (pane === panes[focus] ? ' \u25c0' : ''),
+      scroll: pane.scroll ?? 0,
+    }))
+    const prefixLabel = keymap.label('app:prefix')
+    const hint = ctx.prefix()
+      ? '  [' + prefixLabel + ' \u2026 w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · x 关格 · Esc 取消]'
+      : (panes.length > 1 ? '  [' + prefixLabel + ' 前缀]' : '')
+    screen.drawPanes({
+      panes: rendered,
+      orientation: ctx.orientation(),
+      input: ui.input,
+      prompt: ui.steer ? '\u21e2 ' : '\u276f ',
+      composing: ui.steer,
+      layerLines: layers.lines(),
+      status: statusBar(ctx.state(), ctx.extra()) + (panes.length > 1 ? ' \u25c0' : '') + hint,
+    })
+  }
+}
