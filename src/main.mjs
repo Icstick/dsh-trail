@@ -246,6 +246,20 @@ try {
   // says nothing about what to do next.
   const message = String(error?.message ?? error)
   const refused = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT/i.test(message)
+  // 401 from a live web Host means it wants the launch token, not a signed cookie.
+  // Saying so beats leaving the reader to guess why a Host that answers refuses.
+  if (/HTTP 401|unauthorized/i.test(message)) {
+    console.error('dsh-trail: Host 拒绝了这次请求（401）。')
+    console.error('  ' + message.slice(0, 120))
+    if (bootProfile) {
+      console.error('  ' + BASE + ' 上已经有一个 Host 在应答，但它的启动令牌已经用掉了；')
+      console.error('  把它关掉再用 --boot 起一个新的，或者直接连桌面版那个 Host。')
+    } else {
+      console.error('  web 类 profile 的 Host 只认启动令牌换来的 cookie；用 --boot 起它才有这张票。')
+    }
+    process.exitCode = 1
+    process.exit(1)
+  }
   if (refused) {
     console.error('dsh-trail: 连不上 Host：' + BASE)
     console.error('  ' + message.slice(0, 120))
