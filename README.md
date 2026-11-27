@@ -123,14 +123,30 @@ ssh = "cloud-server"
 ssh_remote_port = 3080
 ssh_local_port = 13080
 
-[theme]                                # ANSI SGR 参数，按角色覆盖
-user = "36"
-tool = "33"
+# 主题：预设名，或者逐项覆盖
+theme = "dark"                         # default / dark / light / mono
+# theme = { user = "36", tool = "33" }  # 值是不带 ESC[ 前缀的 SGR 参数
+
+[details]                              # 六类内容各自三档
+reasoning = "summary"                  # hidden / summary / full
+toolResult = "collapsed"               # collapsed / summary / full
 ```
 
-`--host <名字>` 选条目，`--probe` 自动探 2830 / 19387 / 38080，`DSH_TUI_CONFIG` 换配置文件。
+`--host <名字>` 选条目，`--probe` 自动探 2830 / 19387 / 38080，`DSH_TRAIL_CONFIG` 换配置文件（旧名 `DSH_TUI_CONFIG` 也认）。
 
 远程 cookie 由对端的 `dsh-attach.mjs cookie` 签，落到本地文件即可——**别贴进命令行**。
+
+## 测试
+
+```
+npm test          152 个单元测试，不需要 Host
+npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
+```
+
+单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题，
+外加一组边界用例（空会话、5000 字符单行、一列终端、畸形帧）。
+
+Windows 和 Linux 都跑过，同样全绿。
 
 ## 限制
 
@@ -143,10 +159,15 @@ tool = "33"
 ```
 src/connect/   自签 cookie · node:http RPC · WS 流 · ssh 隧道
 src/session/   store（只从 snapshot/event/assistant-stream 建状态）· pending（提问/审批）
-src/ui/        width（CJK 宽度）· screen（全屏/分屏/滚动）· view · detail · markdown · theme · commands
+src/cli/       home（居中输入框）· picker · list/tail
+src/ui/        40 个模块里的大部分：screen · view · render-events · session-*
 src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ```
 
-`src/` 不依赖任何 DSH 内部包，只用 `ws` 和 `smol-toml`——协议是自己实现的。
+约 3000 行 / 40 个文件，最大的不超过 210 行。`src/` 不依赖任何 DSH 内部包，只用 `ws` 和
+`smol-toml`——协议是自己实现的。
 
-设计文档与实测记录：`docs/plan-20261126-attach-client.md`。
+- 当前状态与缺口：`docs/state.md`
+- 四个参考 TUI 的调查：`docs/design-study.md`
+- 重构记录：`docs/refactor-plan.md`
+- 初始设计（历史）：`docs/plan-20261126-attach-client.md`

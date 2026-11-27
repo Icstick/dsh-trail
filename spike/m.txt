@@ -1,19 +1,11 @@
-feat: named theme presets
+docs: README catches up with the code
 
-theme = "dark" | "light" | "mono" | "default", or the object form as before.
-An object over one name overrides: createTheme("light") with { user = "36" }
-keeps light everywhere else.
+Four sections were stale:
+  - the config sample still used the pre-preset [theme] table
+  - DSH_TUI_CONFIG was named without its successor
+  - the structure block listed a dozen modules; there are now 40
+  - no mention of the tests
 
-  default  the palette that was there
-  dark     brighter ink, reasoning pushed further back
-  light    dark ink, for pale terminals where 37 is near-invisible
-  mono     no hue at all; hierarchy through weight and dimming
-
-An empty string now means "do not colour this role" -- the guard rejected it
-before, so a role could never be turned off.
-
-sampleConfig documents theme, splitKeys, keybindings and details under a 界面
-section, with the valid values inline.
-
-Ten tests: every preset defines every role, names resolve, unknown names fall
-back, object overrides, invalid codes ignored, paint wraps and resets.
+Added a 测试 section (152 unit, 6 integration, both platforms green) and pointed
+the doc links at state.md / design-study.md / refactor-plan.md instead of only
+the original design note.
