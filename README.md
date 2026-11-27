@@ -1,10 +1,21 @@
 # dsh-trail
 
-**安全边界（先读这段）**：这东西拿到的凭据等价于你在 Host 上的身份。**任何能认证到 `/api` 的人，都能做 Host 策略允许的任何事**——跑命令、读写文件、改配置。cookie 与密钥永远不进日志、命令行参数和错误信息；`--cookie-file` 只给路径，不给内容。别把它装到别人能登进来的机器上还留着长期 cookie。
+连到一个**正在运行**的 DSH Host 的终端客户端。
+
+不是第二个 Host——是同一个。桌面版、Web 和它看到的是同一批会话、同一份 journal。
+任何终端都能用，`ssh` 进去也行。
 
 ---
 
-连到你**正在跑的那个** DSH Host 的终端客户端。不是第二个 Host，是同一个：桌面版、Web 和它看到的是同一批会话、同一份 journal。
+## 先读这段：安全边界
+
+这东西拿到的凭据等价于你在 Host 上的身份。**任何能认证到 `/api` 的人，都能做 Host 策略允许的任何事**——跑命令、读写文件、改配置。
+
+- cookie 与密钥永远不进日志、命令行参数和错误信息
+- `--cookie-file` 只给路径，不给内容
+- 别把它装到别人能登进来的机器上还留着长期 cookie
+
+---
 
 ## 长什么样
 
@@ -26,6 +37,7 @@
 ▎ ❯ 帮我看下这个报错
   这个错误是 sandbox 初始化失败，不是你的代码问题。
   ⚙ run_code · read src/main.mjs
+  ↳ 9 行结果已折叠（/details toolResult summary 展开）  5.8s
   ✦ 先确认 import 路径...
 ──────────────────────────────────────────────────────────────
 ❯
@@ -34,6 +46,46 @@
 
 左边是身份，右边是运行态，中间一条线把正文和输入隔开。
 
+宽终端（≥120 列）多一个侧栏：
+
+```
+▎ ❯ ...                                    │上下文
+  ...                                       │  ▓░░░░░░░░░░░░░░░░░░░ 3%
+  ...                                       │  tokens 34057 / 1048576
+                                            │模型
+                                            │  name deepseek-flash
+                                            │  effort max
+                                            │会话
+                                            │  events 149
+```
+
+## 为什么
+
+DSH 的 Web GUI 要浏览器。想在任何终端里接着干活，就得有个客户端。
+
+数据来自 Host 的 `session/follow` 流——和 Web 完全同一条。所以内容和 Web 端逐条一致：
+两条独立连接同时订阅同一会话，1595 条事件的 seq 序列、payload hash、opening cursor 全同。
+
+## 装
+
+需要 Node ≥ 22.19。
+
+```
+git clone <this repo>
+cd dsh-trail
+npm install
+npm link            # 之后可以直接敲 dsh-trail
+```
+
+用之前先确认它能找到 Host：
+
+```
+dsh-trail where     # 显示 Host 地址、配置文件、隧道、凭据来源
+```
+
+认证用 `<DSH_HOME>/.credentials.yaml` 里 `client-connection/browser-session` 的密钥
+**离线自签** cookie。不读浏览器、不连网、不写任何东西出来。
+
 ## 用
 
 ```
@@ -41,30 +93,14 @@ dsh-trail                新建会话：直接输入第一句话开始
 dsh-trail resume         选一个已有会话接上
 dsh-trail open <id>      直接打开指定会话
 dsh-trail list           列出会话（纯文本）
-dsh-trail tail <id>      跟流输出，适合管道
+dsh-trail tail <id> [n]  跟流输出，适合管道
 dsh-trail where          Host、配置、隧道、凭据来源
+dsh-trail init [--force] 写一份配置样例
 ```
 
 两格并排：`dsh-trail open <会话A> <会话B>`。
 
-## 它是什么
-
-DSH 的 Web GUI 要浏览器。这个不用——任何终端，`ssh` 进去也能用。
-
-数据来自 Host 的 `session/follow` 流（和 Web 完全同一条），所以内容和 Web 端逐条一致。J1 判据就是这么验的：两条独立连接同时订阅同一会话，1595 条事件的 seq 序列、payload hash、opening cursor 全同。
-
-## 装
-
-需要 Node ≥ 22.19。
-
-```
-npm install -g dsh-trail
-dsh-trail where     # 确认它找到了哪个 Host
-```
-
-认证用 `<DSH_HOME>/.credentials.yaml` 里 `client-connection/browser-session` 的密钥**离线自签** cookie。不读浏览器、不连网、不写任何东西出来。
-
-## 键位
+### 键位
 
 `Ctrl+B` 是前缀（和 tmux 一样）：
 
@@ -72,7 +108,7 @@ dsh-trail where     # 确认它找到了哪个 Host
 |---|---|
 | `Ctrl+B` `w` | 切焦点（多格时） |
 | `Ctrl+B` `o` / `z` | 分屏开关 / 当前格全屏 |
-| `Ctrl+B` `%` `\|` / `"` `-` | 左右分 / 上下分 |
+| `Ctrl+B` `%` `|` / `"` `-` | 左右分 / 上下分 |
 | `Ctrl+B` `x` | 关掉当前格 |
 
 其余：
@@ -84,27 +120,29 @@ dsh-trail where     # 确认它找到了哪个 Host
 | `Ctrl+C` | 取消当前轮 |
 | `Ctrl+O` | 循环工具卡档位 |
 | `Ctrl+U` / `Ctrl+D` | 清空输入 / 退出 |
+| `Ctrl+Z` | 撤销（连续输入算一步） |
 | `PgUp/PgDn` `↑↓` `Home/End` `滚轮` | 滚动（每格独立） |
 | `Tab` `↑↓` `Esc` | 命令补全：补全 / 选 / 收起 |
 
-## 命令
+### 命令
 
-输入 `/` 会弹命令板，带说明，方向键选，Tab 补全。
+输入 `/` 会弹命令板，带说明，方向键选，Enter 执行。
 
 | 命令 | 作用 |
 |---|---|
-| `/details [类别] [档位]` | 六类内容各自三档（`reasoning` `toolCall` `toolResult` `error` `attachment` `subagent`） |
+| `/details [类别] [档位]` | 六类内容各自三档 |
 | `/steer` | 插话模式：回车插入当前轮，Esc 退出 |
 | `/sessions [关键词]` | 选会话，Enter 切到当前格 |
-| `/model` | 看 `provider/model · effort · out tokens` |
-| `/trajectory` | 轮次轨迹 |
+| `/model` | 看 `provider/model · effort · out tokens · ctx` |
+| `/trajectory` | 轮次轨迹与耗时 |
 | `/help` `/quit` | 快捷键 / 退出 |
 
-审批和提问会直接弹在输入行上方：提问用数字选、Enter 提交；审批按 `y` 允许一次、`n` 拒绝、`Esc` 交给别的客户端。
+审批和提问会直接弹在输入行上方：提问用数字选、Enter 提交；审批按 `y` 允许一次、
+`n` 拒绝、`Esc` 交给别的客户端。
 
-## 配置
+### 配置
 
-`~/.dsh-trail/config.toml`（`node src/main.mjs init` 生成样例）：
+`~/.dsh-trail/config.toml`（`dsh-trail init` 生成样例）：
 
 ```toml
 base = "http://127.0.0.1:2830"
@@ -123,51 +161,91 @@ ssh = "cloud-server"
 ssh_remote_port = 3080
 ssh_local_port = 13080
 
-# 主题：预设名，或者逐项覆盖
-theme = "dark"                         # default / dark / light / mono
+# 界面
+# theme = "dark"                        # default / dark / light / mono
 # theme = { user = "36", tool = "33" }  # 值是不带 ESC[ 前缀的 SGR 参数
 
-[details]                              # 六类内容各自三档
-reasoning = "summary"                  # hidden / summary / full
-toolResult = "collapsed"               # collapsed / summary / full
+# 分屏前缀键：tmux（Ctrl+B）或 alt
+# splitKeys = "tmux"
+
+# 键位覆盖：动作 = 按键规格（写 null 解绑）
+# [keybindings]
+# "app:prefix" = "ctrl+t"
+
+# 详细程度：按类别分档
+# [details]
+# reasoning = "summary"    # hidden / summary / full
+# toolCall = "line"        # hidden / line / full
+# toolResult = "collapsed" # collapsed / summary / full
+# error = "line"           # line / full
 ```
 
-`--host <名字>` 选条目，`--probe` 自动探 2830 / 19387 / 38080，`DSH_TRAIL_CONFIG` 换配置文件（旧名 `DSH_TUI_CONFIG` 也认）。
+`--host <名字>` 选条目，`--probe` 自动探 2830 / 19387 / 38080，
+`DSH_TRAIL_CONFIG` 换配置文件（旧名 `DSH_TUI_CONFIG` 也认）。
 
 远程 cookie 由对端的 `dsh-attach.mjs cookie` 签，落到本地文件即可——**别贴进命令行**。
 
-## 测试
-
-```
-npm test          182 个单元测试，不需要 Host
-npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
-```
-
-单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题，
-外加一组边界用例（空会话、5000 字符单行、一列终端、畸形帧）。
-
-Windows 和 Linux 都跑过，同样全绿。
-
-## 限制
-
-- **不能删会话**：Host 没暴露 `session/delete|archive|remove`。
-- **会话搜索**：本部署 `session/search` 被禁用，`/sessions` 改用 `session/list` 客户端过滤。
-- 大历史按页加载（每页 60 条），滚到顶自动续。
-
-## 结构
+## 架构
 
 ```
 src/connect/   自签 cookie · node:http RPC · WS 流 · ssh 隧道
 src/session/   store（只从 snapshot/event/assistant-stream 建状态）· pending（提问/审批）
 src/cli/       home（居中输入框）· picker · list/tail
-src/ui/        40 个模块里的大部分：screen · view · render-events · session-*
+src/ui/        screen · view · render-events · session-* · sidepanel · theme
 src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ```
 
-约 3000 行 / 40 个文件，最大的不超过 210 行。`src/` 不依赖任何 DSH 内部包，只用 `ws` 和
-`smol-toml`——协议是自己实现的。
+约 3000 行 / 42 个文件，最大的不超过 210 行。
 
-- 当前状态与缺口：`docs/state.md`
-- 四个参考 TUI 的调查：`docs/design-study.md`
-- 重构记录：`docs/refactor-plan.md`
-- 初始设计（历史）：`docs/plan-20261126-attach-client.md`
+`src/` 不依赖任何 DSH 内部包，只用 `ws` 和 `smol-toml`——协议是自己实现的：
+
+- **RPC**：`POST /api/<method>`，体是 `{type:'client-request', rpcId, method, payload:{args}}`
+- **流**：`WS /api/remote.mux`，`open` 带 `endpoint` 和 `payload`，帧是 `item` / `error` / `end`
+- **认证**：HMAC-SHA256 自签 cookie，不经过浏览器
+
+## 测试
+
+```
+npm test          206 个单元测试，不需要 Host
+npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
+```
+
+单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题、
+响应式断点、侧栏，外加边界用例（空会话、5000 字符单行、一列终端、畸形帧）。
+
+Windows 和 Linux 都跑过，同样全绿。
+
+集成测试需要真 Host：
+
+```
+DSH_TRAIL_BASE=http://127.0.0.1:7624 npm run test:live
+```
+
+## 限制
+
+**Host 侧的限制，客户端改不了**：
+
+- **不能删会话**：Host 没暴露 `session/delete|archive|remove`
+- **会话搜索**：本部署 `session/search` 被禁用，`/sessions` 改用 `session/list` 客户端过滤
+
+**这个客户端还没做的**：
+
+- macOS 只在代码里推断过（`PLATFORM === 'darwin'` 那条分支没实测）
+
+## 开发
+
+```
+npm test              改完跑一次
+npm run test:live     有 Host 的时候跑集成
+```
+
+文档：
+
+- `docs/state.md` —— 当前状态、缺口、测试清单
+- `docs/design-study.md` —— codex / opencode / claude-code / hermes 四个 TUI 的调查
+- `docs/refactor-plan.md` —— 重构记录
+- `docs/plan-20261126-attach-client.md` —— 初始设计（历史）
+
+## 许可
+
+MIT。
