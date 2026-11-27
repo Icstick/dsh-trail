@@ -15,6 +15,7 @@ import { renderEvent, renderUserText } from './render/text.mjs'
 import { Screen } from './ui/screen.mjs'
 import { buildLines, statusBar, popupLines, completionLines } from './ui/view.mjs'
 import { createLayers } from './ui/layers.mjs'
+import { createKeymap } from './ui/keymap.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
 import { createTheme } from './ui/theme.mjs'
 import { createPending, pendingLines, isApproval } from './session/pending.mjs'
@@ -119,6 +120,7 @@ async function open(sessionId, secondId) {
 
   // One stack for everything that floats above the composer. Heights come from
   // the stack, not from subtracting each panel by hand.
+  const keymap = createKeymap(config.keybindings ?? {})
   const layers = createLayers()
   layers.push({ id: 'trajectory', lines: () => ui.popupOverride ?? [] })
   layers.push({ id: 'pending', lines: () => pendingLines(pending) })
@@ -192,9 +194,10 @@ async function open(sessionId, secondId) {
       status: statusBar(pane.state, pane.extra) + (pane === panes[focus] ? ' ◀' : ''),
       scroll: pane.scroll ?? 0,
     }))
+    const prefixLabel = keymap.label('app:prefix')
     const hint = prefix
-      ? '  [Ctrl+B … w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · x 关格 · Esc 取消]'
-      : (panes.length > 1 ? '  [Ctrl+B 前缀]' : '')
+      ? '  [' + prefixLabel + ' … w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · x 关格 · Esc 取消]'
+      : (panes.length > 1 ? '  [' + prefixLabel + ' 前缀]' : '')
     screen.drawPanes({
       panes: rendered,
       orientation,

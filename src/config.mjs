@@ -14,6 +14,7 @@ const DEFAULTS = {
   orientation: 'vertical',
   details: {},
   theme: {},
+  keybindings: {},
 }
 
 /** Walk the documented probe order until a Host answers. */
@@ -44,6 +45,7 @@ export function loadConfig() {
     orientation: parsed.orientation ?? DEFAULTS.orientation,
     details: parsed.details ?? {},
     theme: parsed.theme ?? {},
+    keybindings: parsed.keybindings ?? {},
   }
 }
 
