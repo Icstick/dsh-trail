@@ -90,8 +90,12 @@ export function createSessionState() {
 }
 
 /** Collapse one assistant message event into text/reasoning/tool lines. */
+/**
+ * Content blocks of a message-shaped event. Two shapes occur: a full message
+ * under data.message, and a user/message with content directly under data.
+ */
 export function blocksOf(event) {
-  const content = event?.data?.message?.content
+  const content = event?.data?.message?.content ?? event?.data?.content
   return Array.isArray(content) ? content : []
 }
 

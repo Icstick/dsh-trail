@@ -1,17 +1,13 @@
-test: cover the pure layers with node:test
+fix: user/message events were never rendered
 
-Six suites, 63 tests, no dependencies beyond node:test:
+Two parsers assumed the message-shaped layout (role and content under
+data.message), but a user/message event carries them directly under data:
 
-  width      character and display width, wrapping, clipping (10)
-  markdown   fences, headings, bullets, ordered lists (8)
-  detail     the six categories, levels, overrides, rejection messages (8)
-  keymap     spec parsing, labels, every default binding, resolve (10)
-  pending    question and approval cards, dedupe, selection marks (8)
-  store      snapshot/event/assistant-stream reduction, dedupe, prepend (9)
-  bottom     undo grouping, backspace, clear, layer priority, paste (11)
+  renderUserText  read data.message.role, so role was undefined -> null
+  blocksOf        read data.message.content, so it returned []
 
-Writing the markdown tests found a real defect: a closing fence rendered as
-"── code ──" while its opening showed the language. The label is now carried
-across the block.
+The reason this was invisible: user turns usually also arrive as an
+agent/inbox/spliced event, and that branch has its own handling. A Session
+whose turns only appear as user/message would have shown no user text at all.
 
-npm test runs them.
+Found by test/view.test.mjs. Both parsers now accept either shape.

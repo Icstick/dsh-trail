@@ -64,7 +64,9 @@ export function renderUserText(event) {
     }
     return parts.length ? parts.join(' ') : null
   }
-  const role = event?.data?.message?.role
+  // A user/message carries role and content at the top of data; a message-shaped
+  // event carries them under data.message. Both are user turns.
+  const role = event?.data?.role ?? event?.data?.message?.role
   if (role !== 'user') return null
   for (const block of blocksOf(event)) if (block?.type === 'text' && block.text?.trim()) return block.text.trim()
   return null
