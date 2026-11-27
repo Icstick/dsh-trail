@@ -1,18 +1,12 @@
-fix: tell the difference between a dead Host and a wrong id
+refactor: view.mjs splits into dispatch, event bodies, palette and helpers
 
-"dsh-trail open <id>" swallowed every failure from session/list and reported
-"no such session", so a Host that was simply not running sent the reader
-looking at the id. Connection failures now say so, with a pointer to
-where and a note that the Host may not be up.
+  ui/palette.mjs        colour roles, theme overlay, defaults
+  ui/render-events.mjs  one branch per event kind, 13 of them
+  ui/text-utils.mjs     firstLine / clip / toolSummary
+  ui/view.mjs           the loop, the user-turn framing, streaming, statusBar
 
-The top-level handler does the same for list and tail: ECONNREFUSED,
-ENOTFOUND, EHOSTUNREACH and ETIMEDOUT get the friendly form instead of a raw
-node error string.
+view.mjs 243 -> 93. The per-event state that has to survive between events
+(the collapsed-hint flag, the approval id map) now travels in one context
+object, which is also what makes render-events testable in isolation later.
 
-Also: the config override was still read from DSH_TUI_CONFIG, the pre-rename
-name, while the file itself lives under ~/.dsh-trail. Both names work now, new
-one first. Covered by test/config.test.mjs.
-
-Boundary suite added (test/edge.test.mjs, 15 cases): empty session, events with
-no data, 5000-char lines, 1000 CJK glyphs at width 80, one-column terminals,
-malformed frames, double render stability.
+All 113 tests pass, and a PTY run renders a real Session unchanged.

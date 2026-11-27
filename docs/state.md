@@ -87,7 +87,7 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 ## 代码结构
 
-2885 行 / 36 个文件。拆分后行数略增（模块头与导出），但每个文件只做一件事。
+3000 行上下 / 41 个文件。每个文件只做一件事；最大的已经不超过 240 行。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
@@ -103,14 +103,17 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 | 文件 | 行数 | 管什么 |
 |---|---|---|
-| `view.mjs` | 243 | 事件 → 文本行 |
 | `session-view.mjs` | 233 | 会话视图装配 |
 | `screen.mjs` | 198 | 终端输出 |
+| `render-events.mjs` | 145 | 每一类事件长什么样 |
 | `session-keys.mjs` | 147 | 键位处理 |
 | `bottom.mjs` | 145 | 输入与层路由 |
 | `keymap.mjs` | 120 | 键位表 |
 | `pane.mjs` | 103 | 单格状态与订阅 |
+| `view.mjs` | 93 | 事件分派与状态栏 |
 | `session-events.mjs` | 28 | Host 事件流 |
+| `palette.mjs` | 33 | 颜色角色 |
+| `text-utils.mjs` | 36 | firstLine / clip / toolSummary |
 
 `cli/` 里：`home.mjs`（居中输入框，95）、`picker.mjs`（会话列表，63）、
 `plain.mjs`（list/tail，60）、`shared.mjs`（15）、`commands.mjs`（组装，15）。
