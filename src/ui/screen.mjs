@@ -87,9 +87,12 @@ export class Screen {
     const width = Math.max(12, Math.floor((columns - (count - 1)) / count))
     const totals = []
     const columns2d = panes.map(pane => {
-      const rows = this.visibleRows(pane.lines ?? [], width, bodyRows, pane.scroll ?? 0)
+      const visible = this.visibleRows(pane.lines ?? [], width, bodyRows, pane.scroll ?? 0)
       totals.push(this.wrapRecord ?? 0)
-      return rows
+      // Same rule as the single-pane view: a short transcript sits at the bottom
+      // of its pane instead of hanging off the top with a gap underneath.
+      const lead = Math.max(0, bodyRows - visible.length)
+      return Array.from({ length: lead }, () => '').concat(visible)
     })
     this.paneTotals = totals
     let out = HOME
@@ -114,12 +117,21 @@ export class Screen {
     const bodyRows = Math.max(1, rows - 2 - layerLines.length)
     const count = panes.length
     const separators = count - 1
-    const each = Math.max(3, Math.floor((bodyRows - separators) / count))
+    // Panes plus their rules must fill the body exactly. Floor division used to
+    // drop a row: the last screen row was never rewritten, so a previous frame
+    // stayed there.
+    const room = Math.max(1, bodyRows - separators)
+    const base = Math.floor(room / count)
+    const spare = room - base * count
+    const heights = panes.map((_, index) => Math.max(1, base + (index < spare ? 1 : 0)))
     let out = HOME
     panes.forEach((pane, index) => {
-      const visible = this.visibleRows(pane.lines ?? [], columns, each, pane.scroll ?? 0)
-      for (let row = 0; row < each; row += 1) {
-        out += clipTo(visible[row] ?? '', columns) + RESET + CLEAR_LINE + '\r\n'
+      const height = heights[index]
+      const visible = this.visibleRows(pane.lines ?? [], columns, height, pane.scroll ?? 0)
+      // Same bottom-align rule as the single-pane view.
+      const lead = Math.max(0, height - visible.length)
+      for (let row = 0; row < height; row += 1) {
+        out += clipTo(row < lead ? '' : (visible[row - lead] ?? ''), columns) + RESET + CLEAR_LINE + '\r\n'
       }
       if (index < separators) out += '\u2500'.repeat(columns) + RESET + CLEAR_LINE + '\r\n'
     })

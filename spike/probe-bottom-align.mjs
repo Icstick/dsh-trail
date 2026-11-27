@@ -43,7 +43,9 @@ function analyzeBody(rows) {
 
 /** Split panes: same question, asked per column. */
 function analyzeColumns(rows) {
-  const body = rows.slice(0, rows.length - 2)
+  let body = rows.slice(0, rows.length - 2)
+  // A single pane routes through draw(), which puts a rule above the composer.
+  while (body.length > 0 && isRule(body[body.length - 1])) body = body.slice(0, -1)
   const width = body[0].split('\u2502').length
   return Array.from({ length: width }, (_, col) => {
     const column = body.map(row => row.split('\u2502')[col] ?? '')
@@ -95,6 +97,25 @@ record('stacked/2', paint(screen => screen.drawPanes({ orientation: 'horizontal'
   { lines: colored(['only one']), status: 'bottom' },
 ], input: '', prompt: '\u276f ', status: 'status' })))
 
+record('panes/3', paint(screen => screen.drawPanes({ panes: [
+  { lines: colored(short), status: 'a' },
+  { lines: colored(['only one']), status: 'b' },
+  { lines: colored(['one', 'two', 'three']), status: 'c' },
+], input: '', prompt: '\u276f ', status: 'status' })))
+
+record('stacked/3', paint(screen => screen.drawPanes({ orientation: 'horizontal', panes: [
+  { lines: colored(short), status: 'a' },
+  { lines: colored(['only one']), status: 'b' },
+  { lines: colored(['one', 'two', 'three']), status: 'c' },
+], input: '', prompt: '\u276f ', status: 'status' })))
+
+record('stacked/long', paint(screen => screen.drawPanes({ orientation: 'horizontal', panes: [
+  { lines: colored(long), status: 'a' },
+  { lines: colored(long), status: 'b' },
+], input: '', prompt: '\u276f ', status: 'status' })))
+
+record('draw/empty', paint(screen => screen.draw([], { input: '', prompt: '\u276f ', status: 'status' })))
+
 let head = 'unknown'
 try { head = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() } catch {}
 const dirty = (() => { try { return execSync('git status --porcelain src/ui/screen.mjs', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() !== '' } catch { return true } })()
@@ -102,7 +123,7 @@ const dirty = (() => { try { return execSync('git status --porcelain src/ui/scre
 console.log('probe: bottom align  ' + COLS + 'x' + ROWS + '  HEAD=' + head + (dirty ? ' (+dirty screen.mjs)' : ''))
 console.log('')
 for (const item of cases) {
-  const analysis = item.name.startsWith('panes/2') ? analyzeColumns(item.rows)
+  const analysis = item.name.startsWith('panes') ? analyzeColumns(item.rows)
     : item.name.startsWith('stacked') ? analyzeSegments(item.rows)
     : [analyzeBody(item.rows)]
   const verdicts = analysis.map(part => part.gap === 0 ? 'bottom' : part.gap === null ? 'empty' : 'top+' + part.gap)
@@ -115,7 +136,7 @@ for (const item of cases) {
 console.log('')
 console.log('map (' + COLS + 'x' + ROWS + ', one char per row; \u00b7 blank \u2500 rule > prompt S status)')
 for (const item of cases) {
-  const line = item.name.startsWith('panes/2')
+  const line = item.name.startsWith('panes')
     ? item.rows.slice(0, -2).map(row => row.split('\u2502').map(cell => hasInk(cell) ? 'T' : '\u00b7').join('|')).join(' ')
     : mapRows(item.rows)
   console.log('  ' + item.name.padEnd(15) + line)
