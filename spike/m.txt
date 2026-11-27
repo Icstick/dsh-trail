@@ -1,0 +1,9 @@
+test: cover render-events branch by branch
+
+22 cases over the event renderer: assistant text and reasoning at each level,
+attachment blocks, approval request/decision/policy, tool calls at three
+detail levels, tool results at three detail levels including the shared
+collapsed hint and the 40-line cap, jobs, errors, subagents, and unknown types.
+
+The renderer takes a context object whose colour codes can be empty strings, so
+the assertions compare plain text rather than escape sequences.

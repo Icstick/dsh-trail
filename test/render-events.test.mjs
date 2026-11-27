@@ -1,0 +1,164 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { renderEvent } from '../src/ui/render-events.mjs'
+
+// A context whose colours are empty strings, so assertions compare plain text.
+const makeCtx = (levels = {}, width = 80) => {
+  const lines = []
+  const C = { reset: '', dim: '', bold: '', user: '', assistant: '', tool: '', job: '', error: '', reasoning: '', status: '' }
+  const ctx = {
+    push: (text) => lines.push(text),
+    C,
+    level: category => levels[category] ?? 'summary',
+    width,
+    state: { collapsedHintShown: false },
+    approvalTools: new Map(),
+  }
+  return { ctx, lines }
+}
+
+const render = (event, levels = {}, width = 80) => {
+  const { ctx, lines } = makeCtx(levels, width)
+  renderEvent(event, ctx)
+  return { lines, ctx }
+}
+
+test('assistant text is indented and split into lines', () => {
+  const { lines } = render({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'one\ntwo' }] } } })
+  assert.deepEqual(lines, ['  one', '  two'])
+})
+
+test('reasoning at summary shows only the first line', () => {
+  const { lines } = render({ type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'first\nsecond' }] } } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].includes('first'))
+  assert.ok(!lines[0].includes('second'))
+})
+
+test('reasoning at full shows every line', () => {
+  const { lines } = render(
+    { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'first\nsecond' }] } } },
+    { reasoning: 'full' },
+  )
+  assert.equal(lines.length, 2)
+})
+
+test('reasoning at hidden produces nothing', () => {
+  const { lines } = render(
+    { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'x' }] } } },
+    { reasoning: 'hidden' },
+  )
+  assert.deepEqual(lines, [])
+})
+
+test('a non-text block is shown as an attachment type', () => {
+  const { lines } = render({ type: 'assistant/message', data: { message: { content: [{ type: 'image' }] } } })
+  assert.ok(lines[0].includes('image'), lines[0])
+})
+
+test('an approval request records the tool for its decision', () => {
+  const { lines, ctx } = render({ type: 'approval/asked', data: { id: 'a1', toolName: 'acp.promotion', reason: 'r' } })
+  assert.ok(lines[0].includes('acp.promotion'))
+  assert.equal(ctx.approvalTools.get('a1'), 'acp.promotion')
+})
+
+test('an approval request shows up to four reason lines', () => {
+  const reason = 'one\ntwo\nthree\nfour\nfive'
+  const { lines } = render({ type: 'approval/asked', data: { id: 'a1', toolName: 't', reason } })
+  // one header + four reason lines
+  assert.equal(lines.length, 5)
+  assert.ok(!lines.join(' ').includes('five'))
+})
+
+test('a decision without a matching request still renders', () => {
+  const { lines } = render({ type: 'approval/decided', data: { id: 'unknown', outcome: 'rejected' } })
+  assert.ok(lines[0].includes('已拒绝'))
+})
+
+test('every outcome has a label', () => {
+  for (const [outcome, expected] of [['allowed-once', '已允许'], ['rejected', '已拒绝'], ['cancelled', '已cancelled']]) {
+    const { lines } = render({ type: 'approval/decided', data: { id: 'x', outcome } })
+    assert.ok(lines[0].includes(expected), outcome + ' -> ' + lines[0])
+  }
+})
+
+test('policy ask and never each render a line', () => {
+  assert.ok(render({ type: 'approval/policy', data: { policy: 'ask' } }).lines[0].includes('每次询问'))
+  assert.ok(render({ type: 'approval/policy', data: { policy: 'never' } }).lines[0].includes('从不询问'))
+})
+
+test('an unknown policy renders nothing', () => {
+  assert.deepEqual(render({ type: 'approval/policy', data: { policy: 'sometimes' } }).lines, [])
+})
+
+test('toolCall=line shows one line, toolCall=full adds the arguments', () => {
+  const event = { type: 'tool/call', data: { name: 'run_code', arguments: JSON.stringify({ description: 'd', code: 'a\nb' }) } }
+  assert.equal(render(event).lines.length, 1)
+  const full = render(event, { toolCall: 'full' })
+  assert.ok(full.lines.length > 1)
+  assert.ok(full.lines.some(l => l.includes('run_code')))
+})
+
+test('toolCall=hidden shows nothing', () => {
+  const event = { type: 'tool/call', data: { name: 'x', arguments: '{}' } }
+  assert.deepEqual(render(event, { toolCall: 'hidden' }).lines, [])
+})
+
+test('a collapsed result sets the shared hint flag once', () => {
+  const event = seq => ({ type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'a\nb' }] } } })
+  const { ctx, lines } = makeCtx({ toolResult: 'collapsed' })
+  renderEvent(event(1), ctx)
+  renderEvent(event(2), ctx)
+  assert.equal(lines.length, 1, 'only the first collapsed result gets a hint')
+  assert.equal(ctx.state.collapsedHintShown, true)
+})
+
+test('a non-collapsed result clears the hint flag', () => {
+  const { ctx } = makeCtx({ toolResult: 'summary' })
+  ctx.state.collapsedHintShown = true
+  renderEvent({ type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'x' }] } } }, ctx)
+  assert.equal(ctx.state.collapsedHintShown, false)
+})
+
+test('an empty tool result renders nothing in any mode', () => {
+  for (const mode of ['collapsed', 'summary', 'full']) {
+    const { lines } = render({ type: 'tool/result', data: { message: { content: [] } } }, { toolResult: mode })
+    assert.deepEqual(lines, [], mode)
+  }
+})
+
+test('an error result is coloured as an error but still renders', () => {
+  const { lines } = render({ type: 'tool/result', data: { message: { isError: true, content: [{ type: 'text', text: 'boom' }] } } }, { toolResult: 'summary' })
+  assert.ok(lines[0].includes('boom'))
+})
+
+test('the full result caps at 40 lines and counts the rest', () => {
+  const text = Array.from({ length: 50 }, (_, i) => 'line' + i).join('\n')
+  const { lines } = render({ type: 'tool/result', data: { message: { content: [{ type: 'text', text }] } } }, { toolResult: 'full' })
+  assert.equal(lines.length, 41, 'forty lines plus the remainder notice')
+  assert.ok(lines[40].includes('10'))
+})
+
+test('jobs render a registered line and a settled line', () => {
+  assert.ok(render({ type: 'job/registered', data: { kind: 'pwsh', label: 'run tests' } }).lines[0].includes('run tests'))
+  assert.ok(render({ type: 'job/settled', data: { kind: 'pwsh' } }).lines[0].includes('完成'))
+})
+
+test('errors render short by default and verbose at full', () => {
+  const event = { type: 'turn/error', data: { message: 'something broke' } }
+  const short = render(event)
+  assert.equal(short.lines.length, 1)
+  assert.ok(short.lines[0].includes('something broke'))
+  const full = render(event, { error: 'full' })
+  assert.ok(full.lines.length > 1)
+})
+
+test('subagents only appear at the inline level', () => {
+  const event = { type: 'subagent/start', data: { name: 'helper' } }
+  assert.deepEqual(render(event, { subagent: 'collapsed' }).lines, [])
+  assert.ok(render(event, { subagent: 'inline' }).lines[0].includes('helper'))
+})
+
+test('an unknown event type is a no-op', () => {
+  assert.deepEqual(render({ type: 'not/real', data: {} }).lines, [])
+})
