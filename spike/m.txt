@@ -1,12 +1,4 @@
-docs: prune to four documents, archive the process records
+docs: add the source layout to state.md
 
-docs/ is now: state.md (current capability + gaps + how it was verified),
-design-study.md (what the four reference TUIs do), refactor-plan.md (the A/B/C
-refactor), plan-20261126-attach-client.md (the original design, marked as
-historical).
-
-Archived under docs/archive/: review-20261127, verify-20261127, and the two
-early analyses whose content design-study.md now covers.
-
-spike/ keeps the five M0 connection scripts; nineteen one-off probes moved to
-spike/archive/.
+2809 lines across 30 files; ui/ holds 1694 of them. Records what each
+directory is for so the next person does not have to infer it from filenames.

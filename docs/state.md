@@ -56,6 +56,21 @@ icacls "D:\DSH_workspace" /setowner "NeoVox"
 icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 ```
 
+## 代码结构
+
+2809 行 / 30 个文件。
+
+| 目录 | 文件 | 行数 | 管什么 |
+|---|---|---|---|
+| `connect/` | 4 | 224 | RPC、流、cookie 自签、SSH 隧道 |
+| `session/` | 2 | 157 | 事件归约、待应答（审批/提问） |
+| `render/` | 1 | 67 | 纯文本渲染（`tail` 用） |
+| `ui/` | 17 | 1694 | 全屏视图：屏幕、层栈、键位、渲染、滚动、pane、布局 |
+| `cli/` | 1 | 237 | home（居中输入框）、picker、list、tail |
+| `verify/` | 3 | 194 | J1 判据、流式一致性 |
+| 根 | 2 | 236 | `main.mjs`（组装）、`config.mjs` |
+
+最大的两个文件是 `ui/session-view.mjs`（340 行，会话视图主体）和 `ui/view.mjs`（243 行，渲染）。
 ## 排查记录
 
 ### 问题卡片：一度误判为「接不了」
