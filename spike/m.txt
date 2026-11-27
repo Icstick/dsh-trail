@@ -1,14 +1,12 @@
-docs: the question card works; my earlier conclusion was wrong
+docs: prune to four documents, archive the process records
 
-I reported that ask_user_question never reaches an external client. That was
-wrong, and the mistake was in the test design, not the code.
+docs/ is now: state.md (current capability + gaps + how it was verified),
+design-study.md (what the four reference TUIs do), refactor-plan.md (the A/B/C
+refactor), plan-20261126-attach-client.md (the original design, marked as
+historical).
 
-Apparatus that actually proves it: listen on the events stream, wait for ready,
-then fire the prompt, then wait. The frame arrives:
-  waterfall user-questions/request {"questions":[{"id":"depart_now_2",...}]}
-dsh-trail renders the card, pressing 1 then Enter sends the answer, and the
-agent receives {"answers":[{"id":"depart_now_2","selected":["出发"]}]}.
+Archived under docs/archive/: review-20261127, verify-20261127, and the two
+early analyses whose content design-study.md now covers.
 
-My two earlier tests were both broken: the first queried history after the fact
-without ever listening, the second opened the stream for four seconds without
-triggering anything, so only 'ready' ever arrived.
+spike/ keeps the five M0 connection scripts; nineteen one-off probes moved to
+spike/archive/.
