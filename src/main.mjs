@@ -17,6 +17,7 @@ import { buildLines, statusBar, popupLines, completionLines } from './ui/view.mj
 import { createLayers } from './ui/layers.mjs'
 import { createKeymap } from './ui/keymap.mjs'
 import { createBottom } from './ui/bottom.mjs'
+import { createPane } from './ui/pane.mjs'
 import { runCommand } from './ui/commands-run.mjs'
 import { createCli } from './cli/commands.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
@@ -104,15 +105,17 @@ async function open(sessionId, secondId) {
   const details = createDetails(config.details)
   const theme = createTheme(config.theme)
   const screen = new Screen()
-  const makePane = id => ({
+  // Placeholder until requestRedraw exists; panes start before that and would
+  // otherwise touch the view before it is ready.
+  let notify = () => {}
+  const createPaneFor = id => createPane({
     sessionId: id,
-    state: createSessionState(),
-    extra: { connected: false, running: false, note: '', queueSize: 0 },
-    controller: new AbortController(),
-    scroll: 0,
+    follow: options => followSession({ base: BASE, cookie, ...options }),
+    rpc,
+    onUpdate: () => notify(),
   })
-  const panes = [makePane(sessionId)]
-  if (secondId) panes.push(makePane(secondId))
+  const panes = [createPaneFor(sessionId)]
+  if (secondId) panes.push(createPaneFor(secondId))
   let focus = 0
   let split = panes.length > 1
   let orientation = 'vertical'
@@ -162,15 +165,7 @@ async function open(sessionId, secondId) {
   }
 
   /** Swap what the focused pane is watching, keeping its slot in the layout. */
-  const openInPane = pane => sessionId => {
-    pane.controller.abort()
-    pane.controller = new AbortController()
-    pane.sessionId = sessionId
-    pane.state = createSessionState()
-    pane.extra = { connected: false, running: false, note: '', queueSize: 0 }
-    pane.scroll = 0
-    startPane(pane)
-  }
+  const openInPane = pane => sessionId => pane.retarget(sessionId)
   const noteTimer = () => { setTimeout(() => { extra.note = ''; redraw() }, 2500) }
 
   let redrawQueued = false
@@ -179,6 +174,8 @@ async function open(sessionId, secondId) {
     redrawQueued = true
     setImmediate(() => { redrawQueued = false; redraw() })
   }
+  // From here on the panes have somewhere to report to.
+  notify = () => requestRedraw()
 
   const setFocus = index => {
     focus = index
@@ -271,7 +268,7 @@ async function open(sessionId, secondId) {
         sessionId: panes[focus].sessionId, requestId: randomUUID(), mode, content: [{ type: 'text', text }],
       } })
       extra.note = mode === 'steer' ? '已插话' : (extra.running ? '已排队' : '已发送')
-      void refreshQueue(panes[focus])
+      void panes[focus].refreshQueue()
       if (receipt && receipt.accepted === false) extra.note = 'Host 未接受'
     } catch (error) {
       extra.note = '发送失败：' + String(error.message).slice(0, 60)
@@ -386,7 +383,7 @@ async function open(sessionId, secondId) {
           if (panes.length <= 1) { extra.note = '只剩一格了'; noteTimer() }
           else {
             const [closed] = panes.splice(focus, 1)
-            closed.controller.abort()
+            closed.stop()
             focus = Math.min(focus, panes.length - 1)
             state = panes[focus].state
             extra = panes[focus].extra
@@ -464,33 +461,8 @@ async function open(sessionId, secondId) {
   const stop = () => { try { restore() } catch {} process.exit(0) }
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
-  const refreshQueue = async pane => {
-    try {
-      const state2 = await rpc('session/state', { request: { sessionId: pane.sessionId } })
-      pane.extra.queueSize = state2?.queue?.length ?? 0
-      requestRedraw()
-    } catch { /* status bar only; a failed probe must not disturb the view */ }
-  }
-
-  const startPane = pane => {
-    void (async () => {
-      try {
-        for await (const frame of followSession({ base: BASE, cookie, sessionId: pane.sessionId, maxMessages: 200, signal: pane.controller.signal })) {
-          const outcome = pane.state.ingest(frame)
-          if (outcome.kind === 'snapshot') { pane.extra.connected = true; void refreshQueue(pane) }
-          if (outcome.kind === 'event') {
-            const type = outcome.event?.type
-            if (type === 'turn/start' || type === 'turn/started') pane.extra.running = true
-            if (type === 'turn/end' || type === 'turn/completed' || type === 'turn/error') pane.extra.running = false
-          }
-          requestRedraw()
-        }
-      } catch (error) {
-        if (error?.name !== 'AbortError') pane.extra.note = '连接断开'
-      }
-    })()
-  }
-  for (const pane of panes.slice(1)) startPane(pane)
+  // Panes own their own follow streams and queue probes; main only starts them.
+  for (const pane of panes) pane.start()
   const eventsAbort = new AbortController()
   void (async () => {
     try {
@@ -507,14 +479,14 @@ async function open(sessionId, secondId) {
       if (error?.name !== 'AbortError') extra.note = '事件流断开'
     }
   })()
-  startPane(panes[0])
+
   try {
     redraw()
     // Every pane owns its own stream; the viewport lives until a key or signal exits.
     await new Promise(() => {})
   } finally {
     eventsAbort.abort()
-    for (const pane of panes) pane.controller.abort()
+    for (const pane of panes) pane.stop()
     restore()
   }
 }
