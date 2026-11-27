@@ -1,11 +1,17 @@
-refactor: key handling moves to ui/session-keys.mjs
+test: cover the pure layers with node:test
 
-session-view.mjs 333 -> 233. The 127-line key block now lives in its own
-module and takes everything through one context object: layout state, ui,
-pending, layers, details, the answer/submit/scroll callbacks.
+Six suites, 63 tests, no dependencies beyond node:test:
 
-Verified in a PTY: open renders, typing works, '/' raises the command list,
-Enter runs the highlighted entry, ctrl+b o still reports no second session.
+  width      character and display width, wrapping, clipping (10)
+  markdown   fences, headings, bullets, ordered lists (8)
+  detail     the six categories, levels, overrides, rejection messages (8)
+  keymap     spec parsing, labels, every default binding, resolve (10)
+  pending    question and approval cards, dedupe, selection marks (8)
+  store      snapshot/event/assistant-stream reduction, dedupe, prepend (9)
+  bottom     undo grouping, backspace, clear, layer priority, paste (11)
 
-docs/state.md updated with the new layout: 2885 lines across 36 files, largest
-is now view.mjs at 243.
+Writing the markdown tests found a real defect: a closing fence rendered as
+"── code ──" while its opening showed the language. The label is now carried
+across the block.
+
+npm test runs them.

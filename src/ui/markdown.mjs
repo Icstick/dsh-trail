@@ -13,10 +13,14 @@ const ORDERED = /^(\s*)(\d+[.)])\s+(.*)$/
 export function markdownLines(text) {
   const out = []
   let fenced = false
+  // Remember what the opening fence was labelled with so the closing marker
+  // matches it instead of falling back to a generic "code".
+  let fenceLabel = ''
   for (const raw of String(text ?? '').split('\n')) {
     const fence = raw.match(FENCE)
     if (fence) {
-      out.push({ line: '\u2500\u2500 ' + (fence[1] || 'code') + ' \u2500\u2500', kind: 'code' })
+      if (!fenced) fenceLabel = fence[1] || 'code'
+      out.push({ line: '\u2500\u2500 ' + fenceLabel + ' \u2500\u2500', kind: 'code' })
       fenced = !fenced
       continue
     }

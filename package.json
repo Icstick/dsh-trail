@@ -11,6 +11,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "test": "node --test",
     "tail": "node src/main.mjs tail",
     "list": "node src/main.mjs list"
   },
