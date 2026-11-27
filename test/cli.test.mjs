@@ -117,3 +117,29 @@ test('--help works on a machine that never ran DSH', () => {
   assert.match(String(result.stdout), /dsh-trail \d/)
   assert.equal(String(result.stderr).includes('凭据'), false, String(result.stderr))
 })
+
+test('the usage names serve, and what it needs', () => {
+  const result = run(['--help'])
+  assert.equal(result.status, 0)
+  const stdout = String(result.stdout)
+  assert.match(stdout, /dsh-trail serve --session <id>/)
+  assert.match(stdout, /--cache-dir <path>/)
+})
+
+test('serve without a session says what to pass, and does not call the Host', () => {
+  const dir = sandbox()
+  const result = run(['--cookie-file', cookieFile(dir), 'serve'], { DSH_TRAIL_BASE: DEAD_HOST })
+  const stderr = String(result.stderr)
+  assert.equal(result.status, 1)
+  assert.match(stderr, /serve 需要至少一个 --session/)
+  // The argument check runs before the listing, so a dead Host is never reached.
+  assert.equal(stderr.includes('连不上 Host'), false, stderr)
+})
+
+test('serve with a session checks it against the Host before staying up', () => {
+  const dir = sandbox()
+  const result = run(['--cookie-file', cookieFile(dir), 'serve', '--session', 'session-nope'], { DSH_TRAIL_BASE: DEAD_HOST })
+  const stderr = String(result.stderr)
+  assert.equal(result.status, 1)
+  assert.match(stderr, /连不上 Host/)
+})

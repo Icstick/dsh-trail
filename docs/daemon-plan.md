@@ -1,11 +1,12 @@
-# 常驻与多端：最小方案（2026-11-27）
+# 常驻与多端：最小方案（2026-11-27 起，2026-11-28 落地）
 
-> 状态：只有第一块（帧缓存）落地了，其余是计划。写在这里是为了下次开工不用重新想。
+> 状态：`serve`、`open` 的回放、缓存读写与压缩都已落地并有测试。真机验过的两条写在
+> 「失败模式与判据」表里，其余标「未做」。
 
 ## 要解决的两件事
 
-1. **关掉终端不丢流**：现在 TUI 一退，订阅就断；再打开只能看到 Host 里的历史，
-   中间那段（如果 Host 还在跑）会补上，但「离开期间发生了什么」没有本地记录可翻。
+1. **关掉终端不丢流**：TUI 一退订阅就断；再打开只能看到 Host 里的历史，
+   「离开期间发生了什么」没有本地记录可翻。
 2. **多端同看**：同一台机器上开两个 TUI 看同一个会话，现在各订阅一条流，能用但没有共享状态。
 
 ## 边界：帧层，不碰协议
@@ -14,24 +15,63 @@
 （`snapshot` / `event` / `assistant-stream`），一行一个 JSON；读端把缓存喂进同一个
 `createSessionState()`，靠 seq 去重——这套去重已经在用了，不新增机制。
 
+## Host 侧行为：三个实测（2026-11-28，`spike/probe-throughseq.mjs`）
+
+这三条决定了 daemon 不需要额外协议逻辑，写在这里省得下次重测：
+
+1. **越界的 `throughSeq` 不会报错。** `null` / `1e9` / `head+1e7` 三档在 Host 上不可区分：都是一份
+   snapshot，`snapshot.cursor` 永远回落到真实 head（8337），没有 error 帧、没有 end、不断流。
+   所以「磁盘游标比 Host 大」不需要复位逻辑——relay 收到 snapshot 就会把游标覆盖成真值。
+2. **拿普通 event 的 seq 当 `throughSeq` 也能被接受，但不触发回放**：只给 snapshot，中间那段不回放。
+   所以续传点用 `snapshot.cursor` 而不是「最后一条 event 的 seq」——两者都不会漏，但前者是
+   Host 自己写下的位置。
+3. **snapshot 只带最近一段**（`maxMessages` 个记录，`hasMore: true`），`cursor` = 窗口最后一条
+   记录的 seq = 当时的 head。子代理会话（`origin: subagent`）用裸 id 跟会在 36ms 内收到
+   `session/agent-busy`——这也是一条错误的形状：`serve` 遇到它连续 5 次就停。
+
 ## 形态
 
 ```
-dsh-trail serve [--session <id>]...     # 常驻：跟随、追加缓存、断流重连
-~/.dsh-trail/cache/<sessionId>.ndjson   # 缓存（第一块已实现）
-dsh-trail open <id>                     # 读端：先 replay 缓存，再跟流
+dsh-trail serve [--session <id>]...    # 常驻：跟随、追加缓存、断流重连
+~/.dsh-trail/cache/<sessionId>.ndjson  # 缓存（一行一帧）
+dsh-trail open <id>                    # 读端：先 replay 缓存，再跟流
 ```
 
 写者单进程（先不做锁）；读者可以多个，只读不改。
 
+| 件 | 做什么 |
+|---|---|
+| `src/daemon/cache.mjs` | 一行一帧的读写；追加前补尾行换行；`compact()` 只留最后一个 snapshot 之后 |
+| `src/daemon/relay.mjs` | 单会话跟随：写帧、从 `snapshot.cursor` 续传、退避重连；同一错误码连续 5 次就放弃并打一行 |
+| `src/daemon/serve.mjs` | 管 N 个 relay，启动时 compact，收到信号一起停 |
+| `src/daemon/replay.mjs` | `readReplayFrames` / `withReplay`：只在第一次 follow（`throughSeq == null`）之前回放 |
+
+写入口只有一处：`src/main.mjs` 把 `openSession` 收到的 `followSession` 换成 `withReplay(...)`。
+`tail` / `copy` 保持原样——给它们接上回放会写出只有一帧的「缓存」，那不是缓存。
+
+relay 不持有 `createSessionState()`：那个结构的 `events` 只增不减，常驻进程会无限吃内存。
+写者只需要一个游标。
+
 ## 失败模式与判据
 
-| 情况 | 现在的行为 | 要验的 |
+| 情况 | 现在的行为 | 证据 |
 |---|---|---|
-| 写者写到一半被杀 | 最后一行是半截 JSON → `readCache` 计入 `bad`，不抛 | 已有测试（`test/cache.test.mjs`） |
-| 缓存与 Host 分叉 | 以 `seq` 去重，snapshot 重新对齐 `cursor` | 待验 |
-| 写者没起 | 读端照常连 Host，只是没有「离开期间」的记录 | 待验 |
-| 缓存长到很大 | 按会话截断（保留最近 N MB / 最近一次 snapshot 之后） | 未设计 |
+| 写者写到一半被杀 | 读端 `bad += 1` 不抛；重启后追加前先补换行，首帧不会丢 | `test/cache.test.mjs` 两条 + `test/relay.test.mjs` |
+| 缓存与 Host 分叉 | 回放 + 续传后 events 的 seq 无重复、严格递增 | 真机 `spike/probe-replay.mjs`：2679 帧回放、619 条 events、0 duplicate、严格递增 |
+| 写者没起 | `withReplay` 原样把参数交给 follow，行为与没有缓存时相同 | `test/replay.test.mjs` |
+| 写者对同一个错误一直重试 | 同一错误（有 code 或没有）连续 5 次就停并打印 `giving up`；退避从第一次起就不超过 `maxBackoff` | `test/relay.test.mjs`、`test/serve.test.mjs` |
+| 磁盘游标比 Host 的 head 大 | 不必处理：Host 回落到真实 head 给整份 snapshot，relay 收到就覆盖游标，一次重连自愈 | 真机探针（上面「三个实测」第 1 条）|
+| 缓存长到很大 | 启动时 compact 到最后一个 snapshot；但 assistant-stream 占大头（一次 14 秒跟流写出 2670 条），还没按 attempt 收敛 | **未做** |
+
+## 还没做
+
+- `open` 的回放还没在**真 TUI** 里走过一遍（要真终端）：`test/replay.test.mjs` 覆盖了
+  `withReplay` 本身，真机探针覆盖了「回放 + 续传后 seq 无重复」，中间那层 `openSession` 的接线
+  只靠代码审读。回放时 pane 的 snapshot 分支会多调一次 `session/state`（刷队列），可以接受。
+- 缓存体积：`assistant-stream` 是多数，按 attemptId 只留最后状态可以省掉绝大部分
+- 多写者：现在不锁，两个 serve 写同一会话会交错插重复帧（靠 seq 去重兜住，代价是文件变大）
+- 常驻形态：Windows 计划任务 / systemd 的安装脚本
+- 多端同看：读端可以多个，但两端互相不知道对方在看什么（没有共享状态）
 
 ## 不做
 

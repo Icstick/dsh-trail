@@ -105,11 +105,26 @@ dsh-trail open <id>      直接打开指定会话
 dsh-trail list           列出会话（纯文本）
 dsh-trail tail <id> [n]  跟流输出，适合管道
 dsh-trail copy <id> [seq] 打印一条消息的纯文本（接 clip / pbcopy / xclip）
+dsh-trail serve --session <id>...  常驻跟会话，把帧写进本地缓存（关终端不丢流）
 dsh-trail where          Host、配置、隧道、凭据来源
 dsh-trail init [--force] 写一份配置样例
 ```
 
 两格并排：`dsh-trail open <会话A> <会话B>`。
+
+### 关掉终端之后
+
+`dsh-trail serve --session <id>` 是一个只写缓存的常驻进程：它跟会话、把每一帧写进
+`~/.dsh-trail/cache/<id>.ndjson`，断流自己退避重连。`dsh-trail open <id>` 打开时先回放这份缓存，
+再从缓存里的游标接着跟流——离开期间发生的事因此还在。
+
+```
+dsh-trail serve --session <id> [--session <id> ...] [--cache-dir <path>] [--max-messages <n>]
+```
+
+缓存不是第二个事实源：存的就是 Host 发来的三种帧，读端靠 seq 去重，跟重连用的是同一套机制。
+常驻进程在前台跑，后台交给外面的东西（nohup / 计划任务 / systemd）。写者被硬杀时最后一行可能是
+半截 JSON：读端把它计入 `bad` 而不抛错，重启后的第一帧也不会被粘在那半行后面。
 
 ### 键位
 
@@ -276,8 +291,8 @@ workspace 与 queue 各自成模块）。
 ## 测试
 
 ```
-npm test          339 个单元测试，不需要 Host
-npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
+npm test          367 个单元测试，不需要 Host
+npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
 单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题、
@@ -285,7 +300,9 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 畸形帧）。
 另有几类起真进程或真流的测试：`cli` 起二进制验非 TTY / 坏配置 / 未知 host / 无凭据时的
 `--help`，`session-keys` 用假 stdin 验键位真的走键位表，`pane` 与 `workspaces` 验断流重连与
-续传，`rpc` 验 Host 不回包时超时，`view-units` 用一份 golden 钉住「单元层改完输出不变」。
+续传，`rpc` 验 Host 不回包时超时，`view-units` 用一份 golden 钉住「单元层改完输出不变」，
+`serve` / `relay` / `replay` / `cache` 用假 follow 验常驻缓存（续传点、退避上限、放弃阈值、
+写者被杀后首帧不丢、回放不破坏 seq 去重）。
 
 Windows 和 Linux 都跑过，同样全绿。
 

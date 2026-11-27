@@ -24,12 +24,15 @@
 **连**
 - 本地 / SSH 隧道 / `--boot <profile>`（web 类 profile 用启动令牌换 cookie）
 - 断流自动重连并从 `seq` 续传（会话与工作区两路）
+- **常驻缓存**：`dsh-trail serve --session <id>` 跟会话并把帧写进 `~/.dsh-trail/cache/`，
+  `open` 时先回放再续传（离开期间的事还在）；同一错误连续 5 次就停下来报，不刷屏
 
 **验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
 macOS 只在代码里推断过，没实测。
 
 **还没做**
-- **daemon 分离**：现在每个 pane 各自重连；要把「关终端不丢流 / 多端同看」做成真能力，得有一个本地中继
+- 缓存体积：`assistant-stream` 帧占大头（一次 14 秒跟流写出 2670 条），还没按 attemptId 收敛
+- 多端同看：读端可以多个，但两端互相不知道对方在看什么（没有共享状态）
 - 归档会话的本地过滤只在 `/sessions` 与 picker 生效，`/workspace` 的计数没减
 - `session/updateQueue` 的 steer 后行为（挪到队尾）没做二次确认
 - 复制依赖终端支持 OSC52；不支持时得走 `dsh-trail copy`
@@ -62,8 +65,8 @@ macOS 只在代码里推断过，没实测。
 ## 测试
 
 ```
-npm test          339 个单元测试，不需要 Host
-npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
+npm test          367 个单元测试，不需要 Host
+npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
 | 套件 | 覆盖 |

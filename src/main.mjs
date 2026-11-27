@@ -10,10 +10,12 @@ import { createRpc } from './connect/rpc.mjs'
 import { followSession, openStream } from './connect/stream.mjs'
 import { signCookie, signCookieFromFile, homeDir, credentialsFile } from './connect/credentials.mjs'
 import { bootHost, cookieFromLaunch } from './connect/boot.mjs'
-import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_DIR, sampleConfig } from './config.mjs'
+import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_DIR, CACHE_DIR, sampleConfig } from './config.mjs'
 import { createTunnel } from './connect/tunnel.mjs'
 import { createCli } from './cli/commands.mjs'
 import { openSession } from './ui/session-view.mjs'
+import { withReplay } from './daemon/replay.mjs'
+import { serve } from './daemon/serve.mjs'
 
 const argv = process.argv.slice(2)
 // The project was renamed dsh-tui -> dsh-trail; the config file already accepts
@@ -24,6 +26,12 @@ const COOKIE_FROM_ENV = process.env.DSH_TRAIL_COOKIE_FILE ?? process.env.DSH_TUI
 const flag = name => {
   const index = argv.indexOf(name)
   return index >= 0 ? argv[index + 1] : undefined
+}
+/** Every value of a repeated flag, in order: `--session a --session b`. */
+const flags = name => {
+  const values = []
+  argv.forEach((value, index) => { if (value === name && index + 1 < argv.length) values.push(argv[index + 1]) })
+  return values
 }
 const BOOLEAN_FLAGS = new Set(['--probe', '--force'])
 const positional = argv.filter((value, index) =>
@@ -174,6 +182,7 @@ function usage() {
   console.log('  dsh-trail list           列出会话（纯文本）')
   console.log('  dsh-trail tail <id> [n]  跟流输出，适合管道')
   console.log('  dsh-trail copy <id> [seq] 打印一条消息的纯文本，可接 clip / xclip')
+  console.log('  dsh-trail serve --session <id>...  常驻跟一个或多个会话，把帧写进本地缓存（关终端不丢流）')
   console.log('  dsh-trail where          Host、配置、隧道、凭据来源')
   console.log('  dsh-trail init [--force] 写一份配置样例')
   console.log('')
@@ -183,9 +192,19 @@ function usage() {
   console.log('  --boot-port <port>       起 Host 时钉住端口（同时关掉浏览器窗口）')
   console.log('  --boot-command <path>    用指定的 dsh 去起（PATH 上的可能不是安装版）')
   console.log('  --cookie-file <path>     用指定的 cookie 文件（远程 Host）')
+  console.log('  --cache-dir <path>       serve 的缓存目录，也是 open 回放读的地方（默认 ~/.dsh-trail/cache）')
+  console.log('  --max-messages <n>       serve 每次跟流的窗口，默认 200')
   console.log('')
   console.log('当前 Host：' + BASE)
 }
+
+// Where `serve` writes and `open` reads. The replay wrapper only touches the
+// interactive path: tail and copy keep the plain follow they always had.
+const CACHE_ROOT = flag('--cache-dir') ?? CACHE_DIR
+// followSession takes the Host; a pane takes the options and binds it itself. The
+// daemon calls it directly, so it needs the same binding.
+const trailFollow = options => followSession({ base: BASE, cookie, ...options })
+const replayFollow = withReplay({ follow: trailFollow, cacheRoot: CACHE_ROOT })
 
 /**
  * Check the Session exists before taking over the screen. Without this a typo
@@ -213,7 +232,53 @@ const open = async (id, secondId, initialPrompt) => {
     process.exitCode = 1
     return
   }
-  await openSession({ sessionId: id, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
+  await openSession({ sessionId: id, secondId, initialPrompt, BASE, cookie, rpc, config, followSession: replayFollow, openStream })
+}
+/**
+ * Stay attached to one or more Sessions and keep their caches fed. Runs in the
+ * foreground: the process lifetime is the thing being asked for, so backgrounding
+ * is the caller's business (nohup, a service, a scheduled task).
+ */
+const runServe = async ids => {
+  if (ids.length === 0) {
+    console.error('dsh-trail: serve 需要至少一个 --session <id>。')
+    console.error('  用 dsh-trail list 看现有会话。')
+    process.exitCode = 1
+    return
+  }
+  let listed = null
+  try {
+    listed = await rpc('session/list', { _request: {} })
+  } catch (error) {
+    console.error('dsh-trail: 连不上 Host：' + BASE)
+    console.error('  ' + String(error?.message ?? error).slice(0, 120))
+    process.exitCode = 1
+    return
+  }
+  const known = new Set((listed?.items ?? []).map(item => item.sessionId))
+  const unknown = ids.filter(id => !known.has(id))
+  if (unknown.length > 0) {
+    console.error('dsh-trail: 没有这个会话：' + unknown.join(', '))
+    console.error('  用 dsh-trail list 看现有会话。')
+    process.exitCode = 1
+    return
+  }
+  const controller = new AbortController()
+  const stop = () => controller.abort()
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  const maxMessages = Number(flag('--max-messages') ?? 200)
+  const running = serve({
+    sessions: ids,
+    follow: trailFollow,
+    root: CACHE_ROOT,
+    maxMessages: Number.isFinite(maxMessages) && maxMessages > 0 ? maxMessages : 200,
+    signal: controller.signal,
+    log: line => process.stderr.write('dsh-trail: ' + line + '\n'),
+  })
+  // Stay alive until asked to stop; the relays keep their own loops.
+  await new Promise(resolve => { controller.signal.addEventListener('abort', resolve, { once: true }) })
+  running.stop()
 }
 const cli = createCli({ rpc, BASE, cookie, followSession, open, openStream })
 
@@ -224,6 +289,7 @@ try {
   else if (command === 'open') await open(rest[0], rest[1])
   else if (command === undefined) await cli.home()
   else if (command === 'resume') await cli.picker()
+  else if (command === 'serve') await runServe(flags('--session'))
   else if (command === 'where') console.log(JSON.stringify({
     host: BASE,
     authority,

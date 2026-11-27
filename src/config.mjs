@@ -14,6 +14,12 @@ export const CONFIG_FILE = process.env.DSH_TRAIL_CONFIG
   ?? process.env.DSH_TUI_CONFIG
   ?? path.join(CONFIG_DIR, 'config.toml')
 
+/**
+ * Where `serve` keeps the frame cache, one file per Session. Overridable so a
+ * test (and a second setup) never writes into the reader's own cache.
+ */
+export const CACHE_DIR = process.env.DSH_TRAIL_CACHE ?? path.join(CONFIG_DIR, 'cache')
+
 const DEFAULTS = {
   base: 'http://127.0.0.1:2830',
   splitKeys: 'tmux',

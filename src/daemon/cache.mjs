@@ -34,13 +34,54 @@ export function decodeLine(line) {
   return { at: parsed.at ?? 0, type: parsed.type, frame: { type: parsed.type, ...(parsed.frame ?? {}) } }
 }
 
+/** True when the file is empty or its last byte is a newline. */
+function endsAtLineBreak(file) {
+  let size
+  try { size = fs.statSync(file).size } catch { return true }
+  if (size === 0) return true
+  const fd = fs.openSync(file, 'r')
+  try {
+    const last = Buffer.alloc(1)
+    fs.readSync(fd, last, 0, 1, size - 1)
+    return last[0] === 0x0a
+  } finally { fs.closeSync(fd) }
+}
+
 /** Append one frame; creates the directory when needed. Returns the path. */
 export function appendFrame(file, frame, at = Date.now()) {
   const line = encodeFrame(frame, at)
   if (line === null) return null
   fs.mkdirSync(path.dirname(file), { recursive: true })
+  // A writer killed mid-line leaves half a JSON object behind. Appending on top of
+  // it would glue the next frame to the fragment, and the whole line would fail to
+  // parse: one bad byte would cost every frame written after the restart.
+  if (!endsAtLineBreak(file)) fs.appendFileSync(file, '\n')
   fs.appendFileSync(file, line + '\n')
   return file
+}
+
+/**
+ * Keep the cache from growing without bound: drop everything before the last
+ * snapshot, which is a complete state on its own. Returns what was kept and what
+ * went, so a caller can log it.
+ */
+export function compact(file) {
+  let text
+  try { text = fs.readFileSync(file, 'utf8') } catch { return { kept: 0, dropped: 0, missing: true } }
+  const kept = []
+  const lines = text.split('\n').filter(line => line.trim())
+  for (const line of lines) {
+    const decoded = decodeLine(line)
+    if (decoded !== null) kept.push({ line, type: decoded.type })
+  }
+  let start = 0
+  for (let index = kept.length - 1; index >= 0; index -= 1) {
+    if (kept[index].type === 'snapshot') { start = index; break }
+  }
+  const survive = kept.slice(start).map(entry => entry.line)
+  const dropped = kept.length - survive.length
+  if (dropped > 0) fs.writeFileSync(file, survive.join('\n') + '\n')
+  return { kept: survive.length, dropped, missing: false }
 }
 
 /**

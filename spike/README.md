@@ -13,10 +13,14 @@
 | probe-frame.mjs | 用真 Screen 画一帧到内存流，数写了多少行——差一行就说明正文被顶出屏幕 |
 | probe-lines.mjs | 把每行原文和折行数打出来，查「是不是行里其实没字」 |
 | probe-frame-grid.mjs | 把一帧按终端行序铺成纯文本网格，直接看内容落在第几行 |
+| probe-replay.mjs | 把一份缓存喂进真 `createSessionState()`，再从 cursor 续传：报帧数、重复数、seq 是否严格递增 |
+| probe-throughseq.mjs | Host 对 `throughSeq` 的取值行为：`null` / `1e9` / `head+1e7`，以及拿普通 event 的 seq 当游标时会不会回放 |
 
 运行方式：node spike/<name>.mjs，可选参数见各脚本头部。
 渲染探针（probe-\*）默认连 `http://127.0.0.1:13975`，用 `TRAIL_BASE` 改；只订阅不写入，
 可以对着正在跑的会话用。
+`probe-replay.mjs` 与 `probe-throughseq.mjs` 用 `DSH_TRAIL_BASE`；两个都是只读的
+（回放探针读你给的缓存文件，游标探针只订阅）。
 
 **依赖说明**：`m0-connection.mjs` 用了 `@deepseek-ai/cordis` 和 `@deepseek-ai/dsh-client-connection`，
 只在 DSH 安装包的运行时里存在。要跑它，把项目 `node_modules` 临时指过去：
