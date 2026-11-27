@@ -606,3 +606,41 @@ test('/fold folds the selected unit, not the last one', async () => {
   assert.deepEqual([...ctx.ui.folded], ['e5'])
   assert.match(ctx.extra.note, /选中的那条（e5）/)
 })
+
+test('/copy writes one OSC52 sequence for the selected message', async () => {
+  const written = []
+  const original = process.stdout.write.bind(process.stdout)
+  process.stdout.write = chunk => { written.push(chunk); return true }
+  try {
+    const { ctx } = setup()
+    ctx.state.events = [
+      { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '老内容' }] } } },
+      { seq: 9, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '新内容' }] } } },
+    ]
+    ctx.ui.anchor = 'e5'
+    await runCommand('/copy', ctx)
+    assert.equal(written.length, 1)
+    assert.ok(written[0].startsWith('\u001b]52;c;'))
+    assert.ok(written[0].includes(Buffer.from('老内容').toString('base64')), 'the anchored message, not the newest')
+    assert.match(ctx.extra.note, /已复制/)
+  } finally {
+    process.stdout.write = original
+  }
+})
+
+test('/copy falls back to the newest message with prose', async () => {
+  const written = []
+  const original = process.stdout.write.bind(process.stdout)
+  process.stdout.write = chunk => { written.push(chunk); return true }
+  try {
+    const { ctx } = setup()
+    ctx.state.events = [
+      { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '最新的' }] } } },
+      { seq: 6, type: 'turn/end', data: {} },
+    ]
+    await runCommand('/copy', ctx)
+    assert.ok(written[0].includes(Buffer.from('最新的').toString('base64')))
+  } finally {
+    process.stdout.write = original
+  }
+})

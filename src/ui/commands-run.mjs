@@ -2,7 +2,8 @@
 // the text here; anything this returns false for is a plain prompt.
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
-import { titleOf, shortCwd, shortAge } from '../render/text.mjs'
+import { titleOf, shortCwd, shortAge, eventText } from '../render/text.mjs'
+import { copyText } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { lastVisibleUnitId } from './view.mjs'
 import { COMMANDS } from './commands.mjs'
@@ -134,6 +135,26 @@ export async function runCommand(text, ctx) {
       const turned = ui.folded.has(id)
       if (turned) ui.folded.delete(id); else ui.folded.add(id)
       extra.note = (turned ? '已展开' : '已折叠') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + id + '）'
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/copy') {
+    // The anchored unit if the reader picked one, otherwise the newest message
+    // that has prose in it. Copying the *text*, not the drawing.
+    const id = ui.anchor
+    const anchored = id && id.startsWith('e') ? state.events.find(event => 'e' + event?.seq === id) : null
+    const event = anchored ?? [...(state.events ?? [])].reverse().find(entry => eventText(entry).trim() !== '')
+    const value = eventText(event)
+    if (!value.trim()) {
+      extra.note = '没有可复制的文字' + (id ? '（选中的那条是空的）' : '')
+    } else {
+      const result = copyText(value)
+      extra.note = result.ok
+        ? '已复制 ' + result.bytes + ' 字节（走 OSC52，终端支持才落进剪贴板）'
+        : result.reason === 'too-long'
+          ? '这条太长（' + result.bytes + ' 字节），超过终端能接受的上限'
+          : '没有可复制的文字'
     }
     noteTimer(); redraw(); return true
   }

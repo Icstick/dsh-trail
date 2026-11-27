@@ -66,6 +66,26 @@ export function renderEvent(event, details = 'summary') {
   return lines
 }
 
+/**
+ * The plain text a unit stands for, without any of the drawing: what a reader
+ * means when they copy a message. Empty when the event carries no prose.
+ */
+export function eventText(event) {
+  if (!event) return ''
+  const userText = renderUserText(event)
+  if (userText) return userText
+  const blocks = event?.data?.message?.content ?? event?.data?.content
+  if (Array.isArray(blocks)) {
+    const parts = blocks.filter(block => block?.type === 'text' && String(block.text ?? '').trim()).map(block => block.text)
+    if (parts.length > 0) return parts.join('\n')
+  }
+  if (event.type === 'tool/call') {
+    const call = [event.data?.name, event.data?.arguments].filter(Boolean).join(' ')
+    return call.trim()
+  }
+  return ''
+}
+
 /** Text of a genuine user turn: an inbox splice, or a message whose role is user. */
 export function renderUserText(event) {
   if (event?.type === 'agent/inbox/spliced') {

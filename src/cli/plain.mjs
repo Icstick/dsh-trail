@@ -1,7 +1,7 @@
 // Plain-text output: list and tail. Both work without a TTY.
 import process from 'node:process'
 import { createSessionState } from '../session/store.mjs'
-import { renderEvent, renderUserText } from '../render/text.mjs'
+import { renderEvent, renderUserText, eventText } from '../render/text.mjs'
 import { titleOf } from '../render/text.mjs'
 
 export function createPlain({ rpc, BASE, cookie, followSession }) {
@@ -58,5 +58,29 @@ export function createPlain({ rpc, BASE, cookie, followSession }) {
     }
   }
 
-  return { list, tail }
+  /**
+   * Plain text of one message, on stdout, so it can be piped into the system
+   * clipboard (clip, pbcopy, xclip) on terminals that do not honour OSC 52.
+   * `args[1]` is a seq when the caller wants a specific message.
+   */
+  const copy = async args => {
+    const sessionId = args[0]
+    if (!sessionId) throw new Error('copy needs a sessionId')
+    const state = createSessionState()
+    const controller = new AbortController()
+    for await (const frame of followSession({ base: BASE, cookie, sessionId, maxMessages: 400, signal: controller.signal })) {
+      state.ingest(frame)
+      if (frame.type === 'snapshot') break
+    }
+    controller.abort()
+    const events = state.events ?? []
+    const wanted = args[1]
+    const picked = wanted
+      ? events.find(event => String(event?.seq) === String(wanted))
+      : [...events].reverse().find(event => eventText(event).trim() !== '')
+    if (!picked) throw new Error(wanted ? 'no event with seq ' + wanted : 'no message with text in this session')
+    process.stdout.write(eventText(picked).replace(/\n?$/, '\n'))
+  }
+
+  return { list, tail, copy }
 }

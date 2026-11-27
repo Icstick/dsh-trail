@@ -48,6 +48,21 @@ try {
   process.exit(1)
 }
 
+let resolvedBase = BASE_FROM_ENV ?? hostEntry.base ?? config.base
+if (argv.includes('--probe')) {
+  const found = await probeHost()
+  if (!found) {
+    console.error('dsh-trail: 没有 Host 应答（试过 2830 / 19387 / 38080）')
+    process.exit(1)
+  }
+  resolvedBase = found
+}
+const BASE = resolvedBase
+// Help comes before anything that can fail or take time: before a tunnel, before
+// a boot, before the credentials. On a machine that never ran DSH it used to
+// report a missing secret instead of the usage.
+if (argv.includes('--help') || argv.includes('-h')) { usage(); process.exit(0) }
+
 let tunnel = null
 if (hostEntry.ssh) {
   tunnel = createTunnel({
@@ -59,16 +74,6 @@ if (hostEntry.ssh) {
   process.on('exit', () => tunnel?.stop())
 }
 
-let resolvedBase = BASE_FROM_ENV ?? hostEntry.base ?? config.base
-if (argv.includes('--probe')) {
-  const found = await probeHost()
-  if (!found) {
-    console.error('dsh-trail: 没有 Host 应答（试过 2830 / 19387 / 38080）')
-    process.exit(1)
-  }
-  resolvedBase = found
-}
-const BASE = resolvedBase
 const authority = hostEntry.authority ?? new URL(BASE).host
 const cookieFile = flag('--cookie-file')
   ?? COOKIE_FROM_ENV
@@ -143,9 +148,7 @@ if (!cookie) try {
 const rpc = createRpc({ base: BASE, cookie, authority })
 
 const [command, ...rest] = positional
-// --help used to fall through as "no command" and open the composer, which is
-// the one thing a help flag must not do.
-if (argv.includes('--help') || argv.includes('-h')) { usage(); process.exit(0) }
+
 // A config file that will not parse is a setup mistake, not a dead Host. Falling
 // back to the default address here is what made the original bug invisible: every
 // command said "cannot reach the Host" while the real problem was one bad line.
@@ -170,6 +173,7 @@ function usage() {
   console.log('  dsh-trail open <id>      直接打开指定会话')
   console.log('  dsh-trail list           列出会话（纯文本）')
   console.log('  dsh-trail tail <id> [n]  跟流输出，适合管道')
+  console.log('  dsh-trail copy <id> [seq] 打印一条消息的纯文本，可接 clip / xclip')
   console.log('  dsh-trail where          Host、配置、隧道、凭据来源')
   console.log('  dsh-trail init [--force] 写一份配置样例')
   console.log('')
@@ -216,6 +220,7 @@ const cli = createCli({ rpc, BASE, cookie, followSession, open, openStream })
 try {
   if (command === 'list') await cli.list()
   else if (command === 'tail') await cli.tail(rest)
+  else if (command === 'copy') await cli.copy(rest)
   else if (command === 'open') await open(rest[0], rest[1])
   else if (command === undefined) await cli.home()
   else if (command === 'resume') await cli.picker()

@@ -16,5 +16,6 @@ export function createCli({ rpc, BASE, cookie, followSession, open, openStream }
     picker: pickerWithList,
     list: plain.list,
     tail: plain.tail,
+    copy: plain.copy,
   }
 }

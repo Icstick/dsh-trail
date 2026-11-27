@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          318 个单元测试，不需要 Host
+npm test          328 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -566,3 +566,35 @@ steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1
 - 真 TUI 实测：连按三次 Ctrl+P 走到 e461，`/fold` → `⤴ 已折叠 22 行`，Esc 后状态栏回到完整身份。
 
 折行/滚动仍然走 `screen.rowsOf()` 那个 memo，没有为光标另算一套。
+## 第十六批（2026-11-27 21:3x）：复制，以及第一次 Linux 验证
+
+### /copy
+
+两条路，因为 OSC52 能不能落地取决于终端：
+
+- `/copy`：把选中（或最后一条有文字的）消息正文用 OSC52 写进剪贴板。
+  实测：**序列确实写出去了**（状态栏「已复制 1649 字节」），但这台的终端不认——
+  跑完之后 `Get-Clipboard` 还是原来的标记值。说明写对了，交付不定。
+- `dsh-trail copy <会话> [seq]`：纯文本打到 stdout，`| clip` / `| pbcopy` / `| xclip`。
+  终端不认 OSC52 时用这条。
+
+复制的是**文字**不是画面：`eventText()` 从事件里取 text 块，reasoning 和渲染出来的符号都不带。
+
+### 第一次在 Linux 上跑（cloud-server）
+
+| 项 | 结果 |
+|---|---|
+| 单元测试 | **328/328 全绿**（node v26.13.1） |
+| `where` / `list` | 通，108 个会话 |
+| `copy <id>` | 通，吐出那条会话最后一条消息的正文 |
+| 真 TUI（`ssh -tt` + 4 秒超时） | 画出来了：`● 已连接 · a2794740 · 1474 条 · deepseek-flash · kokonoe  ctx 25%` |
+
+### Linux 抓到一个 Windows 上抓不到的 bug
+
+`dsh-trail --help` 在 C 机上**报「读不到 dsh 的凭据」并退出 1**——因为 help 检查排在
+凭据那一步之后。Windows 上凭据一直在，所以这条测试在本机一直是绿的。
+
+修法：把 help 提到「隧道 / --boot / 凭据」之前，并把隧道初始化挪到 `BASE` 算出来之后
+（help 要打印当前 Host，早于 BASE 会 TDZ）。修完两台机器都验过。
+
+> 这条是这一批最值钱的收获：**同一份测试在两个平台上不是同一份测试**。
