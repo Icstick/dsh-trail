@@ -46,23 +46,33 @@ export class Screen {
 
   follow() { this.scrollFromBottom = 0 }
 
+  /**
+   * Screen rows for one logical line, memoised by the line itself. The wrap only
+   * depends on the text and the width, so the key can be the text: a Map lookup
+   * with an existing string allocates nothing, while re-wrapping 2500 lines every
+   * keystroke cost 21ms a frame on a long session.
+   */
+  rowsOf(line, columns) {
+    if (this.memoWidth !== columns) {
+      this.memo = new Map()
+      this.memoWidth = columns
+    }
+    const hit = this.memo.get(line)
+    if (hit !== undefined) return hit
+    const rows = wrapLine(line, columns)
+    // A pathological producer could keep inventing new lines; the transcript
+    // itself is the real bound, this is only a backstop.
+    if (this.memo.size > 20000) this.memo.clear()
+    this.memo.set(line, rows)
+    return rows
+  }
+
   /** Wrap once and return only the rows that fit the viewport. */
   visibleRows(lines, columns, bodyRows, scroll) {
     const screenLines = []
     for (const line of lines) {
-      const pieces = wrap(line, columns)
-      // A wrapped message keeps its left margin: without this the second screen
-      // row of a message starts at column 0 and the transcript looks shredded.
-      const indent = leadingIndent(line, columns)
-      if (pieces.length === 0 || indent === 0) {
-        for (const piece of pieces) screenLines.push(piece)
-        continue
-      }
-      screenLines.push(pieces[0])
-      const narrower = Math.max(1, columns - indent)
-      for (const piece of pieces.slice(1)) {
-        for (const sub of wrap(piece, narrower)) screenLines.push(' '.repeat(indent) + sub)
-      }
+      const rows = this.rowsOf(line, columns)
+      for (const row of rows) screenLines.push(row)
     }
     this.wrapRecord = screenLines.length
     const maxScroll = Math.max(0, screenLines.length - bodyRows)
@@ -239,6 +249,23 @@ export class Screen {
     out += ESC + Math.max(1, cursorRow) + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
     this.stream.write(out)
   }
+}
+
+/**
+ * One logical line into screen rows. A wrapped message keeps its left margin:
+ * without this the second screen row of a message starts at column 0 and the
+ * transcript looks shredded.
+ */
+function wrapLine(line, columns) {
+  const pieces = wrap(line, columns)
+  const indent = leadingIndent(line, columns)
+  if (pieces.length === 0 || indent === 0) return pieces
+  const rows = [pieces[0]]
+  const narrower = Math.max(1, columns - indent)
+  for (const piece of pieces.slice(1)) {
+    for (const sub of wrap(piece, narrower)) rows.push(' '.repeat(indent) + sub)
+  }
+  return rows
 }
 
 /** Display cells of the leading indent, capped so a narrow screen still fits. */

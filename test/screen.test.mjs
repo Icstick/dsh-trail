@@ -147,3 +147,21 @@ test('a side panel leaves the body narrower, so rows are wrapped earlier', () =>
     assert.ok(visibleWidth(row) <= 60, 'row too wide: ' + visibleWidth(row))
   }
 })
+test('wrapped rows are memoised per width and stay correct', () => {
+  const { screen } = screenOf()
+  const long = 'x'.repeat(50)
+  const wide = screen.visibleRows([long], 20, 10, 0)
+  const again = screen.visibleRows([long], 20, 10, 0)
+  assert.deepEqual(again, wide)
+  assert.equal(screen.memo.size, 1, 'one entry for one line at one width')
+  const narrow = screen.visibleRows([long], 10, 10, 0)
+  assert.ok(narrow.length > wide.length, 'a narrower width wraps into more rows')
+  assert.equal(screen.memo.size, 1, 'the memo follows the width instead of accumulating')
+})
+
+test('a changed line gets its own rows, not the cached ones', () => {
+  const { screen } = screenOf()
+  const short = screen.visibleRows(['hello'], 20, 10, 0)
+  screen.visibleRows(['hello, and now a considerably longer line'], 20, 10, 0)
+  assert.deepEqual(screen.visibleRows(['hello'], 20, 10, 0), short)
+})
