@@ -150,10 +150,11 @@ export function statusBar(state, extra, width = 0) {
   // Below the narrow threshold only what you cannot infer from the screen stays:
   // whether you are connected and whether something is running.
   const narrow = width > 0 && breakpoint(width) === 'narrow'
-  left.push(extra.connected ? '\u25cf 已连接' : '\u25cb 断开')
+  // A dot says connected; the word cost four columns and told nobody anything
+  // they could act on. The event count went the same way: it is not a decision.
+  left.push(extra.connected ? '\u25cf' : '\u25cb 断开')
   left.push(String(state.header?.id ?? '').replace('session-', '').slice(0, 8))
   if (!narrow) {
-    left.push(state.events.length + ' 条')
     const selection = state.projections?.modelSelection
     const model = selection?.next ?? selection?.lastUsed
     if (model?.model) left.push(model.model)

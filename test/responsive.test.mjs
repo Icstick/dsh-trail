@@ -43,7 +43,7 @@ test('the side panel only exists at the wide breakpoint', () => {
 
 test('a narrow status bar drops the fields you can infer from the screen', () => {
   const text = statusBar(state(), { connected: true, running: true }, 40)
-  assert.ok(text.includes('已连接'), text)
+  assert.ok(text.includes('●'), 'the connection dot survives a narrow bar: ' + text)
   assert.ok(text.includes('abcdef12'), text)
   // dropped: event count, model, preset, ctx, more-history
   assert.equal(text.includes('2 条'), false, text)
@@ -57,9 +57,10 @@ test('a narrow status bar keeps the running state', () => {
   assert.ok(text.includes('运行中'), text)
 })
 
-test('a normal status bar carries the full set', () => {
+test('a normal status bar carries the fields you cannot infer', () => {
   const text = statusBar(state(), { connected: true }, 90)
-  assert.ok(text.includes('2 条'), text)
+  // The event count moved out on purpose: it is not a decision anyone makes.
+  assert.equal(text.includes('2 条'), false, text)
   assert.ok(text.includes('deepseek-flash'), text)
   assert.ok(text.includes('ctx 25%'), text)
   assert.ok(text.includes('更多历史'), text)

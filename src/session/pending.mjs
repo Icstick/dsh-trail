@@ -41,7 +41,9 @@ export function pendingLines(pending) {
   if (!item) return []
   if (isApproval(item.event)) {
     const request = item.request ?? {}
-    const lines = ['⚖ ' + (request.toolName ?? 'tool') + ' 需要授权']
+    // Two spaces, like every other line in the transcript: the card used to start
+    // at column 0 and its wrapped text fell back there too.
+    const lines = ['  \u2696 ' + (request.toolName ?? 'tool') + ' 需要授权']
     const reason = request.displayReason?.zh ?? request.displayReason?.en ?? request.reason
     if (reason) lines.push('  ' + String(reason).slice(0, 100))
     if (request.callId) lines.push('  call ' + String(request.callId).slice(0, 24))

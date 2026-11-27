@@ -32,9 +32,13 @@ export function visibleWidth(text) {
  * piece: the screen resets every row it writes, so without this a wrapped
  * coloured line turns default-coloured from its second row on.
  */
-export function wrap(text, columns) {
+export function wrap(text, columns, indent = 0) {
   const source = String(text)
   if (columns <= 0) return ['']
+  // Continuation rows are narrower by `indent`: the caller puts its gutter back
+  // in front of them. Wrapping once at the narrow width beats wrapping the tail
+  // a second time, which used to leave two-character orphan rows.
+  const continuation = Math.max(1, columns - indent)
   const lines = []
   let current = ''
   let currentWidth = 0
@@ -52,7 +56,8 @@ export function wrap(text, columns) {
     const code = rest.codePointAt(0)
     const glyph = String.fromCodePoint(code)
     const width = charWidth(code)
-    if (currentWidth + width > columns && currentWidth > 0) {
+    const limit = lines.length === 0 ? columns : continuation
+    if (currentWidth + width > limit && currentWidth > 0) {
       lines.push(current)
       current = active
       currentWidth = 0

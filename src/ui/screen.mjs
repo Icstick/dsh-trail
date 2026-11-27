@@ -1,6 +1,6 @@
 // Alternate-screen owner: full redraw per frame, viewport scrolling, resize aware.
 import process from 'node:process'
-import { wrap, visibleWidth, clipTo, padTo } from './width.mjs'
+import { wrap, visibleWidth, clipTo, padTo, charWidth } from './width.mjs'
 
 const ESC = '\x1b['
 const RESET = ESC + '0m'
@@ -257,25 +257,27 @@ export class Screen {
  * transcript looks shredded.
  */
 function wrapLine(line, columns) {
-  const pieces = wrap(line, columns)
   const indent = leadingIndent(line, columns)
-  if (pieces.length === 0 || indent === 0) return pieces
-  const rows = [pieces[0]]
-  const narrower = Math.max(1, columns - indent)
-  for (const piece of pieces.slice(1)) {
-    for (const sub of wrap(piece, narrower)) rows.push(' '.repeat(indent) + sub)
-  }
-  return rows
+  if (indent === 0) return wrap(line, columns)
+  const pieces = wrap(line, columns, indent)
+  return pieces.map((piece, index) => (index === 0 ? piece : ' '.repeat(indent) + piece))
 }
 
-/** Display cells of the leading indent, capped so a narrow screen still fits. */
+/**
+ * Display cells of the line's left gutter: leading spaces plus the marks this
+ * renderer puts there (▎ for a turn, ❯ for the prompt, ▸ for a cursor). Counting
+ * only spaces left a wrapped user message starting at column 0, which breaks the
+ * vertical rule into dashes.
+ */
+const GUTTER = new Set(['\u258e', '\u2502', '\u276f', '\u25b8'])
 function leadingIndent(text, columns) {
   const plain = String(text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
   let cells = 0
   for (const glyph of plain) {
-    if (glyph !== ' ') break
-    cells += 1
-    if (cells >= 8) break
+    if (glyph === ' ') cells += 1
+    else if (GUTTER.has(glyph)) cells += charWidth(glyph.codePointAt(0))
+    else break
+    if (cells >= 6) break
   }
   return Math.min(cells, Math.max(0, columns - 12))
 }

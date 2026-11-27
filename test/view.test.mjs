@@ -87,7 +87,7 @@ test('statusBar puts identity left and running state right', () => {
     { connected: true, running: true },
     60,
   )
-  assert.ok(text.startsWith('\u25cf 已连接'), text)
+  assert.ok(text.startsWith('\u25cf'), 'identity starts with the connection dot: ' + text)
   assert.ok(text.includes('m1'))
   assert.ok(text.trimEnd().endsWith('\u27f3 运行中'), text)
   assert.ok(text.includes('ctx 25%'))
