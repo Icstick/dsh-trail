@@ -493,6 +493,9 @@ async function open(sessionId, secondId) {
       if (key === '\u001b[F' || key === '\u001b[4~') { panes[focus].scroll = 0; redraw(); continue }
       if (key === '\u001b[H' || key === '\u001b[1~') { scrollBy(1e9); continue }
       if (key.charCodeAt(0) < 0x20) continue
+      // A slash command already starts with "/"; typing the slash again while the
+      // command name is still being typed must not produce "//trajectory".
+      if (key === '/' && ui.input.startsWith('/') && !ui.input.includes(' ')) continue
       ui.input += key
       refreshCompletions()
       redraw()
