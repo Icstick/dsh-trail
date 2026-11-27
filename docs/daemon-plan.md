@@ -61,14 +61,15 @@ relay 不持有 `createSessionState()`：那个结构的 `events` 只增不减�
 | 写者没起 | `withReplay` 原样把参数交给 follow，行为与没有缓存时相同 | `test/replay.test.mjs` |
 | 写者对同一个错误一直重试 | 同一错误（有 code 或没有）连续 5 次就停并打印 `giving up`；退避从第一次起就不超过 `maxBackoff` | `test/relay.test.mjs`、`test/serve.test.mjs` |
 | 磁盘游标比 Host 的 head 大 | 不必处理：Host 回落到真实 head 给整份 snapshot，relay 收到就覆盖游标，一次重连自愈 | 真机探针（上面「三个实测」第 1 条）|
-| 缓存长到很大 | 启动时 compact 到最后一个 snapshot；但 assistant-stream 占大头（一次 14 秒跟流写出 2670 条），还没按 attempt 收敛 | **未做** |
+| 缓存长到很大 | 每写一个新 snapshot 之前先 compact：文件长期只有「最新一份 snapshot + 其后的帧」，不是每次重连再加一份。实测一份 2.36 MB 的 snapshot 占 76% 体积，assistant-stream 21.8%、event 2% | `test/relay.test.mjs`；体积实测见下 |
 
 ## 还没做
 
 - `open` 的回放还没在**真 TUI** 里走过一遍（要真终端）：`test/replay.test.mjs` 覆盖了
   `withReplay` 本身，真机探针覆盖了「回放 + 续传后 seq 无重复」，中间那层 `openSession` 的接线
   只靠代码审读。回放时 pane 的 snapshot 分支会多调一次 `session/state`（刷队列），可以接受。
-- 缓存体积：`assistant-stream` 是多数，按 attemptId 只留最后状态可以省掉绝大部分
+- 缓存体积还能再省：`assistant-stream` 占 21.8%，按 attemptId 只留最后状态可以再砍一半；
+  snapshot 本身占 76%，那是 Host 给的窗口（`maxMessages`），要更小只能调小窗口、牺牲「离开期间」的深度
 - 多写者：现在不锁，两个 serve 写同一会话会交错插重复帧（靠 seq 去重兜住，代价是文件变大）
 - 常驻形态：Windows 计划任务 / systemd 的安装脚本
 - 多端同看：读端可以多个，但两端互相不知道对方在看什么（没有共享状态）

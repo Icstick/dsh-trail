@@ -80,7 +80,15 @@ export function compact(file) {
   }
   const survive = kept.slice(start).map(entry => entry.line)
   const dropped = kept.length - survive.length
-  if (dropped > 0) fs.writeFileSync(file, survive.join('\n') + '\n')
+  if (dropped > 0) {
+    // Written beside the file and renamed over it: a reader that opens the cache
+    // while this runs sees either the old file or the new one, never a half of
+    // each. The relay calls this whenever a snapshot arrives, which is also when
+    // the reader is most likely to be catching up.
+    const staging = file + '.tmp'
+    fs.writeFileSync(staging, survive.join('\n') + '\n')
+    fs.renameSync(staging, file)
+  }
   return { kept: survive.length, dropped, missing: false }
 }
 

@@ -273,3 +273,34 @@ test('a frame before the drop does not push the next wait past maxBackoff', asyn
   assert.deepEqual(waits, [100, 100, 100, 100])
   assert.ok(waits.every(ms => ms <= 100))
 })
+
+test('a fresh snapshot replaces the cached one instead of stacking up', async () => {
+  // Every reconnect opens with a snapshot, and a snapshot is a whole state. Left
+  // on top of the old one, a long-lived relay would keep one snapshot per
+  // reconnect on disk -- so the cache has to come out of the write holding only
+  // the newest snapshot and the events that follow it.
+  const dir = tmp()
+  const file = cacheFile(dir)
+  let attempt = 0
+  let relay
+  const follow = async function* () {
+    attempt += 1
+    if (attempt === 1) {
+      yield { type: 'snapshot', cursor: 1, records: [] }
+      yield { type: 'event', event: { seq: 2 } }
+      return
+    }
+    yield { type: 'snapshot', cursor: 3, records: [] }
+    yield { type: 'event', event: { seq: 4 } }
+    relay.stop()
+  }
+  relay = createRelay({ sessionId: 'session-11', follow, file, wait: async () => {}, log: () => {} })
+  relay.start()
+  await until(() => relay.written === 4, 'four frames written')
+  await settle()
+  assert.equal(relay.written, 4, 'all four frames did go through the writer')
+  assert.deepEqual(readFrames(file), [
+    { type: 'snapshot', cursor: 3, records: [] },
+    { type: 'event', event: { seq: 4 } },
+  ])
+})

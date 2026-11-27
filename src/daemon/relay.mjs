@@ -4,7 +4,7 @@
 // from a cursor — and adds one thing: every frame goes to the cache file first.
 // It deliberately carries no view state: a relay that kept `createSessionState()`
 // would grow without bound in a process that never draws.
-import { appendFrame } from './cache.mjs'
+import { appendFrame, compact } from './cache.mjs'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -13,7 +13,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
  * @param file     cache file this relay owns
  * @param log      one line per event worth reporting (a dropped stream, a resume)
  */
-export function createRelay({ sessionId, follow, file, maxMessages = 200, log = () => {}, wait = sleep, maxBackoff = 10_000 }) {
+export function createRelay({ sessionId, follow, file, maxMessages = 200, log = () => {}, wait = sleep, maxBackoff = 10_000, compactOnSnapshot = true }) {
   const controller = new AbortController()
   // The resume point is the snapshot cursor, never the last event seq: it is the
   // one value the Host itself wrote as a position, and it is what a pane resumes
@@ -36,6 +36,15 @@ export function createRelay({ sessionId, follow, file, maxMessages = 200, log = 
       try {
         for await (const frame of follow({ sessionId, maxMessages, throughSeq: cursor, signal: controller.signal })) {
           appendFrame(file, frame)
+          // A snapshot is a whole state, so the one before it is dead weight — and a
+          // big one (a busy Session folds 484 records into ~2 MB). Compacting after
+          // the write, not before, is what keeps a long-lived cache at the size of
+          // one snapshot: compacting first would leave the previous one in place
+          // until the *next* reconnect.
+          if (compactOnSnapshot && frame?.type === 'snapshot') {
+            const result = compact(file)
+            if (result.dropped > 0) log('cache compacted: kept ' + result.kept + ', dropped ' + result.dropped)
+          }
           written += 1
           if (frame?.type === 'snapshot' && typeof frame.cursor === 'number') cursor = frame.cursor
           // Reset the backoff on progress, under the same clamp as the start: a
