@@ -34,6 +34,8 @@ export function buildLines(state, { width, details, theme }) {
   const C = paletteOf(theme)
   // C2: consecutive collapsed tool results share one hint.
   let collapsedHintShown = false
+  // approval id -> tool name, so a decision can name what it decided.
+  const approvalTools = new Map()
   const level = category => details?.[category] ?? 'summary'
   const lines = []
   const push = (text, color) => lines.push(color ? color + text + C.reset : text)
@@ -77,17 +79,22 @@ export function buildLines(state, { width, details, theme }) {
       case 'approval/asked': {
         const data = event.data ?? {}
         const tool = data.toolName ?? data.tool ?? '工具'
+        if (data.id) approvalTools.set(data.id, tool)
         push('  \u2696 ' + tool + ' 请求授权', C.dim)
         const reason = String(data.reason ?? '').split('\n')[0].trim()
         if (reason) push('    ' + reason.slice(0, 100), C.dim)
         break
       }
       case 'approval/decided': {
-        const outcome = event.data?.outcome ?? ''
+        const data = event.data ?? {}
+        const outcome = data.outcome ?? ''
+        const tool = data.id ? approvalTools.get(data.id) : null
         const label = outcome === 'allowed-once'
           ? '已允许（本次）'
           : outcome === 'rejected' ? '已拒绝' : outcome ? '已' + outcome : '已处理'
-        push('  \u2696 ' + label, C.dim)
+        // Carry the tool through so a decision reads on its own instead of
+        // needing the matching request thirty lines up to make sense.
+        push('  \u2696 ' + (tool ? tool + ' ' : '') + label, C.dim)
         break
       }
       case 'approval/policy': {

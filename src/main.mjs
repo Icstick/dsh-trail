@@ -59,6 +59,13 @@ const authority = hostEntry.authority ?? new URL(BASE).host
 const cookieFile = flag('--cookie-file')
   ?? (process.env.DSH_TUI_COOKIE_FILE)
   ?? cookiePathFor(hostEntry)
+// A missing cookie file is a setup mistake, not a crash: name the path and how
+// to mint one. A raw node:fs stack here reads like the tool itself is broken.
+if (cookieFile && !fs.existsSync(cookieFile)) {
+  console.error('dsh-trail: 找不到 cookie 文件：' + cookieFile)
+  console.error('  远程 Host 用对端的 dsh-attach.mjs cookie 签一个，写到这个路径；本地 Host 不需要 cookie_file。')
+  process.exit(1)
+}
 const cookie = cookieFile ? signCookieFromFile(cookieFile) : signCookie(authority)
 const rpc = createRpc({ base: BASE, cookie, authority })
 
