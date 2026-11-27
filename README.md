@@ -106,6 +106,7 @@ dsh-trail list           列出会话（纯文本）
 dsh-trail tail <id> [n]  跟流输出，适合管道
 dsh-trail copy <id> [seq] 打印一条消息的纯文本（接 clip / pbcopy / xclip）
 dsh-trail serve --session <id>...  常驻跟会话，把帧写进本地缓存（关终端不丢流）
+dsh-trail cache [id]     缓存里有什么：每份多大、多少帧、最后写于何时
 dsh-trail where          Host、配置、隧道、凭据来源
 dsh-trail init [--force] 写一份配置样例
 ```
@@ -125,6 +126,13 @@ dsh-trail serve --session <id> [--session <id> ...] [--cache-dir <path>] [--max-
 缓存不是第二个事实源：存的就是 Host 发来的三种帧，读端靠 seq 去重，跟重连用的是同一套机制。
 常驻进程在前台跑，后台交给外面的东西（nohup / 计划任务 / systemd）。写者被硬杀时最后一行可能是
 半截 JSON：读端把它计入 `bad` 而不抛错，重启后的第一帧也不会被粘在那半行后面。
+
+想知道它到底有没有在记：
+
+```
+dsh-trail cache             每份缓存多大、多少帧、最后写于何时、末帧是什么
+dsh-trail cache <关键词>    只看匹配的会话
+```
 
 ### 键位
 
@@ -291,7 +299,7 @@ workspace 与 queue 各自成模块）。
 ## 测试
 
 ```
-npm test          368 个单元测试，不需要 Host
+npm test          374 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

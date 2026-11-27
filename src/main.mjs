@@ -13,6 +13,7 @@ import { bootHost, cookieFromLaunch } from './connect/boot.mjs'
 import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_DIR, CACHE_DIR, sampleConfig } from './config.mjs'
 import { createTunnel } from './connect/tunnel.mjs'
 import { createCli } from './cli/commands.mjs'
+import { cacheLines } from './cli/cache.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { withReplay } from './daemon/replay.mjs'
 import { serve } from './daemon/serve.mjs'
@@ -183,6 +184,7 @@ function usage() {
   console.log('  dsh-trail tail <id> [n]  跟流输出，适合管道')
   console.log('  dsh-trail copy <id> [seq] 打印一条消息的纯文本，可接 clip / xclip')
   console.log('  dsh-trail serve --session <id>...  常驻跟一个或多个会话，把帧写进本地缓存（关终端不丢流）')
+  console.log('  dsh-trail cache [id]     看缓存里有什么：每份多大、多少帧、最后写于何时')
   console.log('  dsh-trail where          Host、配置、隧道、凭据来源')
   console.log('  dsh-trail init [--force] 写一份配置样例')
   console.log('')
@@ -290,6 +292,7 @@ try {
   else if (command === undefined) await cli.home()
   else if (command === 'resume') await cli.picker()
   else if (command === 'serve') await runServe(flags('--session'))
+  else if (command === 'cache') for (const line of cacheLines({ root: CACHE_ROOT, only: rest[0] })) console.log(line)
   else if (command === 'where') console.log(JSON.stringify({
     host: BASE,
     authority,

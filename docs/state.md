@@ -25,7 +25,8 @@
 - 本地 / SSH 隧道 / `--boot <profile>`（web 类 profile 用启动令牌换 cookie）
 - 断流自动重连并从 `seq` 续传（会话与工作区两路）
 - **常驻缓存**：`dsh-trail serve --session <id>` 跟会话并把帧写进 `~/.dsh-trail/cache/`，
-  `open` 时先回放再续传（离开期间的事还在）；同一错误连续 5 次就停下来报，不刷屏
+  `open` 时先回放再续传（离开期间的事还在）；同一错误连续 5 次就停下来报，不刷屏；
+  `dsh-trail cache` 看每份多大、多少帧、最后写于何时
 
 **验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
 macOS 只在代码里推断过，没实测。
@@ -64,7 +65,7 @@ macOS 只在代码里推断过，没实测。
 ## 测试
 
 ```
-npm test          368 个单元测试，不需要 Host
+npm test          374 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
