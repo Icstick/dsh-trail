@@ -13,7 +13,8 @@ import { randomUUID } from 'node:crypto'
 import { createSessionState } from './session/store.mjs'
 import { renderEvent, renderUserText } from './render/text.mjs'
 import { Screen } from './ui/screen.mjs'
-import { buildLines, statusBar, popupLines } from './ui/view.mjs'
+import { buildLines, statusBar, popupLines, completionLines } from './ui/view.mjs'
+import { createLayers } from './ui/layers.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
 import { createTheme } from './ui/theme.mjs'
 import { createPending, pendingLines, isApproval } from './session/pending.mjs'
@@ -115,6 +116,13 @@ async function open(sessionId, secondId) {
   let state = panes[0].state
   let extra = panes[0].extra
   const ui = { input: '', steer: false, clientId: null, completions: [], completionIndex: 0, completionsKind: 'command', popupOverride: null }
+
+  // One stack for everything that floats above the composer. Heights come from
+  // the stack, not from subtracting each panel by hand.
+  const layers = createLayers()
+  layers.push({ id: 'trajectory', lines: () => ui.popupOverride ?? [] })
+  layers.push({ id: 'pending', lines: () => pendingLines(pending) })
+  layers.push({ id: 'completion', lines: () => completionLines(ui) })
   /** `@` paths: list the current directory (and its subdirectories) matching the tail. */
   const fileCompletions = raw => {
     const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
@@ -193,8 +201,7 @@ async function open(sessionId, secondId) {
       input: ui.input,
       prompt: ui.steer ? '⇢ ' : '❯ ',
       composing: ui.steer,
-      pendingLines: pendingLines(pending),
-      popupLines: popupLines(ui),
+      layerLines: layers.lines(),
       status: statusBar(state, extra) + (panes.length > 1 ? ' ◀' : '') + hint,
     })
   }

@@ -73,13 +73,14 @@ export class Screen {
       this.scrollFromBottom = only.scroll ?? 0
       return this.draw(only.lines, {
         input: frame.input, prompt: frame.prompt, composing: frame.composing,
-        pendingLines: frame.pendingLines, popupLines: frame.popupLines,
+        layerLines: frame.layerLines,
         status: only.status ?? frame.status,
       })
     }
     if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)
     const { columns, rows } = this.size()
-    const bodyRows = Math.max(1, rows - 2)
+    const layerLines = frame.layerLines ?? []
+    const bodyRows = Math.max(1, rows - 2 - layerLines.length)
     const count = panes.length
     const width = Math.max(12, Math.floor((columns - (count - 1)) / count))
     const totals = []
@@ -94,6 +95,7 @@ export class Screen {
       const cells = columns2d.map(paneRows => padTo(paneRows[row] ?? '', width))
       out += cells.join('\u2502') + RESET + CLEAR_LINE + '\r\n'
     }
+    for (const line of layerLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
     const prompt = frame.prompt ?? '❯ '
     const typed = frame.input ?? ''
     out += (frame.composing ? '\x1b[33m' : '') + clipTo(prompt + typed, columns) + RESET + CLEAR_LINE + '\r\n'
@@ -106,7 +108,8 @@ export class Screen {
   /** Panes stacked top to bottom, separated by a rule. */
   drawStacked(panes, frame = {}) {
     const { columns, rows } = this.size()
-    const bodyRows = Math.max(1, rows - 2)
+    const layerLines = frame.layerLines ?? []
+    const bodyRows = Math.max(1, rows - 2 - layerLines.length)
     const count = panes.length
     const separators = count - 1
     const each = Math.max(3, Math.floor((bodyRows - separators) / count))
@@ -118,6 +121,7 @@ export class Screen {
       }
       if (index < separators) out += '\u2500'.repeat(columns) + RESET + CLEAR_LINE + '\r\n'
     })
+    for (const line of layerLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
     const prompt = frame.prompt ?? '❯ '
     const typed = frame.input ?? ''
     out += (frame.composing ? '\x1b[33m' : '') + clipTo(prompt + typed, columns) + RESET + CLEAR_LINE + '\r\n'
@@ -133,18 +137,16 @@ export class Screen {
    */
   draw(lines, frame = {}) {
     const { columns, rows } = this.size()
-    const pendingLines = frame.pendingLines ?? []
-    const popupLines = frame.popupLines ?? []
+    const layerLines = frame.layerLines ?? []
     const typedLines = String(frame.input ?? '').split('\n')
     const inputExtra = Math.max(0, typedLines.length - 1)
-    const bodyRows = Math.max(1, rows - 2 - pendingLines.length - popupLines.length - inputExtra)
+    const bodyRows = Math.max(1, rows - 2 - layerLines.length - inputExtra)
     const window = this.visibleRows(lines, columns, bodyRows, this.scrollFromBottom)
     let out = HOME
     for (let index = 0; index < bodyRows; index += 1) {
       out += (window[index] ?? '') + RESET + CLEAR_LINE + '\r\n'
     }
-    for (const line of popupLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
-    for (const line of pendingLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
+    for (const line of layerLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
     const prompt = frame.prompt ?? '❯ '
     const typed = frame.input ?? ''
     const lines2 = String(typed).split('\n')
