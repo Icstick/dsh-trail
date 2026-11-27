@@ -1,15 +1,14 @@
-docs: questions never reach an external client
+docs: the question card works; my earlier conclusion was wrong
 
-Chased the ask_user_question path through every surface a WebSocket client can
-see: twelve register-like RPCs (all 404), seven stream endpoints (all invalid),
-the events stream during a question (only 'ready'), the session stream during a
-question (only 'assistant-stream'), and the userQuestions projection sampled 77
-times (always empty).
+I reported that ask_user_question never reaches an external client. That was
+wrong, and the mistake was in the test design, not the code.
 
-The GUI's question UI lives in a client plugin (picker-native). It uses
-ctx.waterfall -- cordis' in-process waterfall, not a frame on the wire.
-Questions are never broadcast.
+Apparatus that actually proves it: listen on the events stream, wait for ready,
+then fire the prompt, then wait. The frame arrives:
+  waterfall user-questions/request {"questions":[{"id":"depart_now_2",...}]}
+dsh-trail renders the card, pressing 1 then Enter sends the answer, and the
+agent receives {"answers":[{"id":"depart_now_2","selected":["出发"]}]}.
 
-Approvals do go over the events waterfall and dsh-trail handles them (verified
-yesterday). Questions cannot be handled by an external client at all without a
-change on the host side.
+My two earlier tests were both broken: the first queried history after the fact
+without ever listening, the second opened the stream for four seconds without
+triggering anything, so only 'ready' ever arrived.
