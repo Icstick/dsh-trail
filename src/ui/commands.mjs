@@ -9,7 +9,7 @@ export const COMMANDS = [
   { name: '/model', description: '查看当前 provider / model / reasoningEffort' },
   { name: '/trajectory', description: '查看本轮的执行轨迹（turn / step 摘要）' },
   { name: '/help', description: '列出快捷键与命令' },
-  { name: '/quit', description: '退出 dsh-tui' },
+  { name: '/quit', description: '退出 dsh-trail' },
 ]
 
 const CATEGORY_HINTS = {

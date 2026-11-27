@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// dsh-tui: attach to a running DSH Host from any terminal.
+// dsh-trail: attach to a running DSH Host from any terminal.
 import process from 'node:process'
 import { createRpc } from './connect/rpc.mjs'
 import { followSession, openStream } from './connect/stream.mjs'
@@ -45,7 +45,7 @@ if (hostEntry.ssh) {
     localPort: Number(hostEntry.ssh_local_port ?? new URL(hostEntry.base).port),
     remotePort: Number(hostEntry.ssh_remote_port ?? 3080),
   })
-  try { await tunnel.ready } catch (error) { console.error('dsh-tui: ' + error.message); process.exit(1) }
+  try { await tunnel.ready } catch (error) { console.error('dsh-trail: ' + error.message); process.exit(1) }
   process.on('exit', () => tunnel?.stop())
 }
 
@@ -53,7 +53,7 @@ let resolvedBase = process.env.DSH_TUI_BASE ?? hostEntry.base ?? config.base
 if (argv.includes('--probe')) {
   const found = await probeHost()
   if (!found) {
-    console.error('dsh-tui: 没有 Host 应答（试过 2830 / 19387 / 38080）')
+    console.error('dsh-trail: 没有 Host 应答（试过 2830 / 19387 / 38080）')
     process.exit(1)
   }
   resolvedBase = found
@@ -83,12 +83,12 @@ const shortAge = timestamp => {
 }
 
 function usage() {
-  console.log('dsh-tui <command>')
+  console.log('dsh-trail <command>')
   console.log('  list                     list sessions on ' + BASE)
   console.log('  tail <sessionId> [n]     print history, then follow live')
   console.log('  open <sessionId>         full-screen view (q quit, PgUp/PgDn scroll, G bottom)')
   console.log('  where                    show host, config, tunnel and credential source')
-  console.log('  init [--force]           write a sample ~/.dsh-tui/config.toml')
+  console.log('  init [--force]           write a sample ~/.dsh-trail/config.toml')
   console.log('  --host <name>            pick a [[hosts]] entry from the config')
 }
 
@@ -571,7 +571,7 @@ async function home() {
     const { rows } = screen.size()
     const visible = Math.max(1, rows - 6)
     const start = Math.max(0, Math.min(index - Math.floor(visible / 2), Math.max(0, items.length - visible)))
-    const lines = ['', '  dsh-attach-tui  ·  ' + BASE + '  ·  ' + items.length + ' 个会话', '']
+    const lines = ['', '  dsh-trail  ·  ' + BASE + '  ·  ' + items.length + ' 个会话', '']
     for (let cursor = start; cursor < Math.min(items.length, start + visible); cursor += 1) {
       const item = items[cursor]
       const arrow = cursor === index ? '\u25b8 ' : '  '
@@ -695,6 +695,6 @@ try {
   }
   else usage()
 } catch (error) {
-  console.error('dsh-tui: ' + (error?.message ?? error))
+  console.error('dsh-trail: ' + (error?.message ?? error))
   process.exitCode = 1
 }

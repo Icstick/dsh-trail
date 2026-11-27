@@ -1,6 +1,6 @@
 // Turn session state into logical lines. One renderer, reused by the plain-text
 // tail and the full-screen view so both show the same thing.
-import { renderEvent, renderUserText } from '../render/text.mjs'
+import { renderUserText } from '../render/text.mjs'
 import { markdownLines } from './markdown.mjs'
 
 const DEFAULT_C = {

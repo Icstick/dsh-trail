@@ -1,10 +1,10 @@
-// ~/.dsh-tui/config.toml: named Hosts, optional SSH tunnels, UI defaults.
+// ~/.dsh-trail/config.toml: named Hosts, optional SSH tunnels, UI defaults.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parse } from 'smol-toml'
 
-export const CONFIG_DIR = path.join(os.homedir(), '.dsh-tui')
+export const CONFIG_DIR = path.join(os.homedir(), '.dsh-trail')
 /** DSH_TUI_CONFIG overrides the file, for tests and for several setups side by side. */
 export const CONFIG_FILE = process.env.DSH_TUI_CONFIG ?? path.join(CONFIG_DIR, 'config.toml')
 
@@ -71,7 +71,7 @@ export function cookiePathFor(host) {
 
 export function sampleConfig() {
   return [
-    '# dsh-attach-tui',
+    '# dsh-trail',
     'base = "http://127.0.0.1:2830"',
     '',
     '[[hosts]]',

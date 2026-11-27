@@ -1,4 +1,4 @@
-# dsh-attach-tui
+# dsh-trail
 
 **安全边界（先读这段）**：这东西拿到的凭据等价于你在 Host 上的身份。**任何能认证到 `/api` 的人，都能做 Host 策略允许的任何事**——跑命令、读写文件、改配置。cookie 与密钥永远不进日志、命令行参数和错误信息；`--cookie-file` 只给路径，不给内容。别把它装到别人能登进来的机器上还留着长期 cookie。
 
@@ -69,7 +69,7 @@ node src/main.mjs where     # 确认它找到了哪个 Host
 
 ## 配置
 
-`~/.dsh-tui/config.toml`（`node src/main.mjs init` 生成样例）：
+`~/.dsh-trail/config.toml`（`node src/main.mjs init` 生成样例）：
 
 ```toml
 base = "http://127.0.0.1:2830"

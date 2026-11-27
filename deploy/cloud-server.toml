@@ -1,4 +1,4 @@
-# dsh-attach-tui on cloud-server (C machine)
+# dsh-trail on cloud-server (C machine)
 # The Host here runs under ~/.dsh-kokonoe and listens on 3080.
 base = "http://127.0.0.1:3080"
 
