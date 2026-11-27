@@ -31,6 +31,8 @@ function paletteOf(theme) {
 
 export function buildLines(state, { width, details, theme }) {
   const C = paletteOf(theme)
+  // C2: consecutive collapsed tool results share one hint.
+  let collapsedHintShown = false
   const level = category => details?.[category] ?? 'summary'
   const lines = []
   const push = (text, color) => lines.push(color ? color + text + C.reset : text)
@@ -78,11 +80,21 @@ export function buildLines(state, { width, details, theme }) {
       }
       case 'tool/result': {
         const mode = level('toolResult')
-        if (mode === 'collapsed') break
         const message = event.data?.message ?? {}
         const text = (message.content ?? []).filter(b => b?.type === 'text').map(b => b.text ?? '').join('\n')
         if (!text.trim()) break
         const color = message.isError ? C.error : C.dim
+        if (mode === 'collapsed') {
+          // C1: show that something is here, not nothing. C2: only the first of a
+          // run of collapsed results gets the hint, or the screen fills with it.
+          if (!collapsedHintShown) {
+            const count = text.trimEnd().split('\n').length
+            push('  \u21b3 ' + count + ' 行结果已折叠（/details toolResult summary 展开）', C.dim)
+            collapsedHintShown = true
+          }
+          break
+        }
+        collapsedHintShown = false
         if (mode === 'summary') {
           push('  ↳ ' + firstLine(text), color)
         } else {

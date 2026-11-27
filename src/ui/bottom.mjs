@@ -11,6 +11,12 @@
 
 const isPrintable = key => key.length > 0 && key.charCodeAt(0) >= 0x20
 
+// C4: terminals that send no bracketed-paste marker still paste -- they just send
+// a burst of characters very fast. Past a threshold, treat it as a paste: the text
+// still lands, but completion is not recomputed once per character.
+const PASTE_BURST_GAP_MS = 25
+const PASTE_BURST_MIN = 4
+
 export function createBottom({ layers, keymap, state: shared, onRedraw = () => {} }) {
   const state = shared ?? {
     input: '',
@@ -20,6 +26,9 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     completionsKind: 'command',
     popupOverride: null,
     pasting: false,
+    lastKeyAt: 0,
+    burstCount: 0,
+    pastingBurst: false,
   }
 
   // Undo: contiguous typing is one step until a pause or a cursor-adjacent
@@ -124,6 +133,11 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     if (isPrintable(key)) {
       // A slash command already starts with '/'; a second one is noise.
       if (key === '/' && state.input.startsWith('/') && !state.input.includes(' ')) return true
+      const now = Date.now()
+      const rapid = now - (state.lastKeyAt ?? 0) < PASTE_BURST_GAP_MS
+      state.burstCount = rapid ? (state.burstCount ?? 0) + 1 : 1
+      state.lastKeyAt = now
+      state.pastingBurst = state.burstCount >= PASTE_BURST_MIN
       snapshotForUndo()
       markTyping()
       state.input += key

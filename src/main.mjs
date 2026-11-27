@@ -17,6 +17,7 @@ import { buildLines, statusBar, popupLines, completionLines } from './ui/view.mj
 import { createLayers } from './ui/layers.mjs'
 import { createKeymap } from './ui/keymap.mjs'
 import { createBottom } from './ui/bottom.mjs'
+import { runCommand } from './ui/commands-run.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
 import { createTheme } from './ui/theme.mjs'
 import { createPending, pendingLines, isApproval } from './session/pending.mjs'
@@ -258,76 +259,10 @@ async function open(sessionId, secondId) {
     let mode = ui.steer ? 'steer' : 'queue'
     if (raw === '/steer') { ui.steer = true; extra.note = '插话模式：回车插入当前轮，Esc 退出'; noteTimer(); redraw(); return }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
-    if (text === '/quit' || text === '/exit') { restore(); process.exit(0) }
-    if (text === '/trajectory' || text === '/traj') {
-      const outline = state.projections?.turnOutline ?? []
-      const stats = state.projections?.sessionStats ?? {}
-      const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
-      const panel = ['轨迹 · ' + (stats.turns ?? outline.length) + ' 轮 · ' + (stats.steps ?? '?') + ' 步 · LLM '
-        + seconds(stats.llmMs) + ' · 工具 ' + seconds(stats.toolMs)]
-      for (const item of outline.slice(-6)) {
-        const prompt = String(item.prompt ?? '').replace(/\s+/gu, ' ').trim().slice(0, 56)
-        panel.push('  #' + item.turn + '  ' + prompt)
-      }
-      if (outline.length === 0) panel.push('  这个会话还没有轮次记录')
-      ui.popupOverride = panel
-      extra.note = 'Esc 关闭'
-      noteTimer(); redraw(); return
-    }
-    if (text === '/model') {
-      const selection = state.projections?.modelSelection
-      const current = selection?.next ?? selection?.lastUsed
-      const usage = state.projections?.tokenUsage
-      extra.note = current
-        ? current.provider + '/' + current.model + (current.reasoningEffort ? ' · ' + current.reasoningEffort : '')
-          + (usage ? ' · out ' + usage.outputTokens : '')
-        : '这个会话还没有选过模型'
-      noteTimer(); redraw(); return
-    }
-    if (text === '/sessions' || text.startsWith('/sessions ')) {
-      const query = text.slice(9).trim()
-      try {
-        // Host-side session search is disabled in this deployment, so filter here.
-        const result = await rpc('session/list', { _request: {} })
-        const titleOf = item => {
-          const raw = item.projections?.values?.title
-          const text2 = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
-          return text2 || '(untitled)'
-        }
-        const needle = query.toLowerCase()
-        const items = (result?.items ?? [])
-          .filter(item => !needle || titleOf(item).toLowerCase().includes(needle))
-          .slice(0, 8)
-        ui.completions = items.map(item => ({
-          text: titleOf(item).slice(0, 40),
-          description: String(item.sessionId).replace('session-', '').slice(0, 8),
-          replace: '',
-          sessionId: item.sessionId,
-        }))
-        ui.completionsKind = 'session'
-        ui.completionIndex = 0
-        extra.note = items.length > 0 ? 'Enter 打开选中的会话' : '没有匹配的会话'
-      } catch (error) {
-        extra.note = '搜索失败：' + String(error?.message ?? error).slice(0, 50)
-      }
-      noteTimer(); redraw(); return
-    }
-    if (text === '/help') { extra.note = 'Enter 发送 · /steer 插话 · /details 三档 · Ctrl+C 取消 · Ctrl+D 退出'; noteTimer(); redraw(); return }
-    if (text === '/details' || text.startsWith('/details ')) {
-      const parts = text.split(/\s+/u).slice(1)
-      if (parts.length === 0) {
-        extra.note = details.describe()
-      } else if (parts.length === 1) {
-        const category = parts[0]
-        extra.note = CATEGORIES.includes(category)
-          ? category + ' 当前 ' + details.get(category) + '（可选：' + LEVELS[category].join(' / ') + '）'
-          : '未知类别：' + category + '（' + CATEGORIES.join(' ') + '）'
-      } else {
-        const failure = details.set(parts[0], parts[1])
-        extra.note = failure ?? (parts[0] + '=' + parts[1])
-      }
-      noteTimer(); redraw(); return
-    }
+    if (await runCommand(text, {
+      state, details, rpc, ui, extra, noteTimer, redraw,
+      exit: () => { restore(); process.exit(0) },
+    })) return
     if (mode === 'steer') ui.steer = false
     redraw()
     try {
@@ -417,15 +352,23 @@ async function open(sessionId, secondId) {
       }
       if (key === '\u0004') { restore(); process.exit(0) }
       if (pending.first) {
+        const composerEmpty = ui.input.length === 0
         if (isApproval(pending.first.event)) {
-          if (key === 'y' || key === 'Y') { void answerApproval('allowed-once'); continue }
-          if (key === 'n' || key === 'N') { void answerApproval('rejected'); continue }
+          if ((key === 'y' || key === 'Y') && composerEmpty) { void answerApproval('allowed-once'); continue }
+          if ((key === 'n' || key === 'N') && composerEmpty) { void answerApproval('rejected'); continue }
         } else {
-          if (/^[1-9]$/u.test(key)) { toggleOption(Number(key)); continue }
+          // A4: digits are shortcuts only while the composer is empty; otherwise
+          // the user is typing and a digit is just a digit.
+          if (/^[1-9]$/u.test(key) && composerEmpty) { toggleOption(Number(key)); continue }
           if (key === '\r' || key === '\n') { void answerPending(); continue }
         }
         if (key === '\u001b' || key === '\u0003') { void settlePending({ kind: 'next' }); continue }
-        continue
+        // Everything else goes to the composer so a draft is never swallowed.
+        if (!bottom.handleKey(key, {
+          onSubmit: () => void answerPending(),
+          onLayerChange: () => { prefix = false },
+        })) continue
+        refreshCompletions(); redraw(); continue
       }
       if (config.splitKeys === 'alt' && /\u001b\[1;3[ABCD]/.test(key)) {
         setFocus((focus + 1) % panes.length); continue
@@ -465,7 +408,11 @@ async function open(sessionId, secondId) {
         onSubmit: () => void submit(),
         onLayerChange: () => { prefix = false },
       })) { refreshCompletions(); redraw(); continue }
-      if (key === '\u0003') { void cancel(); continue }
+      if (key === '\u0003') {
+        // A5: clear the draft before cancelling the turn.
+        if (ui.input.length > 0) { ui.input = ''; refreshCompletions(); redraw(); continue }
+        void cancel(); continue
+      }
       // Shift+Enter: kitty CSI-u, xterm modifyOtherKeys, and the legacy ESC-CR form.
       if (key === '\u001b[13;2u' || key === '\u001b[27;2;13~' || key === '\u001b\r') {
         ui.input += '\n'; refreshCompletions(); redraw(); continue
