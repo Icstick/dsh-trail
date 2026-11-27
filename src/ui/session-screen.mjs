@@ -11,6 +11,11 @@ export function createScreenView(ctx) {
     const width = screen.size().columns
     const visible = split ? panes : [panes[focus]]
     const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length))
+    if (process.env.TRAIL_DEBUG) {
+      const probe = buildLines(panes[focus].state, { width: Math.max(20, width), details: details.values, theme })
+      process.stderr.write('[dbg] events=' + panes[focus].state.events.length + ' lines=' + probe.length
+        + ' layers=' + layers.lines().length + ' visible=' + visible.length + '\n')
+    }
     const rendered = visible.map(pane => ({
       lines: buildLines(pane.state, { width: each, details: details.values, theme }),
       status: statusBar(pane.state, pane.extra, each) + (pane === panes[focus] ? ' \u25c0' : ''),

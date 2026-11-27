@@ -88,7 +88,7 @@ function usage() {
   console.log('  --host <name>            pick a [[hosts]] entry from the config')
 }
 
-const open = id => openSession({ sessionId: id, BASE, cookie, rpc, config, followSession, openStream })
+const open = (id, initialPrompt) => openSession({ sessionId: id, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
 const cli = createCli({ rpc, BASE, cookie, followSession, open })
 
 try {

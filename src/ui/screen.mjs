@@ -159,11 +159,12 @@ export class Screen {
     })
     out += RESET + CLEAR_LINE + '\r\n'
     out += ESC + '7m' + clipStatus(frame.status ?? '', columns) + RESET + CLEAR_LINE
-    // Park the cursor after the last typed line.
+    // Park the cursor after the last typed line, unless the caller placed it
+    // somewhere else (the home screen puts it inside a centred box).
     const lastLine = lines2[lines2.length - 1] ?? ''
-    const cursorRow = rows - 1 - (lines2.length - 1)
-    const cursorColumn = Math.min(columns, visibleWidth((lines2.length > 1 ? '  ' : prompt) + lastLine) + 1)
-    out += ESC + Math.max(1, cursorRow) + ';' + cursorColumn + 'H' + ESC + '?25h'
+    const cursorRow = frame.cursorRow ?? (rows - 1 - (lines2.length - 1))
+    const cursorColumn = frame.cursorColumn ?? Math.min(columns, visibleWidth((lines2.length > 1 ? '  ' : prompt) + lastLine) + 1)
+    out += ESC + Math.max(1, cursorRow) + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
     this.stream.write(out)
   }
 }

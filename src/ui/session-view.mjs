@@ -17,7 +17,7 @@ import { createActions } from './session-actions.mjs'
 import { runCommand } from './commands-run.mjs'
 import { completionFor, applyCompletion } from './commands.mjs'
 import { completionLines } from './view.mjs'
-export async function openSession({ sessionId, secondId, BASE, cookie, rpc, config, followSession, openStream }) {
+export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream }) {
   if (!sessionId) throw new Error('open needs a sessionId')
   if (!process.stdout.isTTY) throw new Error('open needs a real terminal; use tail when piping')
   const pending = createPending()
@@ -163,8 +163,17 @@ export async function openSession({ sessionId, secondId, BASE, cookie, rpc, conf
   const submit = actions.submit
   const cancel = actions.cancel
 
+  // The home screen creates a Session and hands the typed line over, so the first
+  // prompt is sent for the user rather than left sitting in the composer.
+  if (initialPrompt) {
+    ui.input = initialPrompt
+    setTimeout(() => { void submit() }, 600)
+  }
   screen.enter()
   screen.onResize = redraw
+  // Entering the alternate screen clears it; draw once immediately or the first
+  // frame stays blank until something else happens to request a redraw.
+  redraw()
   process.stdin.setRawMode(true)
   process.stdin.resume()
   process.stdin.setEncoding('utf8')
