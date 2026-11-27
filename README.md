@@ -188,6 +188,7 @@ dsh-trail init [--force] 写一份配置样例
 | `/model` | 列出可选模型；`/model <序号>` 切当前会话，`/model global <序号>` 改全局默认 |
 | `/rename <标题>` | 改当前会话标题 |
 | `/fork [atSeq]` | 从当前会话分叉，新会话开在同一格 |
+| `/fold` | 折叠最后一条**有内容**的消息（`/unfold` 全部展开） |
 | `/new [目录]` | 在指定目录新建会话并开在当前格 |
 | `/archive` | 归档当前会话；`/unarchive` 撤销。归档的会话在 `/sessions` 和 resume 里不出现 |
 | `/workspace` | 列出工作区（会话数、归档数）；`<序号>` 切过去，`new <目录>` 建，`rename <序号> <标题>` 改名，`up`/`down <序号>` 排序，`delete <序号> yes` 删（只取消分组，会话和文件都留着） |
@@ -268,7 +269,7 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          302 个单元测试，不需要 Host
+npm test          311 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

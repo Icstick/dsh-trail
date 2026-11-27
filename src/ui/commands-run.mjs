@@ -4,6 +4,7 @@
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { titleOf, shortCwd, shortAge } from '../render/text.mjs'
 import { openList, closeList } from './list-layer.mjs'
+import { lastVisibleUnitId } from './view.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
 
@@ -113,6 +114,26 @@ export async function runCommand(text, ctx) {
       return true
     } catch (error) {
       extra.note = '模型操作失败：' + String(error?.message ?? error).slice(0, 60)
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/fold' || text === '/unfold') {
+    if (!ui.folded) ui.folded = new Set()
+    if (text === '/unfold') {
+      ui.folded.clear()
+      extra.note = '已展开全部'
+      noteTimer(); redraw(); return true
+    }
+    // Folding targets the newest message that actually drew lines: the last
+    // event is often turn/end, and folding that looks like nothing happened.
+    const id = lastVisibleUnitId(state, { details: details.values })
+    if (!id) {
+      extra.note = '这段会话还没有可折叠的内容'
+    } else {
+      const turned = ui.folded.has(id)
+      if (turned) ui.folded.delete(id); else ui.folded.add(id)
+      extra.note = (turned ? '已展开' : '已折叠') + '最后一条（' + id + '）'
     }
     noteTimer(); redraw(); return true
   }

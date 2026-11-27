@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          302 个单元测试，不需要 Host
+npm test          311 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -514,3 +514,31 @@ steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1
 ### 附带修的一处
 
 `README.md` 末尾少一个换行（`43cdca7` 顺手删掉的），补回来了。
+## 第十三批（2026-11-27 20:47）：消息单元，折叠
+
+### buildUnits：给每条消息一个把手
+
+`buildLines` 原来把事件直接摊平成字符串数组，于是「折叠这一条」「跳到那一轮」都没有对象可指。
+现在 `buildUnits` 每条事件产出一个单元：
+
+```js
+{ id: 'e465', kind: 'user' | 'assistant' | 'tool' | 'result' | 'job' | 'approval' | 'error' | 'subagent' | 'other',
+  event, lines: [...] }
+```
+
+`buildLines = buildUnits(...).flatMap(u => u.lines)`，所以**输出逐字节不变**——
+`test/view-units.test.mjs` 用一份 16 行的 golden 钉住了这件事，重构前先抓的基准。
+
+### /fold：折叠最后一条有内容的消息
+
+`ui.folded` 是一组单元 id；折叠在渲染**之后**做（折叠提示的计数依赖原来的渲染），
+把该单元的 lines 换成一行 `⤴ 已折叠 N 行（/unfold 展开）`。
+
+第一版找「最后一个事件」，结果它常常是 `turn/end`——什么都不画，折叠了看不出变化。
+改成用 `lastVisibleUnitId()`：跑一次 buildUnits，取最后一个有行的单元。真 TUI 里验过：
+`/fold` → `⤴ 已折叠 1 行`，再按一次 → 原文回来。
+
+### 还没做的
+
+- 折叠还只能折「最后一条」，没有在正文里选中的光标（要方向键在正文里走，是另一层交互）。
+- 单元索引现在够用来做「跳到某一轮」，但 `/trajectory` 还没接上。

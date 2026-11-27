@@ -23,10 +23,32 @@ const tailOf = (text, budget) => {
 }
 
 
-export function buildLines(state, { width, details, theme }) {
+/** What kind of thing a unit is, from the event type that produced it. */
+const KIND_OF = type => {
+  if (type === 'user/message') return 'user'
+  if (type === 'assistant/message') return 'assistant'
+  if (type === 'tool/call' || type === 'tool/ptc-dispatch') return 'tool'
+  if (type === 'tool/result') return 'result'
+  if (String(type ?? '').startsWith('job/')) return 'job'
+  if (String(type ?? '').startsWith('approval/')) return 'approval'
+  if (type === 'turn/error' || type === 'agent/error') return 'error'
+  if (String(type ?? '').startsWith('subagent/')) return 'subagent'
+  return 'other'
+}
+
+/**
+ * The transcript as units: one per event, each with an id, the event it came
+ * from, and the lines it drew. Folding, jumping and copying all need a handle on
+ * a single message; a flat string array cannot give one.
+ *
+ * The lines are exactly what buildLines has always produced -- that is what
+ * test/view-units.test.mjs pins.
+ */
+export function buildUnits(state, { width, details, theme, folded = null }) {
   const C = paletteOf(theme)
   const level = category => details?.[category] ?? 'summary'
-  const lines = []
+  const units = []
+  let lines = []
   const push = (text, color) => lines.push(color ? color + text + C.reset : text)
   // State that has to survive between events: a run of collapsed tool results
   // shares one hint, and a decision names the tool its request named.
@@ -36,31 +58,61 @@ export function buildLines(state, { width, details, theme }) {
     approvalTools: new Map(),
   }
 
-  for (const event of state.events) {
+  state.events.forEach((event, index) => {
+    lines = []
+    units.push({ id: 'e' + (event?.seq ?? index), kind: KIND_OF(event?.type), event, lines })
     const userText = renderUserText(event)
     if (userText) {
       // A left rule and a blank line above make the turn boundary readable at a
       // glance; without it every message runs into the previous answer.
       push('', null)
-      userText.split('\n').forEach((line, index) => {
-        push('\u258e ' + (index === 0 ? '\u276f ' : '  ') + line, C.user)
+      userText.split('\n').forEach((line, position) => {
+        push('\u258e ' + (position === 0 ? '\u276f ' : '  ') + line, C.user)
       })
       push('', null)
-      continue
+      return
     }
     renderEvent(event, ctx)
-  }
+  })
 
   // Text still arriving on the wire is drawn after the committed history.
+  const streamLines = []
   const streamMode = level('reasoning')
   for (const [, entry] of state.streaming ?? []) {
     if (entry.done) continue
-    if (entry.text) for (const line of entry.text.split('\n')) push('  ' + line, C.assistant)
+    if (entry.text) for (const line of entry.text.split('\n')) streamLines.push(C.assistant + '  ' + line + C.reset)
     if (entry.reasoning && streamMode !== 'hidden') {
-      push('  \u2726 ' + (streamMode === 'full' ? entry.reasoning.trimEnd() : firstLine(entry.reasoning)), C.reasoning)
+      streamLines.push(C.reasoning + '  \u2726 ' + (streamMode === 'full' ? entry.reasoning.trimEnd() : firstLine(entry.reasoning)) + C.reset)
     }
   }
-  return lines
+  if (streamLines.length > 0) units.push({ id: 'stream', kind: 'stream', lines: streamLines })
+
+  // Folding happens after the fact: the event still rendered (the collapsed-hint
+  // bookkeeping depends on that), and only then is its output swapped for a hint.
+  if (folded && folded.size > 0) {
+    for (const unit of units) {
+      if (!folded.has(unit.id) || unit.lines.length === 0) continue
+      unit.folded = true
+      unit.lines = [C.dim + '  \u2934 已折叠 ' + unit.lines.length + ' 行（/unfold 展开）' + C.reset]
+    }
+  }
+  return units
+}
+
+export function buildLines(state, options) {
+  return buildUnits(state, options).flatMap(unit => unit.lines)
+}
+
+/**
+ * Id of the newest unit that actually drew something. "The last event" is often
+ * turn/end or a log line, and folding one of those looks like nothing happened.
+ */
+export function lastVisibleUnitId(state, options = {}) {
+  const units = buildUnits(state, { width: options.width ?? 120, details: options.details, theme: options.theme })
+  for (let index = units.length - 1; index >= 0; index -= 1) {
+    if (units[index].lines.length > 0) return units[index].id
+  }
+  return null
 }
 
 

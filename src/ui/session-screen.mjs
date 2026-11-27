@@ -26,7 +26,7 @@ export function createScreenView(ctx) {
     }
     const rendered = visible.map(pane => ({
       lines: hasContent(pane)
-        ? buildLines(pane.state, { width: each, details: details.values, theme })
+        ? buildLines(pane.state, { width: each, details: details.values, theme, folded: ui.folded })
         : wordmark(each),
       status: statusBar(pane.state, pane.extra, each) + (pane === panes[focus] ? ' \u25c0' : ''),
       scroll: pane.scroll ?? 0,

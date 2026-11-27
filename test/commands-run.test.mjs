@@ -540,3 +540,35 @@ test('e on a queued row hands the text back to the composer', async () => {
   assert.equal(ctx.ui.list, null, 'the panel closes so the composer has the keys')
   assert.match(ctx.extra.note, /编辑排队项/)
 })
+
+test('/fold folds the newest message and toggles back', async () => {
+  const { ctx } = setup()
+  ctx.state.events = [
+    { seq: 6, type: 'turn/start', data: {} },                      // draws nothing
+    { seq: 7, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '有内容' }] } } },
+    { seq: 8, type: 'turn/end', data: {} },                        // draws nothing
+  ]
+  await runCommand('/fold', ctx)
+  assert.deepEqual([...ctx.ui.folded], ['e7'], 'the newest unit that drew lines, not the newest event')
+  assert.match(ctx.extra.note, /已折叠最后一条（e7）/)
+  await runCommand('/fold', ctx)
+  assert.equal(ctx.ui.folded.size, 0)
+  assert.match(ctx.extra.note, /已展开最后一条/)
+})
+
+test('/unfold clears every folded unit at once', async () => {
+  const { ctx } = setup()
+  ctx.state.events = [{ seq: 1, type: 'user/message', data: {} }]
+  ctx.ui.folded = new Set(['e1', 'e2'])
+  await runCommand('/unfold', ctx)
+  assert.equal(ctx.ui.folded.size, 0)
+  assert.match(ctx.extra.note, /已展开全部/)
+})
+
+test('/fold on an empty Session says so instead of throwing', async () => {
+  const { ctx } = setup()
+  ctx.state.events = []
+  await runCommand('/fold', ctx)
+  assert.equal(ctx.ui.folded.size, 0)
+  assert.match(ctx.extra.note, /还没有可折叠的内容/)
+})

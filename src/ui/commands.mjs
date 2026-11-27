@@ -13,6 +13,7 @@ export const COMMANDS = [
   { name: '/workspace', description: '工作区：<序号> 切 · new / rename / delete / up / down' },
   { name: '/queue', description: '看排队；/queue rm|steer|edit <序号>' },
   { name: '/fork', description: '从当前会话分叉出一个新会话（可带 atSeq）' },
+  { name: '/fold', description: '折叠最后一条消息；/unfold 全部展开' },
   { name: '/trajectory', description: '查看本轮的执行轨迹（turn / step 摘要）' },
   { name: '/help', description: '列出快捷键与命令' },
   { name: '/quit', description: '退出 dsh-trail' },
