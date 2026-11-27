@@ -254,14 +254,18 @@ ssh_local_port = 13080
 ## 架构
 
 ```
-src/connect/   自签 cookie · node:http RPC · WS 流 · ssh 隧道
+src/connect/   自签 cookie · node:http RPC（超时/https）· WS 流 · ssh 隧道 · --boot 起 Host
 src/session/   store（只从 snapshot/event/assistant-stream 建状态）· pending（提问/审批）
-src/cli/       home（居中输入框）· picker · list/tail
-src/ui/        screen · view · render-events · session-* · sidepanel · theme
+src/render/    text（纯文本渲染）· text-utils（firstLine / clip / toolSummary）
+src/cli/       home（居中输入框）· picker · list / tail / copy
+src/ui/        screen · view / buildUnits（消息单元）· render-events · list-layer（可操作面板）
+               session-*（装配 · 键位 · 屏 · 动作）· sidepanel · theme · workspaces · clipboard
+               cmd-workspace / cmd-queue（按命令族拆出来的两块）
 src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ```
 
-约 3400 行 / 41 个文件，最大的 `ui/screen.mjs`。
+约 4400 行 / 46 个文件，最大的是 `ui/commands-run.mjs`（340 行，已经按命令族拆过一轮：
+workspace 与 queue 各自成模块）。
 
 `src/` 不依赖任何 DSH 内部包，只用 `ws` 和 `smol-toml`——协议是自己实现的：
 
@@ -278,8 +282,9 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 
 单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题、
 响应式断点、侧栏，外加边界用例（空会话、5000 字符单行、一列终端、畸形帧）。
-另有四类起真进程的测试：`cli` 起二进制验非 TTY / 坏配置 / 未知 host，`session-keys` 用假
-stdin 验键位真的走键位表，`pane` 验断流重连与续传，`rpc` 验 Host 不回包时超时。
+另有几类起真进程或真流的测试：`cli` 起二进制验非 TTY / 坏配置 / 未知 host / 无凭据时的
+`--help`，`session-keys` 用假 stdin 验键位真的走键位表，`pane` 与 `workspaces` 验断流重连与
+续传，`rpc` 验 Host 不回包时超时，`view-units` 用一份 golden 钉住「单元层改完输出不变」。
 
 Windows 和 Linux 都跑过，同样全绿。
 

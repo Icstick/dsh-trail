@@ -3,6 +3,36 @@
 `D:/DSH_workspace/project/dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
 
+
+## 现在是什么样（2026-11-27 晚汇总）
+
+一天里从 MVP 长到这里，以下都对着真 Host / 真 TUI 验过：
+
+**看**
+- 会话视图：流式正文、六类内容各三档（`/details`）、工具调用与结果、审批与提问卡片
+- 消息单元：每条消息有 id，可 **Ctrl+P / Ctrl+N 走**（正文标 `▸`，视口跟随）、`/fold` 折叠、`/copy` 复制
+- `/trajectory` 轮次面板：`Enter` 跳到那一轮
+- 分屏（左右/上下）、每格独立滚动、宽屏侧栏（≥120 列）
+
+**改**
+- 会话：`/rename`、`/fork`、`/new [目录]`、`/archive` / `/unarchive`
+- 工作区：面板切换、`new` / `rename` / `up` / `down` / `delete yes`（只取消分组，会话与文件保留）
+- 模型：`/model` 切当前会话、`/model global` 改全局默认
+- 队列：面板 `d` 删 / `s` 转插话 / `e` 借输入框改写
+
+**连**
+- 本地 / SSH 隧道 / `--boot <profile>`（web 类 profile 用启动令牌换 cookie）
+- 断流自动重连并从 `seq` 续传（会话与工作区两路）
+
+**验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
+macOS 只在代码里推断过，没实测。
+
+**还没做**
+- **daemon 分离**：现在每个 pane 各自重连；要把「关终端不丢流 / 多端同看」做成真能力，得有一个本地中继
+- 归档会话的本地过滤只在 `/sessions` 与 picker 生效，`/workspace` 的计数没减
+- `session/updateQueue` 的 steer 后行为（挪到队尾）没做二次确认
+- 复制依赖终端支持 OSC52；不支持时得走 `dsh-trail copy`
+
 ## 能做什么（都验过）
 
 | 能力 | 证据 |
