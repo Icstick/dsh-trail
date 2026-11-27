@@ -369,11 +369,12 @@ test('/workspace delete asks once with what is at stake, then deletes', async ()
   await runCommand('/workspace delete 1', ctx)
   assert.equal(calls.length, 0, 'the first ask does nothing')
   assert.match(ctx.extra.note, /2 个会话/)
+  assert.match(ctx.extra.note, /只是取消分组/)
   assert.match(ctx.extra.note, /delete 1 yes/)
   await runCommand('/workspace delete 1 yes', ctx)
   assert.equal(calls[0].method, 'workspace/delete')
   assert.equal(calls[0].args.request.workspaceId, 'w1')
-  assert.match(ctx.extra.note, /已删除/)
+  assert.match(ctx.extra.note, /已取消分组/)
 })
 
 test('/workspace delete on a missing index explains instead of throwing', async () => {
@@ -382,4 +383,66 @@ test('/workspace delete on a missing index explains instead of throwing', async 
   await runCommand('/workspace delete 3 yes', ctx)
   assert.equal(calls.length, 0)
   assert.match(ctx.extra.note, /用法/)
+})
+
+const queued = (texts, placement = 'queued') => ({
+  queue: texts.map((text, index) => ({
+    id: 'item-' + index, placement, rpcId: 'rpc-' + index,
+    content: [{ type: 'text', text }],
+  })),
+})
+
+test('/queue lists what is waiting, with the placement of each item', async () => {
+  const { ctx } = setup({}, {}, { 'session/state': queued(['第一条排队', '第二条排队']) })
+  await runCommand('/queue', ctx)
+  const panel = ctx.ui.popupOverride.join('\n')
+  assert.match(panel, /队列 2 条/)
+  assert.match(panel, /1\. 排队  第一条排队/)
+  assert.match(panel, /2\. 排队  第二条排队/)
+})
+
+test('/queue says so when nothing is waiting', async () => {
+  const { ctx } = setup({}, {}, { 'session/state': { queue: [] } })
+  await runCommand('/queue', ctx)
+  assert.match(ctx.ui.popupOverride.join('\n'), /没有排队的内容/)
+})
+
+test('/queue rm addresses the item by its id and re-reads the queue', async () => {
+  const responses = [
+    queued(['甲', '乙']),
+    { queue: [{ id: 'item-1', placement: 'queued', content: [{ type: 'text', text: '乙' }] }] },
+  ]
+  const seen = []
+  const { ctx } = setup({}, {})
+  ctx.rpc = async (method, args) => {
+    seen.push({ method, args })
+    if (method === 'session/state') return responses.shift()
+    return { accepted: true }
+  }
+  await runCommand('/queue rm 1', ctx)
+  const call = seen.find(entry => entry.method === 'session/updateQueue')
+  assert.deepEqual(call.args.request, { sessionId: 'session-test', itemId: 'item-0', action: { kind: 'remove' } })
+  assert.match(ctx.ui.popupOverride.join('\n'), /乙/)
+  assert.match(ctx.extra.note, /剩 1 条/)
+})
+
+test('/queue steer turns a queued item into steering', async () => {
+  const { ctx, calls } = setup({}, {}, { 'session/state': queued(['甲']) })
+  await runCommand('/queue steer 1', ctx)
+  const call = calls.find(entry => entry.method === 'session/updateQueue')
+  assert.equal(call.args.request.action.kind, 'steer')
+})
+
+test('/queue edit replaces the text of one item', async () => {
+  const { ctx, calls } = setup({}, {}, { 'session/state': queued(['旧文字']) })
+  await runCommand('/queue edit 1 换个说法', ctx)
+  const call = calls.find(entry => entry.method === 'session/updateQueue')
+  assert.deepEqual(call.args.request.action, { kind: 'edit', content: [{ type: 'text', text: '换个说法' }] })
+})
+
+test('/queue rejects an index that is not there, without calling the Host', async () => {
+  const { ctx, calls } = setup({}, {}, { 'session/state': queued(['只有一条']) })
+  await runCommand('/queue rm 5', ctx)
+  assert.equal(calls.some(entry => entry.method === 'session/updateQueue'), false)
+  assert.match(ctx.extra.note, /没有第 5 条/)
 })

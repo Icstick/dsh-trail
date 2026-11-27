@@ -161,12 +161,14 @@ export async function runCommand(text, ctx) {
       } else if (!match[2]) {
         // Deleting a workspace is not undoable from here, so the first ask only
         // names what is at stake and does nothing.
-        extra.note = '要删的是「' + chosen.title + '」（' + chosen.path + ' · ' +
-          (chosen.sessionIds?.length ?? 0) + ' 个会话）。确认请再敲：/workspace delete ' + match[1] + ' yes'
+        // The Host keeps files and Sessions and drops only the registration, so
+        // say that here: "delete a workspace" sounds like it takes Sessions with it.
+        extra.note = '「' + chosen.title + '」（' + chosen.path + ' · ' +
+          (chosen.sessionIds?.length ?? 0) + ' 个会话）只是取消分组，会话和文件都留着。确认请再敲：/workspace delete ' + match[1] + ' yes'
       } else {
         try {
           await rpc('workspace/delete', { request: { workspaceId: chosen.workspaceId } })
-          extra.note = '已删除工作区：' + chosen.title + '（会话本身还在）'
+          extra.note = '已取消分组：' + chosen.title + '（' + (chosen.sessionIds?.length ?? 0) + ' 个会话仍在，只是不再分组）'
         } catch (error) {
           extra.note = '删除失败：' + String(error?.message ?? error).slice(0, 60)
         }
@@ -225,6 +227,49 @@ export async function runCommand(text, ctx) {
       } catch (error) {
         extra.note = '新建失败：' + String(error?.message ?? error).slice(0, 60)
       }
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/queue' || text.startsWith('/queue ')) {
+    const args = text.slice(6).trim()
+    const readQueue = async () => (await rpc('session/state', { request: { sessionId } }))?.queue ?? []
+    const oneLine = item => String((item.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join(' '))
+      .replace(/\s+/gu, ' ').slice(0, 60)
+    const buildPanel = items => {
+      const panel = ['队列 ' + items.length + ' 条（rm / steer / edit <序号>）']
+      items.forEach((item, index) => {
+        panel.push('  ' + (index + 1) + '. ' + (item.placement === 'steer' ? '插话' : '排队') + '  ' + oneLine(item))
+      })
+      if (items.length === 0) panel.push('  没有排队的内容')
+      return panel
+    }
+    try {
+      const items = await readQueue()
+      if (!args) {
+        ui.popupOverride = buildPanel(items)
+        extra.note = 'Esc 关闭'
+        noteTimer(); redraw(); return true
+      }
+      const match = /^(rm|steer|edit)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(args)
+      if (!match) throw new Error('用法：/queue rm|steer|edit <序号> [新文字]')
+      const [, verb, indexText, rest] = match
+      const item = items[Number(indexText) - 1]
+      if (!item) throw new Error('没有第 ' + indexText + ' 条')
+      // The queue returns each item as {id, placement, rpcId, content}; updateQueue
+      // addresses it as itemId.
+      const request = { sessionId, itemId: item.id, action: { kind: verb === 'rm' ? 'remove' : verb } }
+      if (verb === 'edit') {
+        const body = String(rest ?? '').trim()
+        if (!body) throw new Error('用法：/queue edit <序号> <新文字>')
+        request.action.content = [{ type: 'text', text: body }]
+      }
+      await rpc('session/updateQueue', { request })
+      const after = await readQueue()
+      ui.popupOverride = buildPanel(after)
+      extra.note = (verb === 'rm' ? '已删除排队项' : verb === 'steer' ? '已转成插话' : '已改写排队项') + '（剩 ' + after.length + ' 条）'
+    } catch (error) {
+      extra.note = '队列操作失败：' + String(error?.message ?? error).slice(0, 60)
     }
     noteTimer(); redraw(); return true
   }

@@ -355,3 +355,32 @@ dsh-trail: Host 已在 http://127.0.0.1:28765 应答（pid 39788）。它不随�
 
 顺手修的一处：面板开着的时候做增删改，原来不会重画（popupOverride 是上一次的文本快照），
 现在三个动词做完都会重建面板，所以新行立刻出现、删掉的行立刻消失。
+## 第七批（2026-11-29 凌晨）：队列，以及「删工作区」到底是什么
+
+### 删工作区 = 只取消分组
+
+`workspace/delete` 的原始描述是 **`Remove one Workspace registration while retaining files and Sessions.`**
+实测也是这个行为：删掉一个有会话的工作区之后，`session/list` 里那条会话还在、`cwd` 不变，
+只是 `workspace/follow` 不再列这个工作区。所以「删了会不会丢会话」的答案是**不会**。
+
+命令措辞改了两处：确认前说「只是取消分组，会话和文件都留着」，删完说「已取消分组（N 个会话仍在）」。
+「归档整个工作区」没有对应方法——只能等价成「逐个归档里面的会话」，比取消分组更重、更难回退，没做。
+
+### 队列
+
+`session/state.queue` 每项是 `{id, placement, rpcId, content}`；`session/updateQueue` 用 `itemId` 指它
+（字段名不一致，实测过）。`placement` 是 `queued` / `steer`。
+
+| 命令 | 效果 | 实测 |
+|---|---|---|
+| `/queue` | 面板：一行一条（排队/插话 + 首行） | 真 TUI 里看到 `1. 排队  排队乙…` |
+| `/queue rm <n>` | `updateQueue {itemId, action:{kind:'remove'}}` | 队列 `[标记-A, 标记-B]` → 删 A → `[标记-B]` |
+| `/queue steer <n>` | 转成插话 | 与 rm 同路，单测覆盖 |
+| `/queue edit <n> <文字>` | `action:{kind:'edit', content:[…]}` | 单测 |
+
+队列是「此刻」的状态，所以每次操作后重新读一次再重画面板——不缓存。
+
+### 时序上的一个坑
+
+在 TUI 里连发三条，很可能第三条到达时第一条已经跑完，于是各自成了回合、队列里什么都没留下。
+要看到队列里有东西，得在 turn 还在跑的时候发（或者从外面用脚本灌）。这不是客户端的毛病，是队列本来就短命。
