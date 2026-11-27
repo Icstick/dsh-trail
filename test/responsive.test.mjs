@@ -1,0 +1,72 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { breakpoint, isNarrow, isWide, sidePanelWidth, BREAKPOINTS } from '../src/ui/responsive.mjs'
+import { statusBar } from '../src/ui/view.mjs'
+
+const state = () => ({
+  events: [{ seq: 1 }, { seq: 2 }],
+  header: { id: 'session-abcdef12', agentPreset: 'yuki' },
+  projections: {
+    modelSelection: { lastUsed: { model: 'deepseek-flash' } },
+    contextPressure: { projectedTokens: 25, contextWindow: 100 },
+  },
+  hasMore: true,
+})
+
+test('the thresholds split at 60 and 120', () => {
+  assert.equal(breakpoint(20), 'narrow')
+  assert.equal(breakpoint(59), 'narrow')
+  assert.equal(breakpoint(60), 'normal')
+  assert.equal(breakpoint(119), 'normal')
+  assert.equal(breakpoint(120), 'wide')
+  assert.equal(breakpoint(400), 'wide')
+})
+
+test('a missing or silly width is narrow', () => {
+  assert.equal(breakpoint(0), 'narrow')
+  assert.equal(breakpoint(undefined), 'narrow')
+  assert.equal(breakpoint(-10), 'narrow')
+})
+
+test('the helpers agree with breakpoint', () => {
+  assert.equal(isNarrow(40), true)
+  assert.equal(isWide(40), false)
+  assert.equal(isWide(160), true)
+  assert.equal(isNarrow(160), false)
+})
+
+test('the side panel only exists at the wide breakpoint', () => {
+  assert.equal(sidePanelWidth(80), 0)
+  assert.ok(sidePanelWidth(160) > 0)
+  assert.ok(sidePanelWidth(400) <= 34, 'the panel is capped')
+  assert.ok(sidePanelWidth(120) >= 24, 'the panel has a floor')
+})
+
+test('a narrow status bar drops the fields you can infer from the screen', () => {
+  const text = statusBar(state(), { connected: true, running: true }, 40)
+  assert.ok(text.includes('已连接'), text)
+  assert.ok(text.includes('abcdef12'), text)
+  // dropped: event count, model, preset, ctx, more-history
+  assert.equal(text.includes('2 条'), false, text)
+  assert.equal(text.includes('deepseek-flash'), false, text)
+  assert.equal(text.includes('ctx'), false, text)
+  assert.equal(text.includes('更多历史'), false, text)
+})
+
+test('a narrow status bar keeps the running state', () => {
+  const text = statusBar(state(), { connected: true, running: true }, 40)
+  assert.ok(text.includes('运行中'), text)
+})
+
+test('a normal status bar carries the full set', () => {
+  const text = statusBar(state(), { connected: true }, 90)
+  assert.ok(text.includes('2 条'), text)
+  assert.ok(text.includes('deepseek-flash'), text)
+  assert.ok(text.includes('ctx 25%'), text)
+  assert.ok(text.includes('更多历史'), text)
+})
+
+test('a narrow status bar still fits the width', () => {
+  const text = statusBar(state(), { connected: true, running: true, note: 'x'.repeat(40) }, 40)
+  assert.ok(text.length <= 40, 'status exceeded the width: ' + JSON.stringify(text))
+})

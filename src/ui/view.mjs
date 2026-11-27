@@ -4,6 +4,7 @@ import { renderUserText } from '../render/text.mjs'
 import { paletteOf } from './palette.mjs'
 import { renderEvent } from './render-events.mjs'
 import { firstLine } from './text-utils.mjs'
+import { breakpoint } from './responsive.mjs'
 import { visibleWidth } from './width.mjs'
 
 
@@ -75,29 +76,41 @@ export function popupLines(ui) {
 export function statusBar(state, extra, width = 0) {
   const left = []
   const right = []
+  // Below the narrow threshold only what you cannot infer from the screen stays:
+  // whether you are connected and whether something is running.
+  const narrow = width > 0 && breakpoint(width) === 'narrow'
   left.push(extra.connected ? '\u25cf 已连接' : '\u25cb 断开')
   left.push(String(state.header?.id ?? '').replace('session-', '').slice(0, 8))
-  left.push(state.events.length + ' 条')
-  const selection = state.projections?.modelSelection
-  const model = selection?.next ?? selection?.lastUsed
-  if (model?.model) left.push(model.model)
-  if (state.header?.agentPreset) left.push(state.header.agentPreset)
+  if (!narrow) {
+    left.push(state.events.length + ' 条')
+    const selection = state.projections?.modelSelection
+    const model = selection?.next ?? selection?.lastUsed
+    if (model?.model) left.push(model.model)
+    if (state.header?.agentPreset) left.push(state.header.agentPreset)
+  }
 
   const pressure = state.projections?.contextPressure
-  if (pressure?.contextWindow) {
+  if (!narrow && pressure?.contextWindow) {
     const percent = Math.round((pressure.projectedTokens / pressure.contextWindow) * 100)
     right.push('ctx ' + percent + '%')
   }
   if (extra.queueSize > 0) right.push('队列 ' + extra.queueSize)
-  if (state.hasMore) right.push('更多历史')
+  if (!narrow && state.hasMore) right.push('更多历史')
   if (extra.running) right.push('\u27f3 运行中')
   if (extra.note) right.push(extra.note)
 
   let leftText = left.join(' · ')
-  const rightText = right.join(' · ')
+  let rightText = right.join(' · ')
   if (!width) return leftText + ' · ' + rightText
   // The right zone carries running state, so it always survives; the identity on
-  // the left gives way when the terminal is narrow.
+  // the left gives way when the terminal is narrow. If even the right side is
+  // wider than the terminal (a long note), it is cut from the left so the tail —
+  // which is where the newest state lives — stays visible.
+  const rightBudget = Math.max(4, width - 8)
+  if (visibleWidth(rightText) > rightBudget) {
+    while (rightText.length > 0 && visibleWidth('… ' + rightText) > rightBudget) rightText = rightText.slice(1)
+    rightText = '… ' + rightText
+  }
   const room = Math.max(4, width - visibleWidth(rightText) - 2)
   while (leftText.length > 0 && visibleWidth(leftText) > room) leftText = leftText.slice(0, -1)
   const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(rightText))

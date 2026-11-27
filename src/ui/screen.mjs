@@ -74,6 +74,7 @@ export class Screen {
       return this.draw(only.lines, {
         input: frame.input, prompt: frame.prompt, composing: frame.composing,
         layerLines: frame.layerLines,
+        side: frame.side,
         // Prefer the assembled status: it carries the key hints and focus marker
         // that the per-pane string does not know about.
         status: frame.status ?? only.status,
@@ -156,7 +157,12 @@ export class Screen {
     const inputExtra = Math.max(0, typedLines.length - 1)
     // One row for the rule that separates the transcript from the composer.
     const bodyRows = Math.max(1, rows - (frame.noRule ? 2 : 3) - layerLines.length - inputExtra)
-    const window = this.visibleRows(lines, columns, bodyRows, this.scrollFromBottom)
+    // The side panel is pinned to the screen, not to the transcript: it belongs
+    // beside whatever rows happen to be visible right now, so it is spliced here
+    // after the viewport has been cut, never into the logical line list.
+    const side = frame.side ?? null
+    const bodyColumns = side ? Math.max(10, columns - side.width - 1) : columns
+    const window = this.visibleRows(lines, bodyColumns, bodyRows, this.scrollFromBottom)
     // Short transcripts sit at the bottom of the viewport, the way a terminal
     // does. Leaving them at the top makes a new Session look empty: the text is
     // up there, off the top of what you are looking at.
@@ -164,7 +170,13 @@ export class Screen {
     let out = HOME
     for (let index = 0; index < bodyRows; index += 1) {
       const line = index < lead ? '' : (window[index - lead] ?? '')
-      out += line + RESET + CLEAR_LINE + '\r\n'
+      if (side) {
+        const cell = padTo(line, bodyColumns)
+        const sideText = clipTo(side.body[index] ?? '', side.width - 1)
+        out += cell + '\u2502' + padTo(sideText, side.width - 1) + RESET + CLEAR_LINE + '\r\n'
+      } else {
+        out += line + RESET + CLEAR_LINE + '\r\n'
+      }
     }
     for (const line of layerLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
     if (!frame.noRule) out += '\x1b[90m' + '\u2500'.repeat(columns) + RESET + CLEAR_LINE + '\r\n'

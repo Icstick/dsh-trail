@@ -2,6 +2,7 @@
 import { buildLines, statusBar } from './view.mjs'
 
 import { visibleWidth } from './width.mjs'
+import { sidePanel, panelOverhead } from './sidepanel.mjs'
 
 export function createScreenView(ctx) {
   const { screen, keymap, details, theme, panes, layers, ui } = ctx
@@ -11,7 +12,10 @@ export function createScreenView(ctx) {
     const split = ctx.split()
     const width = screen.size().columns
     const visible = split ? panes : [panes[focus]]
-    const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length))
+    // The side panel only earns its space when there is one pane and a wide
+    // terminal; splitting already spends the width on a second transcript.
+    const panel = visible.length === 1 ? sidePanel(ctx.state(), ctx.extra(), width) : null
+    const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length) - panelOverhead(panel))
     // A Session with no conversation yet shows a wordmark instead of an empty
     // transcript, so the first screen is not a blank rectangle.
     const hasContent = pane => pane.state.events.some(event =>
@@ -33,6 +37,7 @@ export function createScreenView(ctx) {
       : (panes.length > 1 ? '  [' + prefixLabel + ' 前缀]' : '')
     screen.drawPanes({
       panes: rendered,
+      side: panel,
       orientation: ctx.orientation(),
       input: ui.input,
       prompt: ui.steer ? '\u21e2 ' : '\u276f ',

@@ -117,3 +117,33 @@ test('a zero-height body still draws without throwing', () => {
   const { screen } = screenOf(20, 6)
   assert.doesNotThrow(() => screen.draw([], { input: '', status: '' }))
 })
+test('a side panel is spliced beside the visible rows, not the line list', () => {
+  const { screen, stream } = screenOf(60, 10)
+  const lines = Array.from({ length: 100 }, (_, i) => 'row' + i)
+  const side = { width: 20, body: ['HEAD', 'ctx 25%'] }
+  screen.draw(lines, { input: '', status: '', side })
+  const rows = stripAnsi(stream.text).split('\r\n')
+  // The panel starts at the top of the viewport, not at line 0 of the transcript.
+  assert.ok(rows[0].includes('HEAD'), JSON.stringify(rows[0]))
+  assert.ok(rows[0].includes('\u2502'), 'a rule separates body and panel')
+  // The panel is pinned to the top of the viewport while the body shows the tail.
+  const bodyRows = 10 - 3
+  const firstVisible = rows[0].match(/row(\d+)/)
+  assert.ok(firstVisible, 'a transcript row is visible: ' + JSON.stringify(rows[0]))
+  assert.equal(Number(firstVisible[1]), 100 - bodyRows, 'the window is anchored at the bottom')
+})
+
+test('without a side panel no rule is drawn', () => {
+  const { screen, stream } = screenOf(60, 10)
+  screen.draw(['a', 'b'], { input: '', status: '' })
+  assert.equal(stripAnsi(stream.text).includes('\u2502'), false)
+})
+
+test('a side panel leaves the body narrower, so rows are wrapped earlier', () => {
+  const { screen, stream } = screenOf(60, 10)
+  const long = 'x'.repeat(120)
+  screen.draw([long], { input: '', status: '', side: { width: 20, body: [] } })
+  for (const row of stripAnsi(stream.text).split('\r\n')) {
+    assert.ok(visibleWidth(row) <= 60, 'row too wide: ' + visibleWidth(row))
+  }
+})

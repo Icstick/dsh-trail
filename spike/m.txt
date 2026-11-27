@@ -1,12 +1,18 @@
-feat: tool results report how long they took
+feat: responsive thresholds and a side panel
 
-tool/call and tool/result both carry an event-level time, and a result names the
-call it answers, so the difference is the wall time. The renderer keeps a
-callId -> startedAt map and appends the duration to the result line:
+responsive.mjs fixes the thresholds in one place: narrow under 60, normal to
+119, wide from 120. The status bar uses them -- below 60 it keeps only what you
+cannot infer from the screen (connected, clipboard id, running), dropping the
+event count, model, preset, context percentage and the more-history hint.
 
-  ↳ 2 行结果已折叠（/details toolResult summary 展开）  1.0s
+The side panel appears at the wide breakpoint on an unsplit view: a context bar
+with tokens, the model and its effort, and session size. It is 24..34 columns.
 
-formatDuration picks the unit: 42ms, 1.2s, 3m04s, 1h12m.
+Two placement bugs were fixed while wiring it:
+  - splicing the panel into the logical line list put it 400 rows up, because
+    the viewport shows the tail; it now splices after the viewport is cut
+  - the right zone of the status bar had no budget, so a long note (a command's
+    feedback) pushed the bar past the terminal width; it is now clipped from the
+    left, keeping the tail
 
-A result with no matching call (page boundary, or a call from before the
-snapshot) shows no duration rather than a wrong one; that case is tested.
+206 tests, both platforms.
