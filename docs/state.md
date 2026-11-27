@@ -112,8 +112,8 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 | `pane.mjs` | 103 | 单格状态与订阅 |
 | `view.mjs` | 93 | 事件分派与状态栏 |
 | `session-events.mjs` | 28 | Host 事件流 |
-| `palette.mjs` | 27 | 颜色角色 |
-| `text-utils.mjs` | 27 | firstLine / clip / toolSummary |
+| `palette.mjs` | 24 | 颜色角色 |
+| `text-utils.mjs` | 23 | firstLine / clip / toolSummary |
 
 `cli/` 里：`home.mjs`（居中输入框，95）、`picker.mjs`（会话列表，63）、
 `plain.mjs`（list/tail，60）、`shared.mjs`（15）、`commands.mjs`（组装，15）。
