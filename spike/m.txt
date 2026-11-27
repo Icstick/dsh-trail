@@ -1,0 +1,12 @@
+fix: modifier labels read the same on every platform
+
+Windows and Linux both spell modifiers out and join with '+'; only macOS uses
+the glyph cluster. A bare '^' prefix was Linux-only and broke as soon as a
+second modifier appeared -- shift+enter collapsed into "shiftEnter".
+
+Verified on both:
+  win32  ctrl+B      shift+Enter      ctrl+shift+P
+  linux  ctrl+B      shift+Enter      ctrl+shift+P
+
+Cross-platform run of the whole suite: 142 pass / 0 fail on Windows and on
+Linux (node 22.20.0 in WSL, from /mnt/d).

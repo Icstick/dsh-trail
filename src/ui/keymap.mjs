@@ -7,9 +7,7 @@
 const PLATFORM = process.platform
 export const MODIFIER_LABELS = PLATFORM === 'darwin'
   ? { ctrl: '\u2303', shift: '\u21e7', alt: '\u2325', meta: '\u2318' }
-  : PLATFORM === 'linux'
-    ? { ctrl: '^', shift: 'shift', alt: 'alt', meta: 'super' }
-    : { ctrl: 'ctrl', shift: 'shift', alt: 'alt', meta: 'super' }
+  : { ctrl: 'ctrl', shift: 'shift', alt: 'alt', meta: 'super' }
 
 const NAMED = {
   enter: '\r',
@@ -47,7 +45,12 @@ export function labelOf(spec) {
   const key = head.length === 1 ? head.toUpperCase() : head.charAt(0).toUpperCase() + head.slice(1)
   if (modifiers.length === 0) return key
   const mods = modifiers.map(part => MODIFIER_LABELS[part] ?? part)
-  return PLATFORM === 'darwin' ? mods.join('') + key : mods.join('+') + '+' + key
+  // macOS writes modifiers as one glyph cluster (⌃⇧B); everything else spells
+  // them out and joins with '+'. A bare ^ prefix only works for a single
+  // modifier, and shift+enter would collapse into "shiftEnter", so the符号
+  // form is macOS-only.
+  if (PLATFORM === 'darwin') return mods.join('') + key
+  return mods.join('+') + '+' + key
 }
 
 /**
