@@ -1,0 +1,24 @@
+# spike 记录
+
+这些脚本是 M0 的现场证据，不是产品代码。保留它们是因为协议细节都在里面。
+
+| 脚本 | 做了什么 |
+|---|---|
+| m0-connection.mjs | 用官方 client-connection 的 Node 入口 + 自签 cookie，调 session/list，拿到 72 个会话 |
+| m0-stream.mjs | 直连 WS /api/remote.mux，发 session/follow，收到 snapshot |
+| m0-live.mjs | 订阅一个运行中的会话若干秒，统计帧类型 |
+| m0-e2e.mjs | 新建会话 → prompt → 统计帧：snapshot×1、event×21、assistant-stream×10 |
+| cleanup.mjs | 试探会话删除/归档的方法名（都不存在，未完成） |
+
+运行方式：node spike/<name>.mjs，可选参数见各脚本头部。
+
+**依赖说明**：`m0-connection.mjs` 用了 `@deepseek-ai/cordis` 和 `@deepseek-ai/dsh-client-connection`，
+只在 DSH 安装包的运行时里存在。要跑它，把项目 `node_modules` 临时指过去：
+
+    cmd /c rmdir node_modules
+    New-Item -ItemType Junction -Path node_modules -Target D:\codex_workspace\tmp\dsh-runtime\node_modules
+
+其余脚本（m0-stream / m0-live / m0-e2e / m0-shape）只依赖 `ws`，项目 `npm install` 后即可直接跑。
+`src/` 下的产品代码**不依赖任何 DSH 内部包**——这是刻意的：协议是我们自己实现的。
+
+注意：m0-e2e.mjs 会新建一个真实会话并发一条真实模型消息（很便宜但会消耗 token），跑完在界面上归档即可。

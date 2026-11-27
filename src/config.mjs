@@ -1,0 +1,92 @@
+// ~/.dsh-tui/config.toml: named Hosts, optional SSH tunnels, UI defaults.
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { parse } from 'smol-toml'
+
+export const CONFIG_DIR = path.join(os.homedir(), '.dsh-tui')
+/** DSH_TUI_CONFIG overrides the file, for tests and for several setups side by side. */
+export const CONFIG_FILE = process.env.DSH_TUI_CONFIG ?? path.join(CONFIG_DIR, 'config.toml')
+
+const DEFAULTS = {
+  base: 'http://127.0.0.1:2830',
+  splitKeys: 'tmux',
+  orientation: 'vertical',
+  details: {},
+  theme: {},
+}
+
+/** Walk the documented probe order until a Host answers. */
+export async function probeHost(candidates = ['http://127.0.0.1:2830', 'http://127.0.0.1:19387', 'http://127.0.0.1:38080']) {
+  for (const base of candidates) {
+    try {
+      const url = new URL('/api/session/list', base)
+      const response = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(1200) })
+      if (response.status !== 404) return base
+    } catch { /* next candidate */ }
+  }
+  return null
+}
+
+export function loadConfig() {
+  if (!fs.existsSync(CONFIG_FILE)) return { hosts: [], ...DEFAULTS }
+  let parsed
+  try {
+    parsed = parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+  } catch (error) {
+    throw new Error('config: cannot parse ' + CONFIG_FILE + ' — ' + (error?.message ?? error))
+  }
+  const hosts = Array.isArray(parsed.hosts) ? parsed.hosts : []
+  return {
+    hosts,
+    base: parsed.base ?? DEFAULTS.base,
+    splitKeys: parsed.splitKeys ?? DEFAULTS.splitKeys,
+    orientation: parsed.orientation ?? DEFAULTS.orientation,
+    details: parsed.details ?? {},
+    theme: parsed.theme ?? {},
+  }
+}
+
+/** Resolve one Host entry by name (or the first entry when unnamed). */
+export function resolveHost(config, name) {
+  if (name === undefined) {
+    if (config.hosts.length === 0) return { name: 'default', base: config.base }
+    return config.hosts[0]
+  }
+  const found = config.hosts.find(host => host.name === name)
+  if (!found) {
+    const known = config.hosts.map(host => host.name).join(', ') || '(none)'
+    throw new Error('config: no host named "' + name + '" — known: ' + known)
+  }
+  return found
+}
+
+/** Expand ~ and resolve relative cookie paths against the config directory. */
+export function cookiePathFor(host) {
+  const raw = host.cookie_file
+  if (!raw) return undefined
+  const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
+  return path.isAbsolute(expanded) ? expanded : path.join(CONFIG_DIR, expanded)
+}
+
+export function sampleConfig() {
+  return [
+    '# dsh-attach-tui',
+    'base = "http://127.0.0.1:2830"',
+    '',
+    '[[hosts]]',
+    'name = "local"',
+    'base = "http://127.0.0.1:2830"',
+    '',
+    '# 远程：程序自己起 ssh 隧道，退出时收掉',
+    '# [[hosts]]',
+    '# name = "cloud"',
+    '# base = "http://127.0.0.1:13080"',
+    '# authority = "127.0.0.1:3080"',
+    '# cookie_file = "cookies/cloud.cookie"',
+    '# ssh = "cloud-server"',
+    '# ssh_remote_port = 3080',
+    '# ssh_local_port = 13080',
+    '',
+  ].join('\n')
+}

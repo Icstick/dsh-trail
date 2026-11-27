@@ -1,0 +1,185 @@
+// Alternate-screen owner: full redraw per frame, viewport scrolling, resize aware.
+import process from 'node:process'
+import { wrap, visibleWidth, clipTo } from './width.mjs'
+
+const ESC = '\x1b['
+const RESET = ESC + '0m'
+const HOME = ESC + 'H'
+const CLEAR_LINE = ESC + 'K'
+
+export class Screen {
+  constructor(stream = process.stdout) {
+    this.stream = stream
+    this.scrollFromBottom = 0
+    this.entered = false
+    this.onResize = null
+  }
+
+  enter() {
+    if (this.entered) return
+    this.entered = true
+    // SGR mouse reporting so the wheel can scroll the viewport.
+    this.stream.write(ESC + '?1049h' + ESC + '?25l' + ESC + '2J' + ESC + '?1000h' + ESC + '?1006h' + ESC + '?2004h')
+    const resize = () => { this.onResize?.() }
+    process.stdout.on('resize', resize)
+    this.disposeResize = () => process.stdout.off('resize', resize)
+  }
+
+  exit() {
+    if (!this.entered) return
+    this.entered = false
+    this.disposeResize?.()
+    this.stream.write(RESET + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '?25h' + ESC + '?1049l')
+  }
+
+  size() {
+    return {
+      columns: Math.max(20, this.stream.columns || 80),
+      rows: Math.max(6, this.stream.rows || 24),
+    }
+  }
+
+  scroll(delta, totalScreenLines, bodyRows) {
+    const max = Math.max(0, totalScreenLines - bodyRows)
+    this.scrollFromBottom = Math.min(max, Math.max(0, this.scrollFromBottom + delta))
+  }
+
+  follow() { this.scrollFromBottom = 0 }
+
+  /** Wrap once and return only the rows that fit the viewport. */
+  visibleRows(lines, columns, bodyRows, scroll) {
+    const screenLines = []
+    for (const line of lines) {
+      for (const piece of wrap(line, columns)) screenLines.push(piece)
+    }
+    this.wrapRecord = screenLines.length
+    const maxScroll = Math.max(0, screenLines.length - bodyRows)
+    const clamped = Math.min(scroll, maxScroll)
+    this.lastTotal = screenLines.length
+    this.lastBody = bodyRows
+    const end = screenLines.length - clamped
+    const start = Math.max(0, end - bodyRows)
+    return screenLines.slice(start, end)
+  }
+
+  /**
+   * Several panes side by side, each with its own transcript.
+   * @param frame panes: [{ lines, status, title }], plus input/prompt for the focused one
+   */
+  drawPanes(frame = {}) {
+    const panes = frame.panes ?? []
+    if (panes.length <= 1) {
+      const only = panes[0] ?? { lines: [] }
+      this.scrollFromBottom = only.scroll ?? 0
+      return this.draw(only.lines, {
+        input: frame.input, prompt: frame.prompt, composing: frame.composing,
+        pendingLines: frame.pendingLines, popupLines: frame.popupLines,
+        status: only.status ?? frame.status,
+      })
+    }
+    if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)
+    const { columns, rows } = this.size()
+    const bodyRows = Math.max(1, rows - 2)
+    const count = panes.length
+    const width = Math.max(12, Math.floor((columns - (count - 1)) / count))
+    const totals = []
+    const columns2d = panes.map(pane => {
+      const rows = this.visibleRows(pane.lines ?? [], width, bodyRows, pane.scroll ?? 0)
+      totals.push(this.wrapRecord ?? 0)
+      return rows
+    })
+    this.paneTotals = totals
+    let out = HOME
+    for (let row = 0; row < bodyRows; row += 1) {
+      const cells = columns2d.map(paneRows => padTo(paneRows[row] ?? '', width))
+      out += cells.join('\u2502') + RESET + CLEAR_LINE + '\r\n'
+    }
+    const prompt = frame.prompt ?? '❯ '
+    const typed = frame.input ?? ''
+    out += (frame.composing ? '\x1b[33m' : '') + clipTo(prompt + typed, columns) + RESET + CLEAR_LINE + '\r\n'
+    out += ESC + '7m' + clipStatus(frame.status ?? '', columns) + RESET + CLEAR_LINE
+    const cursorColumn = Math.min(columns, visibleWidth(prompt + typed) + 1)
+    out += ESC + (rows - 1) + ';' + cursorColumn + 'H' + ESC + '?25h'
+    this.stream.write(out)
+  }
+
+  /** Panes stacked top to bottom, separated by a rule. */
+  drawStacked(panes, frame = {}) {
+    const { columns, rows } = this.size()
+    const bodyRows = Math.max(1, rows - 2)
+    const count = panes.length
+    const separators = count - 1
+    const each = Math.max(3, Math.floor((bodyRows - separators) / count))
+    let out = HOME
+    panes.forEach((pane, index) => {
+      const visible = this.visibleRows(pane.lines ?? [], columns, each, pane.scroll ?? 0)
+      for (let row = 0; row < each; row += 1) {
+        out += clipTo(visible[row] ?? '', columns) + RESET + CLEAR_LINE + '\r\n'
+      }
+      if (index < separators) out += '\u2500'.repeat(columns) + RESET + CLEAR_LINE + '\r\n'
+    })
+    const prompt = frame.prompt ?? '❯ '
+    const typed = frame.input ?? ''
+    out += (frame.composing ? '\x1b[33m' : '') + clipTo(prompt + typed, columns) + RESET + CLEAR_LINE + '\r\n'
+    out += ESC + '7m' + clipStatus(frame.status ?? '', columns) + RESET + CLEAR_LINE
+    const cursorColumn = Math.min(columns, visibleWidth(prompt + typed) + 1)
+    out += ESC + (rows - 1) + ';' + cursorColumn + 'H' + ESC + '?25h'
+    this.stream.write(out)
+  }
+
+  /**
+   * @param lines logical transcript lines (may contain ANSI colour)
+   * @param frame { input, prompt, status, composing }
+   */
+  draw(lines, frame = {}) {
+    const { columns, rows } = this.size()
+    const pendingLines = frame.pendingLines ?? []
+    const popupLines = frame.popupLines ?? []
+    const typedLines = String(frame.input ?? '').split('\n')
+    const inputExtra = Math.max(0, typedLines.length - 1)
+    const bodyRows = Math.max(1, rows - 2 - pendingLines.length - popupLines.length - inputExtra)
+    const window = this.visibleRows(lines, columns, bodyRows, this.scrollFromBottom)
+    let out = HOME
+    for (let index = 0; index < bodyRows; index += 1) {
+      out += (window[index] ?? '') + RESET + CLEAR_LINE + '\r\n'
+    }
+    for (const line of popupLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
+    for (const line of pendingLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
+    const prompt = frame.prompt ?? '❯ '
+    const typed = frame.input ?? ''
+    const lines2 = String(typed).split('\n')
+    out += (frame.composing ? '\x1b[33m' : '')
+    lines2.forEach((line, index) => {
+      const prefix = index === 0 ? prompt : '  '
+      out += clipTo(prefix + line, columns) + RESET + CLEAR_LINE + (index === lines2.length - 1 ? '' : '\r\n')
+    })
+    out += RESET + CLEAR_LINE + '\r\n'
+    out += ESC + '7m' + clipStatus(frame.status ?? '', columns) + RESET + CLEAR_LINE
+    // Park the cursor after the last typed line.
+    const lastLine = lines2[lines2.length - 1] ?? ''
+    const cursorRow = rows - 1 - (lines2.length - 1)
+    const cursorColumn = Math.min(columns, visibleWidth((lines2.length > 1 ? '  ' : prompt) + lastLine) + 1)
+    out += ESC + Math.max(1, cursorRow) + ';' + cursorColumn + 'H' + ESC + '?25h'
+    this.stream.write(out)
+  }
+}
+
+function padTo(text, width) {
+  const visible = visibleWidth(text)
+  if (visible === width) return text
+  if (visible > width) return clipTo(text, width)
+  return text + ' '.repeat(width - visible)
+}
+
+function clipStatus(text, columns) {
+  if (visibleWidth(text) <= columns) return text
+  let out = ''
+  let width = 0
+  for (const glyph of String(text)) {
+    const w = glyph.codePointAt(0) > 0x2e80 ? 2 : 1
+    if (width + w > columns - 1) break
+    out += glyph
+    width += w
+  }
+  return out + '…'
+}
