@@ -24,7 +24,7 @@
 
 | 项 | 影响 | 备注 |
 |---|---|---|
-| 没有自动化测试 | 改一次要手动验一次 | 上面每一项都是手工 PTY 验的 |
+| 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，单测仍可跑 |
 | 主题只有默认色 | 观感单一 | `config.theme` 可覆盖，但没有预设 |
 | 响应式阈值未做 | 窄终端只靠裁剪 | opencode 的 22/44/120 没抄 |
 | 右侧边栏未做 | 上下文/用量挤在状态栏 | 要改布局 |
@@ -33,6 +33,35 @@
 | 不能删会话 | — | Host 没暴露删除 RPC |
 | 只在 Windows 验过 | 跨平台未知 | 平台标签、CRLF 处理都只在 Windows 跑过 |
 
+## 测试
+
+```
+npm test          94 个单元测试，不需要 Host
+npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
+```
+
+| 套件 | 覆盖 |
+|---|---|
+| `width` | 字符/显示宽度、换行、裁剪 |
+| `markdown` | 围栏、标题、列表 |
+| `detail` | 六个类别与档位、拒绝消息 |
+| `keymap` | 规格解析、标签、每个默认绑定 |
+| `pending` | 问题卡与审批卡、去重、选中标记 |
+| `store` | snapshot/event/stream 归约、去重、前插 |
+| `bottom` | 撤销分组、退格、清空、层优先、粘贴 |
+| `view` | 用户消息、助手文本、工具行、折叠提示、状态栏 |
+| `commands` | 补全、参数级补全、applyCompletion |
+| `layers` | 替换、顺序、键的分发顺序 |
+| `integration` | session/list、404、follow、事件流、无效 cookie |
+
+写测试的过程里修掉了三个真 bug：
+
+1. 闭合围栏显示 `── code ──` 而开头是 `── js ──`
+2. `renderUserText` 只认 `data.message.role`，`user/message` 事件的 `data.role` 不认
+3. `blocksOf` 只认 `data.message.content`，`data.content` 不认
+
+第 2、3 条合起来意味着 **`user/message` 事件从来没有被渲染过**——
+平时能看到用户消息，是靠 `agent/inbox/spliced` 那条分支兜住的。
 ## 环境依赖
 
 - **Node ≥ 22.19**

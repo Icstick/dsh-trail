@@ -1,12 +1,4 @@
-test: integration checks against a live Host, skipped by default
+docs: record the test suite and what writing it found
 
-test/integration/live.test.mjs runs six checks that need a running Host:
-session/list shape, a 404 for an unknown method, a snapshot for a real session,
-a clientId on the events stream, rejection of an empty cookie, and that
-projections answer.
-
-They skip unless DSH_TRAIL_BASE is set, so "npm test" stays runnable anywhere.
-"npm run test:live" runs them, pointed at the Host from the env var.
-
-"npm test" is now scoped to test/*.test.mjs so the integration file is not
-picked up by default.
+state.md now lists the ten unit suites and the integration file, how to run
+each, and the three real defects the tests exposed.
