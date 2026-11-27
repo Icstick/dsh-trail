@@ -598,3 +598,33 @@ steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1
 （help 要打印当前 Host，早于 BASE 会 TDZ）。修完两台机器都验过。
 
 > 这条是这一批最值钱的收获：**同一份测试在两个平台上不是同一份测试**。
+## 第十七批（2026-11-27 21:4x）：Linux 上的行为验证
+
+### 怎么在一个 SSH 里驱动真 TUI
+
+本地没有 tty，但远端可以用 `script(1)` 造一个 pty，再把按键从管道灌进去：
+
+```bash
+( sleep 3; printf '\x10'; sleep 1; printf '/quit'; sleep 0.5; printf '\r'; sleep 1 ) | \
+  script -q -c 'stty rows 40 cols 100; timeout 12 node src/main.mjs open <id>' /dev/null
+```
+
+要点：先 `sleep` 再发第一个键（早发的字节会被 canonical 模式的 pty 吞掉），
+`stty` 在子进程里定尺寸，输出重定向到文件再本地去 ANSI。
+
+### 验了什么（C 机，Host `~/.dsh-kokonoe`:3080）
+
+| 项 | 证据 |
+|---|---|
+| `Ctrl+P` 选单元 | 状态栏出现 `选中 e1476（/fold 收起来 · Esc 取消）`，8 帧里都在 |
+| `/fold` | `⤴ 已折叠 23 行（/unfold 展开）` |
+| `/quit` 退出并还原终端 | 输出里有 `\x1b[?1049l`，`script` 退出码 0 |
+| 断点：100 列 | 无侧栏（`上下文` 0 次） |
+| 断点：145 列 | 侧栏出现（`上下文` 12 帧） |
+
+这轮没抓到新的 Linux 独有问题——上一批的 `--help` 那条是唯一的，已经修了。
+
+### 顺带记一条工具心得
+
+`tail -c N | ...` 会把「前面的帧」截掉，我第一次因此误判「Ctrl+P 没反应」——
+其实那几帧在文件前部。**读 TUI 证据要存文件再 grep，不要读管道尾巴。**
