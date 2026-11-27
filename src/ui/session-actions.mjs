@@ -9,12 +9,28 @@ export function createActions(ctx) {
   const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap } = ctx
 
   const submit = async () => {
-    if (ui.completionsKind === 'session' && ui.completions.length > 0) {
-      const picked = ui.completions[ui.completionIndex]
-      ui.completions = []
+    // Enter while editing a queued item replaces that item instead of sending a
+    // prompt: the composer was borrowed to type the replacement.
+    if (ui.editing) {
+      const { itemId } = ui.editing
+      const replacement = ui.input.trim()
+      ui.editing = null
       ui.input = ''
-      openInPane(panes[ctx.focus])(picked.sessionId)
-      ctx.extra.note = '已切换到 ' + picked.description
+      if (replacement) {
+        try {
+          await rpc('session/updateQueue', { request: {
+            sessionId: panes[ctx.focus].sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text: replacement }] },
+          } })
+          ctx.extra.note = '已改写排队项'
+        } catch (error) {
+          const message = String(error?.message ?? error)
+          // A queued item can start running while the panel is open; by the time
+          // the replacement is typed the identity is gone.
+          ctx.extra.note = /queue-item-not-found/.test(message)
+            ? '这条已经不在队列里了（大概已经开始跑了）'
+            : '改写失败：' + message.slice(0, 50)
+        }
+      }
       noteTimer(); redraw(); return
     }
     // Enter on an open command list picks what the cursor is on and runs it,

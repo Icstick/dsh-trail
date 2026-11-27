@@ -530,3 +530,13 @@ test('selecting a model updates the projection the status bar reads', async () =
   await ctx.ui.list.rows[1].onEnter()
   assert.equal(ctx.state.projections.modelSelection.next.model, 'deepseek-pro')
 })
+
+test('e on a queued row hands the text back to the composer', async () => {
+  const { ctx } = setup({}, {}, { 'session/state': queued(['改写我这一条']) })
+  await runCommand('/queue', ctx)
+  await ctx.ui.list.rows[0].keystrokes.e()
+  assert.deepEqual(ctx.ui.editing, { itemId: 'item-0' })
+  assert.equal(ctx.ui.input, '改写我这一条')
+  assert.equal(ctx.ui.list, null, 'the panel closes so the composer has the keys')
+  assert.match(ctx.extra.note, /编辑排队项/)
+})

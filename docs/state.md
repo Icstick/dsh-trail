@@ -456,3 +456,30 @@ steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1
 
 298 个单测 + 6 个集成，全绿。新增：工作区重连、面板行里的归档提示、/details 的档位循环、
 /sessions 的面板断言。
+## 第十一批（2026-11-27 晚间）：队列编辑回到输入框，README 讲清键盘
+
+### 队列的 `e`
+
+`/queue` 面板按 `e`，那条的文字**回到输入框**，提示符变 `✎`：回车发
+`updateQueue {kind:'edit', content:[{type:'text',text}]}`，Esc 放弃并清空。
+编辑途中那条可能已经开跑，这时保存会得到「这条已经不在队列里了（大概已经开始跑了）」——
+`queue-item-not-found` 翻成人话，不当报错。
+
+### 删掉一条死路径
+
+`/sessions` 改成面板之后，`session-actions` 里还留着 `completionsKind === 'session'`
+的切换分支。这个值**从来没有被赋过**：全仓只有 `'command'` 与 `'file'` 两种赋值。
+分支永远不执行，删掉。
+
+**遗留**：`completionsKind` 字段本身还散在 `bottom` / `session-completions` /
+`commands-run` / `session-view` 与四个测试里，现在**没有读者**了。清掉它要动 9 个文件，
+单独一次做。
+
+### README
+
+新增「键盘优先」一节：面板的统一键位（`↑↓`/`jk` 走、`Enter` 跑、`Esc` 退、
+`d` `s` `e` `g` 只作用于当前行）、队列编辑的完整流程、`@` 补全的行内规则。
+
+### 测试与数字
+
+302 个单测，全绿（比上一批 298 多 4 条：队列编辑三条、死分支清理一条）。

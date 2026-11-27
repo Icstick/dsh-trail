@@ -319,7 +319,7 @@ export async function runCommand(text, ctx) {
       ui.popupOverride = null
       const list = openList(ui, {
         title: '队列 ' + items.length + ' 条',
-        hint: '↑↓ 选 · d 删 · s 转插话 · Esc 收起',
+        hint: '↑↓ 选 · d 删 · s 转插话 · e 改写 · Esc 收起',
         rows: items.map(item => ({
           label: (item.placement === 'steer' ? '插话' : '排队') + '  ' + oneLine(item),
           keystrokes: {
@@ -335,6 +335,16 @@ export async function runCommand(text, ctx) {
               const left = await readQueue()
               showQueue(left, Math.min(index, Math.max(0, left.length - 1)))
               extra.note = '已转成插话'
+              noteTimer(); redraw()
+            },
+            e: () => {
+              // Borrow the composer: the text goes back where it can be edited
+              // and Esc puts everything back.
+              const body = (item.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
+              closeList(ui)
+              ui.editing = { itemId: item.id }
+              ui.input = body
+              extra.note = '编辑排队项：回车保存 · Esc 放弃'
               noteTimer(); redraw()
             },
           },
@@ -366,7 +376,10 @@ export async function runCommand(text, ctx) {
       showQueue(after, Math.min(Number(indexText) - 1, Math.max(0, after.length - 1)))
       extra.note = (verb === 'rm' ? '已删除排队项' : verb === 'steer' ? '已转成插话' : '已改写排队项') + '（剩 ' + after.length + ' 条）'
     } catch (error) {
-      extra.note = '队列操作失败：' + String(error?.message ?? error).slice(0, 60)
+      const message = String(error?.message ?? error)
+      extra.note = /queue-item-not-found/.test(message)
+        ? '这条已经不在队列里了（大概已经开始跑了）'
+        : '队列操作失败：' + message.slice(0, 60)
     }
     noteTimer(); redraw(); return true
   }

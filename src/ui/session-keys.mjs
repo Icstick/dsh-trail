@@ -122,6 +122,7 @@ input.on('data', chunk => {
       redraw(); continue
     }
     if (key === '\u001b') {
+      if (ui.editing) { ui.editing = null; ui.input = ''; refreshCompletions(); redraw(); continue }
       if (ui.popupOverride) { ui.popupOverride = null; redraw(); continue }
       if (ui.completions.length > 0) { ui.completions = []; redraw(); continue }
       if (ui.steer) { ui.steer = false; redraw() }

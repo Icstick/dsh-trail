@@ -40,7 +40,7 @@ export function createScreenView(ctx) {
       side: panel,
       orientation: ctx.orientation(),
       input: ui.input,
-      prompt: ui.steer ? '\u21e2 ' : '\u276f ',
+      prompt: ui.editing ? '\u270e ' : ui.steer ? '\u21e2 ' : '\u276f ',
       composing: ui.steer,
       layerLines: layers.lines(),
       status: (() => {
