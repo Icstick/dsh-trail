@@ -88,13 +88,34 @@ function usage() {
   console.log('  --host <name>            pick a [[hosts]] entry from the config')
 }
 
-const open = (id, initialPrompt) => openSession({ sessionId: id, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
+/**
+ * Check the Session exists before taking over the screen. Without this a typo
+ * lands you in a full-screen view that just says "disconnected" with nothing in
+ * it, which reads like the tool is broken rather than the id being wrong.
+ */
+const open = async (id, initialPrompt) => {
+  let known = false
+  try {
+    // projections answers for unknown ids too, so ask the list instead.
+    const listed = await rpc('session/list', { _request: {} })
+    known = (listed?.items ?? []).some(item => item.sessionId === id)
+  } catch {
+    known = false
+  }
+  if (!known) {
+    console.error('dsh-trail: 没有这个会话：' + id)
+    console.error('  用 dsh-trail list 看现有会话，或直接 dsh-trail 新建一个。')
+    process.exitCode = 1
+    return
+  }
+  await openSession({ sessionId: id, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
+}
 const cli = createCli({ rpc, BASE, cookie, followSession, open })
 
 try {
   if (command === 'list') await cli.list()
   else if (command === 'tail') await cli.tail(rest)
-  else if (command === 'open') await openSession({ sessionId: rest[0], secondId: rest[1], BASE, cookie, rpc, config, followSession, openStream })
+  else if (command === 'open') await open(rest[0], rest[1])
   else if (command === undefined) await cli.home()
   else if (command === 'where') console.log(JSON.stringify({
     host: BASE,
