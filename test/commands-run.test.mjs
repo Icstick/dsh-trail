@@ -453,11 +453,20 @@ test('/queue rm addresses the item by its id and re-reads the queue', async () =
   assert.match(ctx.extra.note, /剩 1 条/)
 })
 
-test('/queue steer turns a queued item into steering', async () => {
+test('/queue steer turns a queued item into steering, and says where it lands', async () => {
   const { ctx, calls } = setup({}, {}, { 'session/state': queued(['甲']) })
   await runCommand('/queue steer 1', ctx)
   const call = calls.find(entry => entry.method === 'session/updateQueue')
   assert.equal(call.args.request.action.kind, 'steer')
+  // A steered item moves to the back of the queue, not to the front: saying
+  // "插话" alone reads like it goes next.
+  assert.match(ctx.extra.note, /队尾/)
+})
+
+test('/queue labels a steered item by the word the Host actually uses', async () => {
+  const { ctx } = setup({}, {}, { 'session/state': queued(['甲', '乙'], 'steering') })
+  await runCommand('/queue', ctx)
+  assert.deepEqual(ctx.ui.list.rows.map(row => row.label), ['插话  甲', '插话  乙'])
 })
 
 test('/queue edit replaces the text of one item', async () => {

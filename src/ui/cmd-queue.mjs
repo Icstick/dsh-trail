@@ -23,7 +23,9 @@ export async function runQueue(text, ctx) {
           title: '队列 ' + items.length + ' 条',
           hint: '↑↓ 选 · d 删 · s 转插话 · e 改写 · Esc 收起',
           rows: items.map(item => ({
-            label: (item.placement === 'steer' ? '插话' : '排队') + '  ' + oneLine(item),
+            // The Host calls a steered item "steering", not "steer": comparing against
+            // the wrong word made every steered row read as an ordinary queued one.
+            label: (item.placement === 'steering' ? '插话' : '排队') + '  ' + oneLine(item),
             keystrokes: {
               d: async () => {
                 await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'remove' } } })
@@ -36,7 +38,7 @@ export async function runQueue(text, ctx) {
                 await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'steer' } } })
                 const left = await readQueue()
                 showQueue(left, Math.min(index, Math.max(0, left.length - 1)))
-                extra.note = '已转成插话'
+                extra.note = '已转成插话（排到队尾，这一轮结束后才注入）'
                 noteTimer(); redraw()
               },
               e: () => {
@@ -76,7 +78,10 @@ export async function runQueue(text, ctx) {
         await rpc('session/updateQueue', { request })
         const after = await readQueue()
         showQueue(after, Math.min(Number(indexText) - 1, Math.max(0, after.length - 1)))
-        extra.note = (verb === 'rm' ? '已删除排队项' : verb === 'steer' ? '已转成插话' : '已改写排队项') + '（剩 ' + after.length + ' 条）'
+        const done = verb === 'rm'
+          ? '已删除排队项'
+          : verb === 'steer' ? '已转成插话（排到队尾，这一轮结束后才注入）' : '已改写排队项'
+        extra.note = done + '（剩 ' + after.length + ' 条）'
       } catch (error) {
         const message = String(error?.message ?? error)
         extra.note = /queue-item-not-found/.test(message)

@@ -19,7 +19,8 @@
 - 会话：`/rename`、`/fork`、`/new [目录]`、`/archive` / `/unarchive`
 - 工作区：面板切换、`new` / `rename` / `up` / `down` / `delete yes`（只取消分组，会话与文件保留）
 - 模型：`/model` 切当前会话、`/model global` 改全局默认
-- 队列：面板 `d` 删 / `s` 转插话 / `e` 借输入框改写
+- 队列：面板 `d` 删 / `s` 转插话 / `e` 借输入框改写。**插话的语义是「排到队尾、这一轮结束后注入」**，
+  不是插到下一个（2026-11-27 实测：`placement` 从 `queued` 变成 `steering`，位置移到队尾）
 
 **连**
 - 本地 / SSH 隧道 / `--boot <profile>`（web 类 profile 用启动令牌换 cookie）
@@ -35,7 +36,6 @@ macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windo
 **还没做**
 - 缓存体积：`assistant-stream` 帧占大头（一次 14 秒跟流写出 2670 条），还没按 attemptId 收敛
 - 多端同看：读端可以多个，但两端互相不知道对方在看什么（没有共享状态）
-- `session/updateQueue` 的 steer 后行为（挪到队尾）没做二次确认
 - 复制依赖终端支持 OSC52；不支持时得走 `dsh-trail copy`
 
 ## 能做什么（都验过）
