@@ -19,6 +19,7 @@ import { createKeymap } from './ui/keymap.mjs'
 import { createBottom } from './ui/bottom.mjs'
 import { createPane } from './ui/pane.mjs'
 import { runCommand } from './ui/commands-run.mjs'
+import { createActions } from './ui/session-actions.mjs'
 import { createCli } from './cli/commands.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
 import { createTheme } from './ui/theme.mjs'
@@ -240,50 +241,6 @@ async function open(sessionId, secondId) {
     await settlePending({ kind: 'result', value: { answers: [{ id: question.id, selected }] } })
   }
 
-  const submit = async () => {
-    if (ui.completionsKind === 'session' && ui.completions.length > 0) {
-      const picked = ui.completions[ui.completionIndex]
-      ui.completions = []
-      ui.input = ''
-      openInPane(panes[focus])(picked.sessionId)
-      extra.note = '已切换到 ' + picked.description
-      noteTimer(); redraw(); return
-    }
-    const raw = ui.input.trim()
-    if (!raw) return
-    ui.input = ''
-    ui.completions = []
-    let text = raw
-    let mode = ui.steer ? 'steer' : 'queue'
-    if (raw === '/steer') { ui.steer = true; extra.note = '插话模式：回车插入当前轮，Esc 退出'; noteTimer(); redraw(); return }
-    if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
-    if (await runCommand(text, {
-      state, details, rpc, ui, extra, noteTimer, redraw,
-      exit: () => { restore(); process.exit(0) },
-    })) return
-    if (mode === 'steer') ui.steer = false
-    redraw()
-    try {
-      const receipt = await rpc('session/prompt', { request: {
-        sessionId: panes[focus].sessionId, requestId: randomUUID(), mode, content: [{ type: 'text', text }],
-      } })
-      extra.note = mode === 'steer' ? '已插话' : (extra.running ? '已排队' : '已发送')
-      void panes[focus].refreshQueue()
-      if (receipt && receipt.accepted === false) extra.note = 'Host 未接受'
-    } catch (error) {
-      extra.note = '发送失败：' + String(error.message).slice(0, 60)
-    }
-    noteTimer()
-    redraw()
-  }
-
-  const cancel = async () => {
-    if (!extra.running) { extra.note = '当前没有在跑的回合'; noteTimer(); redraw(); return }
-    try { await rpc('session/cancel', { request: { sessionId: panes[focus].sessionId } }); extra.note = '已请求取消'; }
-    catch (error) { extra.note = '取消失败：' + String(error.message).slice(0, 50) }
-    noteTimer(); redraw()
-  }
-
   let finished = false
   const restore = () => {
     if (finished) return
@@ -292,6 +249,16 @@ async function open(sessionId, secondId) {
     process.stdin.pause()
     screen.exit()
   }
+  const actions = createActions({
+    rpc, ui, panes, details, noteTimer, redraw, restore,
+    openInPane: pane => sessionId => openInPane(pane)(sessionId),
+    get focus() { return focus },
+    get state() { return state },
+    get extra() { return extra },
+  })
+  const submit = actions.submit
+  const cancel = actions.cancel
+
   screen.enter()
   screen.onResize = redraw
   process.stdin.setRawMode(true)
