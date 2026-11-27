@@ -1,0 +1,11 @@
+docs: the question card does not fire, and why
+
+Triggered a real ask_user_question call. The agent got
+{"answers":[{"id":"cat_or_dog","selected":["cat"]}]} -- the first option,
+picked automatically. The events stream carried only 'ready' during the
+window, no waterfall frame.
+
+So approvals and questions take different paths: approvals come through the
+events waterfall (which dsh-trail listens to and renders), questions are a
+synchronous tool call that returns a default when no answerer is registered.
+dsh-trail has no way to register as an answerer yet.
