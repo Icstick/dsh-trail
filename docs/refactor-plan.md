@@ -39,6 +39,30 @@
 
 ---
 
+## 状态（2026-11-27）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| A1 键位表 | 完成 | ui/keymap.mjs，config 覆盖生效 |
+| A2 输入只给栈顶 | 完成 | composer 先问层栈 |
+| A3 弹层变动作废 prefix | 完成 | onLayerChange 清 prefix |
+| A4 数字键条件 | 完成 | 输入框非空时数字进输入框 |
+| A5 Ctrl+C 三级 | 完成 | 有草稿先清，否则取消 |
+| A6 提示驱动 | 完成 | 状态栏前缀提示来自 keymap.label() |
+| B1 ui/pane.mjs | 完成 | 单元测试：connected / queue / retarget |
+| B2 ui/bottom.mjs | 完成 | 四级路由 + 撤销 |
+| B3 main 瘦身 | 进行中 | 721 → 668 行（目标 250） |
+| C1 collapsed 占位 | 完成 | 三个连续折叠只出一行提示，带行数 |
+| C2 提示去重 | 完成 | 同上 |
+| C3 撤销粒度 | 完成 | abc 一次退回空 |
+| C4 粘贴速度检测 | 完成 | 25ms / 4 字符阈值 |
+| C5 异步粘贴竞态 | 不适用 | 没有异步剪贴板，只有同步 bracketed paste |
+| C6 平台修饰键 | 完成 | Windows ctrl+B / Linux ^B / Mac ⌃B |
+
+新增模块：ui/pane.mjs、ui/bottom.mjs、ui/keymap.mjs、ui/layers.mjs、ui/layout.mjs、ui/commands-run.mjs。
+
+**B3 剩余**：把 main 里的 panes 数组 / focus / split / orientation 换成 ui/layout.mjs，这是最后一块大头。
+
 ## 顺序
 
 **A → B → C**。A 是 B 的前置（B3 是 A1 的载体），C 可以穿插着做。
