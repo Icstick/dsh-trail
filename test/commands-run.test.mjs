@@ -306,7 +306,7 @@ test('/sessions hides archived Sessions and says how many', async () => {
   assert.match(ctx.ui.list.title, /隐藏 1 条归档/)
 })
 
-test('/workspace lists the registry with session counts', async () => {
+test('/workspace counts the Sessions a reader can open, archived ones aside', async () => {
   const { ctx } = setup()
   ctx.workspaces = registry(['s2'], [
     { workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: ['s1', 's2'] },
@@ -314,9 +314,19 @@ test('/workspace lists the registry with session counts', async () => {
   await runCommand('/workspace', ctx)
   assert.equal(ctx.ui.list.rows.length, 1)
   assert.match(ctx.ui.list.rows[0].label, /A/)
-  assert.match(ctx.ui.list.rows[0].label, /2 个会话/)
+  assert.match(ctx.ui.list.rows[0].label, /1 个会话/)
   assert.match(ctx.ui.list.rows[0].label, /1 归档/)
   assert.equal(ctx.ui.list.index, 0)
+})
+
+test('/workspace with every Session archived shows zero, not the total', async () => {
+  const { ctx } = setup()
+  ctx.workspaces = registry(['s1', 's2'], [
+    { workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: ['s1', 's2'] },
+  ])
+  await runCommand('/workspace', ctx)
+  assert.match(ctx.ui.list.rows[0].label, /0 个会话/)
+  assert.match(ctx.ui.list.rows[0].label, /2 归档/)
 })
 
 test('/workspace without a registry explains what to do', async () => {

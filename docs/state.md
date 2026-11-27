@@ -33,7 +33,6 @@ macOS 只在代码里推断过，没实测。
 **还没做**
 - 缓存体积：`assistant-stream` 帧占大头（一次 14 秒跟流写出 2670 条），还没按 attemptId 收敛
 - 多端同看：读端可以多个，但两端互相不知道对方在看什么（没有共享状态）
-- 归档会话的本地过滤只在 `/sessions` 与 picker 生效，`/workspace` 的计数没减
 - `session/updateQueue` 的 steer 后行为（挪到队尾）没做二次确认
 - 复制依赖终端支持 OSC52；不支持时得走 `dsh-trail copy`
 

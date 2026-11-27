@@ -40,10 +40,13 @@ export async function runWorkspace(text, ctx) {
       const showWorkspaceList = (index = 0) => {
         ui.popupOverride = null
         const rows = (registry?.items ?? []).map(item => {
+          // Counted the way the reader counts: an archived Session is not one you can
+          // open, so it must not inflate the number in front of the workspace name.
+          const total = item.sessionIds?.length ?? 0
           const archived = (item.sessionIds ?? []).filter(id => registry.isArchived(id)).length
           return {
             label: item.title + '  ' + shortCwd(item.path) + '  ' +
-              (item.sessionIds?.length ?? 0) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''),
+              (total - archived) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''),
             onEnter: () => switchTo(item),
           }
         })
