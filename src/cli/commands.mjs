@@ -64,6 +64,7 @@ export function createCli(deps) {
         input: '',
         prompt: '',
         status: 'dsh-trail',
+        noRule: true,
         cursorRow: top + art.length + 2,
         cursorColumn: Math.floor((columns - boxWidth) / 2) + 3 + shown.length,
       })
@@ -238,5 +239,5 @@ export function createCli(deps) {
     }
   }
 
-  return { home, list, tail }
+  return { home, picker, list, tail }
 }

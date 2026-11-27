@@ -6,25 +6,60 @@
 
 连到你**正在跑的那个** DSH Host 的终端客户端。不是第二个 Host，是同一个：桌面版、Web 和它看到的是同一批会话、同一份 journal。
 
+## 长什么样
+
+进去是一个空输入框，直接打字就是新会话：
+
 ```
-node src/main.mjs list                  # 75 个会话，运行中的标 ●
-node src/main.mjs open <会话A> <会话B>   # 全屏，两格并排
-node src/main.mjs tail <会话ID>          # 纯文本跟流，适合管道
+        dsh-trail
+        ────────────────────────
+        attach to a running DSH host
+        ╭──────────────────────────────────────────────────╮
+        │                                                  │
+        ╰──────────────────────────────────────────────────╯
+        Enter 新建会话 · /sessions 选择已有会话 · Ctrl+D 退出
 ```
+
+进会话之后：
+
+```
+▎ ❯ 帮我看下这个报错
+  这个错误是 sandbox 初始化失败，不是你的代码问题。
+  ⚙ run_code · read src/main.mjs
+  ✦ 先确认 import 路径...
+──────────────────────────────────────────────────────────────
+❯
+● 已连接 · c947cc25 · 1733 条 · deepseek-flash · yuki      ctx 41% · 队列 1
+```
+
+左边是身份，右边是运行态，中间一条线把正文和输入隔开。
+
+## 用
+
+```
+dsh-trail                新建会话：直接输入第一句话开始
+dsh-trail resume         选一个已有会话接上
+dsh-trail open <id>      直接打开指定会话
+dsh-trail list           列出会话（纯文本）
+dsh-trail tail <id>      跟流输出，适合管道
+dsh-trail where          Host、配置、隧道、凭据来源
+```
+
+两格并排：`dsh-trail open <会话A> <会话B>`。
 
 ## 它是什么
 
 DSH 的 Web GUI 要浏览器。这个不用——任何终端，`ssh` 进去也能用。
 
-数据来自 Host 的 `session/follow` 流（和 Web 完全同一条），所以内容和 Web 端逐条一致。M1 的 J1 判据就是这么验的：两条独立连接同时订阅同一会话，1595 条事件的 seq 序列、payload hash、opening cursor 全同。
+数据来自 Host 的 `session/follow` 流（和 Web 完全同一条），所以内容和 Web 端逐条一致。J1 判据就是这么验的：两条独立连接同时订阅同一会话，1595 条事件的 seq 序列、payload hash、opening cursor 全同。
 
 ## 装
 
 需要 Node ≥ 22.19。
 
 ```
-npm install
-node src/main.mjs where     # 确认它找到了哪个 Host
+npm install -g dsh-trail
+dsh-trail where     # 确认它找到了哪个 Host
 ```
 
 认证用 `<DSH_HOME>/.credentials.yaml` 里 `client-connection/browser-session` 的密钥**离线自签** cookie。不读浏览器、不连网、不写任何东西出来。

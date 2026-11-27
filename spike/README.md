@@ -9,8 +9,14 @@
 | m0-live.mjs | 订阅一个运行中的会话若干秒，统计帧类型 |
 | m0-e2e.mjs | 新建会话 → prompt → 统计帧：snapshot×1、event×21、assistant-stream×10 |
 | cleanup.mjs | 试探会话删除/归档的方法名（都不存在，未完成） |
+| probe-render.mjs | 跟一个会话跑 buildLines，报「几行、几行真有字、60 行正文画得满几行」；只读 |
+| probe-frame.mjs | 用真 Screen 画一帧到内存流，数写了多少行——差一行就说明正文被顶出屏幕 |
+| probe-lines.mjs | 把每行原文和折行数打出来，查「是不是行里其实没字」 |
+| probe-frame-grid.mjs | 把一帧按终端行序铺成纯文本网格，直接看内容落在第几行 |
 
 运行方式：node spike/<name>.mjs，可选参数见各脚本头部。
+渲染探针（probe-\*）默认连 `http://127.0.0.1:13975`，用 `TRAIL_BASE` 改；只订阅不写入，
+可以对着正在跑的会话用。
 
 **依赖说明**：`m0-connection.mjs` 用了 `@deepseek-ai/cordis` 和 `@deepseek-ai/dsh-client-connection`，
 只在 DSH 安装包的运行时里存在。要跑它，把项目 `node_modules` 临时指过去：

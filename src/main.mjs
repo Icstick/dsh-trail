@@ -79,13 +79,20 @@ const shortAge = timestamp => {
 }
 
 function usage() {
-  console.log('dsh-trail <command>')
-  console.log('  list                     list sessions on ' + BASE)
-  console.log('  tail <sessionId> [n]     print history, then follow live')
-  console.log('  open <sessionId>         full-screen view (q quit, PgUp/PgDn scroll, G bottom)')
-  console.log('  where                    show host, config, tunnel and credential source')
-  console.log('  init [--force]           write a sample ~/.dsh-trail/config.toml')
-  console.log('  --host <name>            pick a [[hosts]] entry from the config')
+  console.log('dsh-trail ' + (process.env.npm_package_version ?? '') + '  attach to a running DSH Host')
+  console.log('')
+  console.log('  dsh-trail                新建会话：直接输入第一句话开始')
+  console.log('  dsh-trail resume         选一个已有会话接上（↑↓ 选，Enter 打开）')
+  console.log('  dsh-trail open <id>      直接打开指定会话')
+  console.log('  dsh-trail list           列出会话（纯文本）')
+  console.log('  dsh-trail tail <id> [n]  跟流输出，适合管道')
+  console.log('  dsh-trail where          Host、配置、隧道、凭据来源')
+  console.log('  dsh-trail init [--force] 写一份配置样例')
+  console.log('')
+  console.log('  --host <name>            选一个 [[hosts]] 条目')
+  console.log('  --probe                  自动探测 2830 / 19387 / 38080')
+  console.log('')
+  console.log('当前 Host：' + BASE)
 }
 
 /**
@@ -117,6 +124,7 @@ try {
   else if (command === 'tail') await cli.tail(rest)
   else if (command === 'open') await open(rest[0], rest[1])
   else if (command === undefined) await cli.home()
+  else if (command === 'resume') await cli.picker()
   else if (command === 'where') console.log(JSON.stringify({
     host: BASE,
     authority,

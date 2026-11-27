@@ -143,7 +143,7 @@ export class Screen {
     const typedLines = String(frame.input ?? '').split('\n')
     const inputExtra = Math.max(0, typedLines.length - 1)
     // One row for the rule that separates the transcript from the composer.
-    const bodyRows = Math.max(1, rows - 3 - layerLines.length - inputExtra)
+    const bodyRows = Math.max(1, rows - (frame.noRule ? 2 : 3) - layerLines.length - inputExtra)
     const window = this.visibleRows(lines, columns, bodyRows, this.scrollFromBottom)
     // Short transcripts sit at the bottom of the viewport, the way a terminal
     // does. Leaving them at the top makes a new Session look empty: the text is
@@ -155,7 +155,7 @@ export class Screen {
       out += line + RESET + CLEAR_LINE + '\r\n'
     }
     for (const line of layerLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
-    out += '\x1b[90m' + '\u2500'.repeat(columns) + RESET + CLEAR_LINE + '\r\n'
+    if (!frame.noRule) out += '\x1b[90m' + '\u2500'.repeat(columns) + RESET + CLEAR_LINE + '\r\n'
     const prompt = frame.prompt ?? '❯ '
     const typed = frame.input ?? ''
     const lines2 = String(typed).split('\n')
