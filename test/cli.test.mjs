@@ -106,3 +106,14 @@ test('--boot relays why the Host it started did not come up', () => {
   assert.match(String(result.stderr), /dsh 退出了|Host 还没在/)
   assert.ok(Date.now() - started < 30000, 'it gives up instead of waiting forever')
 })
+
+test('--help works on a machine that never ran DSH', () => {
+  // This is what failed on the cloud server: help was checked after the
+  // credential read, so a machine without ~/.dsh got "cannot read the credential"
+  // instead of the usage.
+  const dir = sandbox()
+  const result = run(['--help'], { DSH_HOME: path.join(dir, 'never-ran') })
+  assert.equal(result.status, 0)
+  assert.match(String(result.stdout), /dsh-trail \d/)
+  assert.equal(String(result.stderr).includes('凭据'), false, String(result.stderr))
+})

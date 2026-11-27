@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          328 个单元测试，不需要 Host
+npm test          329 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
