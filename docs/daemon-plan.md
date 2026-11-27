@@ -63,11 +63,20 @@ relay 不持有 `createSessionState()`：那个结构的 `events` 只增不减�
 | 磁盘游标比 Host 的 head 大 | 不必处理：Host 回落到真实 head 给整份 snapshot，relay 收到就覆盖游标，一次重连自愈 | 真机探针（上面「三个实测」第 1 条）|
 | 缓存长到很大 | 每写一个新 snapshot 之前先 compact：文件长期只有「最新一份 snapshot + 其后的帧」，不是每次重连再加一份。实测一份 2.36 MB 的 snapshot 占 76% 体积，assistant-stream 21.8%、event 2% | `test/relay.test.mjs`；体积实测见下 |
 
+## 真 TUI 里验过（2026-11-27 晚，`spike/probe-tui-offline.mjs`）
+
+在真的 TTY 里（`isTTY=true`、160 列）直接调 `openSession`，Host 指向**死端口**，做 A/B：
+
+| 缓存目录 | 屏幕上看到 |
+|---|---|
+| 有（2680 帧 + 一条只存在于缓存的探针帧） | 整段历史，末行 `▎ ❯ REPLAY-PROBE-7f3a`；状态栏 `○ 断开 · 重连中…` |
+| 空 | 只有 wordmark「attach to a running DSH host」，一条历史都没有 |
+
+所以 `open` 的回放确实把缓存喂进了界面，而且 Host 不可达时缓存能独自撑起一个可翻的界面。
+另外同一次也验了 `/quit` 在真终端里退出、终端还原。
+
 ## 还没做
 
-- `open` 的回放还没在**真 TUI** 里走过一遍（要真终端）：`test/replay.test.mjs` 覆盖了
-  `withReplay` 本身，真机探针覆盖了「回放 + 续传后 seq 无重复」，中间那层 `openSession` 的接线
-  只靠代码审读。回放时 pane 的 snapshot 分支会多调一次 `session/state`（刷队列），可以接受。
 - 缓存体积还能再省：`assistant-stream` 占 21.8%，按 attemptId 只留最后状态可以再砍一半；
   snapshot 本身占 76%，那是 Host 给的窗口（`maxMessages`），要更小只能调小窗口、牺牲「离开期间」的深度
 - 多写者：现在不锁，两个 serve 写同一会话会交错插重复帧（靠 seq 去重兜住，代价是文件变大）

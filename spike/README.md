@@ -15,6 +15,7 @@
 | probe-frame-grid.mjs | 把一帧按终端行序铺成纯文本网格，直接看内容落在第几行 |
 | probe-replay.mjs | 把一份缓存喂进真 `createSessionState()`，再从 cursor 续传：报帧数、重复数、seq 是否严格递增 |
 | probe-throughseq.mjs | Host 对 `throughSeq` 的取值行为：`null` / `1e9` / `head+1e7`，以及拿普通 event 的 seq 当游标时会不会回放 |
+| probe-tui-offline.mjs | 真 TTY 里直接开全屏界面，但 Host 指向死端口：有缓存就画出缓存，没缓存就是空白——用它验「缓存能不能独自撑起一个界面」 |
 
 运行方式：node spike/<name>.mjs，可选参数见各脚本头部。
 渲染探针（probe-\*）默认连 `http://127.0.0.1:13975`，用 `TRAIL_BASE` 改；只订阅不写入，
