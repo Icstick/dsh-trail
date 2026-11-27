@@ -2,11 +2,22 @@
 import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
 import { titleOf, shortAge, shortCwd } from '../render/text.mjs'
+import { readWorkspaces } from '../ui/workspaces.mjs'
 
-export const picker = async ({ rpc, open, BASE, list }) => {
+export const picker = async ({ rpc, open, BASE, list, openStream, cookie }) => {
   if (!process.stdout.isTTY) { await list(); return }
   const loaded = await rpc('session/list', { _request: {} })
+  // Archived Sessions are still listed by the Host; the archived set rides on the
+  // workspace stream. A filter that cannot be fetched must not hide the list.
+  let archived = new Set()
+  if (openStream && cookie) {
+    try {
+      const registry = await readWorkspaces({ openStream, BASE, cookie })
+      archived = registry.archived
+    } catch { /* show everything rather than nothing */ }
+  }
   const items = (loaded.items ?? [])
+    .filter(item => !archived.has(item.sessionId))
     .map(item => ({
       id: item.sessionId,
       title: titleOf(item),

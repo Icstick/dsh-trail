@@ -268,3 +268,64 @@ test('/model global <n> writes the Host-wide default', async () => {
   ])
   assert.match(ctx.extra.note, /全局默认/)
 })
+
+const registry = (archived = [], workspaces = []) => ({
+  state: {
+    items: workspaces,
+    archived: new Set(archived),
+    pinned: [],
+    isArchived: id => archived.includes(id),
+  },
+})
+
+test('/sessions hides archived Sessions and says how many', async () => {
+  const { ctx } = setup({}, { items: [
+    { sessionId: 'session-a', cwd: 'D:/a', title: 'archived one', updatedAt: 2 },
+    { sessionId: 'session-b', cwd: 'D:/a', title: 'visible one', updatedAt: 1 },
+  ] })
+  ctx.workspaces = registry(['session-a'])
+  await runCommand('/sessions', ctx)
+  assert.deepEqual(ctx.ui.completions.map(item => item.sessionId), ['session-b'])
+  assert.match(ctx.extra.note, /已隐藏 1 条归档/)
+})
+
+test('/workspace lists the registry with session counts', async () => {
+  const { ctx } = setup()
+  ctx.workspaces = registry(['s2'], [
+    { workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: ['s1', 's2'] },
+  ])
+  await runCommand('/workspace', ctx)
+  const panel = ctx.ui.popupOverride.join('\n')
+  assert.match(panel, /1\. A/)
+  assert.match(panel, /2 个会话/)
+  assert.match(panel, /1 归档/)
+})
+
+test('/workspace without a registry explains what to do', async () => {
+  const { ctx } = setup()
+  ctx.workspaces = registry()
+  await runCommand('/workspace', ctx)
+  assert.match(ctx.extra.note, /还没有工作区/)
+})
+
+test('/workspace <n> opens the newest Session in that directory', async () => {
+  const { ctx, seen, calls } = setup({}, { items: [
+    { sessionId: 'session-old', cwd: 'D:/a', title: 'old', updatedAt: 10 },
+    { sessionId: 'session-new', cwd: 'D:/a', title: 'new', updatedAt: 20 },
+    { sessionId: 'session-other', cwd: 'D:/b', title: 'other', updatedAt: 30 },
+  ] })
+  ctx.workspaces = registry([], [{ workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: [] }])
+  await runCommand('/workspace 1', ctx)
+  assert.deepEqual(seen.opened, ['session-new'])
+  assert.equal(calls.some(call => call.method === 'session/create'), false)
+})
+
+test('/workspace <n> creates a Session when the workspace has none left', async () => {
+  const { ctx, seen, calls } = setup({}, { items: [
+    { sessionId: 'session-archived', cwd: 'D:/a', title: 'gone', updatedAt: 10 },
+  ] }, { 'session/create': { sessionId: 'session-fresh' } })
+  ctx.workspaces = registry(['session-archived'], [{ workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: [] }])
+  await runCommand('/workspace 1', ctx)
+  assert.equal(calls.find(call => call.method === 'session/create').args.request.workspaceId, 'w1')
+  assert.deepEqual(seen.opened, ['session-fresh'])
+})

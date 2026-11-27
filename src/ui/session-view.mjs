@@ -17,6 +17,7 @@ import { startEvents } from './session-events.mjs'
 import { attachKeys } from './session-keys.mjs'
 import { createActions } from './session-actions.mjs'
 import { createCompletions } from './session-completions.mjs'
+import { startWorkspaces } from './workspaces.mjs'
 import { completionLines } from './view.mjs'
 export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream }) {
   if (!sessionId) throw new Error('open needs a sessionId')
@@ -154,8 +155,14 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     process.stdin.pause()
     screen.exit()
   }
+  // The registry rides along for the life of the view: it answers /workspace and
+  // tells /sessions which Sessions the user has archived.
+  const workspaces = startWorkspaces({
+    openStream, BASE, cookie,
+    onChange: () => requestRedraw(),
+  })
   const actions = createActions({
-    rpc, ui, panes, details, noteTimer, redraw, restore,
+    rpc, ui, panes, details, noteTimer, redraw, restore, workspaces,
     openInPane: pane => sessionId => openInPane(pane)(sessionId),
     get focus() { return focus },
     get state() { return state },
@@ -221,6 +228,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     await new Promise(() => {})
   } finally {
     eventsAbort.abort()
+    workspaces.stop()
     for (const pane of panes) pane.stop()
     restore()
   }

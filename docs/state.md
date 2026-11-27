@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          253 个单元测试，不需要 Host
+npm test          264 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -309,3 +309,34 @@ dsh-trail: Host 已在 http://127.0.0.1:28765 应答（pid 39788）。它不随�
 ### 顺手修的
 
 `--boot` 在端口上已经有 Host 应答时直接跳过，不再去起第二个（否则 EADDRINUSE 报得莫名其妙）。
+## 第五批（2026-11-29 凌晨）：工作区与归档，接上了
+
+### 工作区是流，不是列表
+
+`workspace/follow` 推 `baseline` / `replace` / `upsert` / `remove`，baseline 里同时带
+`items[{workspaceId,path,title,sessionIds}]`、`archivedSessionIds`、`pinnedSessionIds`。
+会话视图起一个订阅（`ui/workspaces.mjs`），resume 选择器用一次性读（2.5s 上限，读不到就不过滤）。
+
+- `/workspace`：面板列工作区、会话数、归档数
+- `/workspace <n>`：切到该目录 updatedAt 最新的会话；一条都没有就在这个 workspace 里新建
+- `/sessions` 与 resume 选择器：按 `archivedSessionIds` 过滤，并说明隐藏了几条
+
+### 实测（tui-test 上，真 TUI）
+
+```
+工作区（/workspace <序号> 打开）
+  1. 验收工作区  D:/DSH_workspace
+     1 个会话
+```
+
+`/workspace 1` 之后状态栏从 `b2c8a74f · 19 条` 变成 `42a55149 · 4 条`——retarget 之后
+状态栏跟着换了会话，上一批修的那条 bug 在这里复验通过（之前会一直挂着旧数字）。
+
+`/archive` 之后 `/sessions` 只剩三条，被归档的那条不在里面。
+
+### 还没做
+
+- 队列编辑（`session/updateQueue` 的 schema 已有：`{sessionId,itemId,action:{kind:'edit'|'remove'|'steer'}}`），
+  缺的是队列 UI。
+- 工作区的新建/改名/删除命令：方法都在（`workspace/create|rename|delete`），没做是因为
+  这三个在 GUI 里做更顺手，终端里用到的频率低。

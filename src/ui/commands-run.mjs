@@ -10,7 +10,8 @@ const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
  * @returns {Promise<boolean>} true when the text was a command this module handled
  */
 export async function runCommand(text, ctx) {
-  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId } = ctx
+  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId, workspaces } = ctx
+  const registry = workspaces?.state
 
   if (text === '/quit' || text === '/exit') { exit(); return true }
 
@@ -97,6 +98,50 @@ export async function runCommand(text, ctx) {
     noteTimer(); redraw(); return true
   }
 
+  if (text === '/workspace' || text.startsWith('/workspace ')) {
+    const args = text.slice(10).trim()
+    const items = registry?.items ?? []
+    if (items.length === 0) {
+      extra.note = '还没有工作区：先在 GUI 里建，或者用 /new <目录> 直接开会话'
+      noteTimer(); redraw(); return true
+    }
+    if (!args) {
+      const panel = ['工作区（/workspace <序号> 打开）']
+      items.forEach((item, index) => {
+        const archived = (item.sessionIds ?? []).filter(id => registry.isArchived(id)).length
+        panel.push('  ' + (index + 1) + '. ' + item.title + '  ' + shortCwd(item.path))
+        panel.push('     ' + (item.sessionIds?.length ?? 0) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''))
+      })
+      ui.popupOverride = panel
+      extra.note = 'Esc 关闭'
+      noteTimer(); redraw(); return true
+    }
+    const index = Number(args) - 1
+    const chosen = Number.isInteger(index) ? items[index] : null
+    if (!chosen) {
+      extra.note = '没有第 ' + args + ' 个工作区'
+      noteTimer(); redraw(); return true
+    }
+    try {
+      const listed = await rpc('session/list', { _request: {} })
+      const inWorkspace = (listed?.items ?? [])
+        .filter(item => item.cwd === chosen.path && !registry.isArchived(item.sessionId))
+        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      if (inWorkspace.length > 0) {
+        openInPane(inWorkspace[0].sessionId)
+        extra.note = '已切到 ' + chosen.title + ' · ' + shortCwd(chosen.path)
+      } else {
+        const created = await rpc('session/create', { request: { workspaceId: chosen.workspaceId } })
+        if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
+        openInPane(created.sessionId)
+        extra.note = '在 ' + chosen.title + ' 里新建了会话'
+      }
+    } catch (error) {
+      extra.note = '打开工作区失败：' + String(error?.message ?? error).slice(0, 60)
+    }
+    noteTimer(); redraw(); return true
+  }
+
   if (text === '/new' || text.startsWith('/new ')) {
     // A new Session in a chosen directory: the closest a terminal client gets to
     // the workspace picker, without the workspace registry in the way.
@@ -172,7 +217,12 @@ export async function runCommand(text, ctx) {
       // Host-side session search is disabled in this deployment, so filter here.
       const result = await rpc('session/list', { _request: {} })
       const needle = query.toLowerCase()
-      const items = (result?.items ?? [])
+      const all = result?.items ?? []
+      // Archived Sessions are still in the list -- the Host keeps them and hands
+      // over the archived set separately -- so the filter happens here.
+      const visible = all.filter(item => !registry?.isArchived(item.sessionId))
+      const hidden = all.length - visible.length
+      const items = visible
         .filter(item => !needle || titleOf(item).toLowerCase().includes(needle))
         // Group by directory: two Sessions with the same title are told apart by
         // which workspace they belong to, not by their ids.
@@ -187,7 +237,9 @@ export async function runCommand(text, ctx) {
       }))
       ui.completionsKind = 'session'
       ui.completionIndex = 0
-      extra.note = items.length > 0 ? 'Enter 打开选中的会话' : '没有匹配的会话'
+      extra.note = items.length > 0
+        ? 'Enter 打开选中的会话' + (hidden > 0 ? '（已隐藏 ' + hidden + ' 条归档）' : '')
+        : '没有匹配的会话'
     } catch (error) {
       extra.note = '搜索失败：' + String(error?.message ?? error).slice(0, 50)
     }

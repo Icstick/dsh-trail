@@ -211,7 +211,7 @@ const open = async (id, secondId, initialPrompt) => {
   }
   await openSession({ sessionId: id, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
 }
-const cli = createCli({ rpc, BASE, cookie, followSession, open })
+const cli = createCli({ rpc, BASE, cookie, followSession, open, openStream })
 
 try {
   if (command === 'list') await cli.list()
