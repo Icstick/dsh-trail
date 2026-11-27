@@ -3,7 +3,7 @@
 import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
 
-export const home = async ({ rpc, open }) => {
+export const home = async ({ rpc, open, list, picker }) => {
   if (!process.stdout.isTTY) { await list(); return }
   const screen = new Screen()
   let input = ''
@@ -38,6 +38,9 @@ export const home = async ({ rpc, open }) => {
       prompt: '',
       status: 'dsh-trail',
       noRule: true,
+      // The block above is already centred; let the screen draw it where it is
+      // instead of padding it down to the bottom of the viewport.
+      align: 'top',
       cursorRow: top + art.length + 2,
       cursorColumn: Math.floor((columns - boxWidth) / 2) + 3 + shown.length,
     })

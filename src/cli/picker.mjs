@@ -3,7 +3,7 @@ import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
 import { titleOf, shortAge } from './shared.mjs'
 
-export const picker = async ({ rpc, open, BASE }) => {
+export const picker = async ({ rpc, open, BASE, list }) => {
   if (!process.stdout.isTTY) { await list(); return }
   const loaded = await rpc('session/list', { _request: {} })
   const items = (loaded.items ?? [])

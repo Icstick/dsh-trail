@@ -187,7 +187,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   }
   // All key handling lives in its own module; it only needs the state below.
   attachKeys({
-    layout, ui, pending, layers, details, bottom, config, isApproval,
+    layout, ui, pending, layers, details, bottom, config, isApproval, keymap,
     answerApproval, answerPending, settlePending, toggleOption,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
     submit, cancel, scrollBy,
@@ -200,7 +200,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   for (const pane of panes) pane.start()
   // Approvals and questions arrive on the Host-wide stream; the module filters
   // them down to the Sessions this view is watching.
-  startEvents({
+  const eventsAbort = startEvents({
     openStream, BASE, cookie, ui, panes, pending,
     onReady: () => requestRedraw(),
     onCard: note => { extra.note = note; requestRedraw() },

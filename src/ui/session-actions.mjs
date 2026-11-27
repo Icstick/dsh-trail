@@ -40,7 +40,9 @@ export function createActions(ctx) {
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
     if (await runCommand(text, {
       state: ctx.state, details, rpc, ui, extra: ctx.extra, noteTimer, redraw,
-      exit: restore,
+      // /quit has to end the process. Restoring the terminal alone left a live
+      // process holding the Host connection with nowhere to type.
+      exit: () => { restore(); process.exit(0) },
     })) return
     if (mode === 'steer') ui.steer = false
     redraw()
@@ -52,6 +54,9 @@ export function createActions(ctx) {
       void panes[ctx.focus].refreshQueue()
       if (receipt && receipt.accepted === false) ctx.extra.note = 'Host 未接受'
     } catch (error) {
+      // Put the draft back so a failed send does not cost the text. Anything the
+      // user typed since is kept: only an empty composer is restored into.
+      if (!ui.input) ui.input = raw
       ctx.extra.note = '发送失败：' + String(error.message).slice(0, 60)
     }
     noteTimer()

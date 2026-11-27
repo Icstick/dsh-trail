@@ -30,9 +30,18 @@ let configError = null
 try { config = loadConfig() } catch (error) { configError = String(error.message) }
 
 const hostName = flag('--host')
-const hostEntry = hostName === undefined && config.hosts.length === 0
-  ? { base: process.env.DSH_TUI_BASE ?? config.base }
-  : resolveHost(config, hostName)
+// A name that is not in the config is a typo, not a crash: name the hosts that
+// do exist. This used to escape as a raw Node stack before any try/catch.
+let hostEntry
+try {
+  hostEntry = hostName === undefined && config.hosts.length === 0
+    ? { base: process.env.DSH_TUI_BASE ?? config.base }
+    : resolveHost(config, hostName)
+} catch (error) {
+  console.error('dsh-trail: ' + (error?.message ?? error))
+  console.error('  dsh-trail where 看已配置的 Host；没有的话 dsh-trail init 写一份样例。')
+  process.exit(1)
+}
 
 let tunnel = null
 if (hostEntry.ssh) {
@@ -70,6 +79,15 @@ const cookie = cookieFile ? signCookieFromFile(cookieFile) : signCookie(authorit
 const rpc = createRpc({ base: BASE, cookie, authority })
 
 const [command, ...rest] = positional
+// A config file that will not parse is a setup mistake, not a dead Host. Falling
+// back to the default address here is what made the original bug invisible: every
+// command said "cannot reach the Host" while the real problem was one bad line.
+if (configError && command !== 'where') {
+  console.error('dsh-trail: 配置文件读不出来：' + CONFIG_FILE)
+  console.error('  ' + configError)
+  console.error('  改好它，或用 DSH_TRAIL_CONFIG 指到另一份；dsh-trail where 仍会显示当前路径。')
+  process.exit(1)
+}
 const titleOf = item => {
   const raw = item.projections?.values?.title
   const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')

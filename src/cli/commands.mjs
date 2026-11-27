@@ -7,9 +7,13 @@ import { createPlain } from './plain.mjs'
 /** @param deps { rpc, BASE, cookie, followSession, open } */
 export function createCli({ rpc, BASE, cookie, followSession, open }) {
   const plain = createPlain({ rpc, BASE, cookie, followSession })
+  // Both interactive entries fall back to the plain list when stdout is not a
+  // TTY: there is no composer to draw, and calling an undefined `list` there
+  // used to crash the whole command.
+  const pickerWithList = () => picker({ rpc, open, BASE, list: plain.list })
   return {
-    home: () => home({ rpc, open }),
-    picker: () => picker({ rpc, open, BASE }),
+    home: () => home({ rpc, open, list: plain.list, picker: pickerWithList }),
+    picker: pickerWithList,
     list: plain.list,
     tail: plain.tail,
   }
