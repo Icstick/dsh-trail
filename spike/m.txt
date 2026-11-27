@@ -1,0 +1,15 @@
+docs: questions never reach an external client
+
+Chased the ask_user_question path through every surface a WebSocket client can
+see: twelve register-like RPCs (all 404), seven stream endpoints (all invalid),
+the events stream during a question (only 'ready'), the session stream during a
+question (only 'assistant-stream'), and the userQuestions projection sampled 77
+times (always empty).
+
+The GUI's question UI lives in a client plugin (picker-native). It uses
+ctx.waterfall -- cordis' in-process waterfall, not a frame on the wire.
+Questions are never broadcast.
+
+Approvals do go over the events waterfall and dsh-trail handles them (verified
+yesterday). Questions cannot be handled by an external client at all without a
+change on the host side.
