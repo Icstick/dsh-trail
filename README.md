@@ -124,8 +124,19 @@ dsh-trail serve --session <id> [--session <id> ...] [--cache-dir <path>] [--max-
 ```
 
 缓存不是第二个事实源：存的就是 Host 发来的三种帧，读端靠 seq 去重，跟重连用的是同一套机制。
-常驻进程在前台跑，后台交给外面的东西（nohup / 计划任务 / systemd）。写者被硬杀时最后一行可能是
-半截 JSON：读端把它计入 `bad` 而不抛错，重启后的第一帧也不会被粘在那半行后面。
+写者被硬杀时最后一行可能是半截 JSON：读端把它计入 `bad` 而不抛错，重启后的第一帧也不会被粘在那半行后面。
+
+不带 `--detach` 时它跑在前台（Ctrl+C 停）；`--detach` 让它脱离终端，关掉窗口也还在，pid 记在
+缓存目录的 `serve.pid` 里：
+
+```
+dsh-trail serve --session <id> --detach   放到后台
+dsh-trail serve --status                  还活着吗、跟着谁
+dsh-trail serve --stop                    让它停
+```
+
+同一份缓存只允许一个写者：第二个 `serve` 会拒绝启动。`--stop` 动手前会问 OS 这个 pid 还是不是
+node 进程——pid 被复用时它不会乱杀，只清掉自己的记录。
 
 想知道它到底有没有在记：
 
@@ -299,7 +310,7 @@ workspace 与 queue 各自成模块）。
 ## 测试
 
 ```
-npm test          374 个单元测试，不需要 Host
+npm test          381 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

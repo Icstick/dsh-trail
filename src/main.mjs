@@ -14,6 +14,8 @@ import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_
 import { createTunnel } from './connect/tunnel.mjs'
 import { createCli } from './cli/commands.mjs'
 import { cacheLines } from './cli/cache.mjs'
+import { spawn } from 'node:child_process'
+import { pidFile, readPid, writePid, clearPid, looksLikeServe, describeProcess } from './daemon/service.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { withReplay } from './daemon/replay.mjs'
 import { serve } from './daemon/serve.mjs'
@@ -185,6 +187,7 @@ function usage() {
   console.log('  dsh-trail copy <id> [seq] 打印一条消息的纯文本，可接 clip / xclip')
   console.log('  dsh-trail serve --session <id>...  常驻跟一个或多个会话，把帧写进本地缓存（关终端不丢流）')
   console.log('  dsh-trail cache [id]     看缓存里有什么：每份多大、多少帧、最后写于何时')
+  console.log('  dsh-trail serve --detach 把 serve 放到后台跑（关掉终端也不停）；--status 看，--stop 停')
   console.log('  dsh-trail where          Host、配置、隧道、凭据来源')
   console.log('  dsh-trail init [--force] 写一份配置样例')
   console.log('')
@@ -242,6 +245,35 @@ const open = async (id, secondId, initialPrompt) => {
  * is the caller's business (nohup, a service, a scheduled task).
  */
 const runServe = async ids => {
+  const pid = pidFile(CACHE_ROOT)
+  if (argv.includes('--status')) {
+    const record = readPid(pid)
+    if (!record) { console.log('没有在跑的 serve。'); return }
+    const alive = looksLikeServe(record.pid)
+    console.log((alive ? 'serve 在跑' : 'serve 已经不在') + '  pid ' + record.pid + '  (' + (describeProcess(record.pid) || '进程不在了') + ')')
+    if (record.at) console.log('  启动于 ' + new Date(record.at).toLocaleString())
+    if (record.sessions?.length) console.log('  跟着 ' + record.sessions.join(', '))
+    if (!alive) console.log('  这是上一轮留下的 pid 文件：dsh-trail serve --stop 会清掉它')
+    return
+  }
+  if (argv.includes('--stop')) {
+    const record = readPid(pid)
+    if (!record) { console.log('没有在跑的 serve。'); return }
+    // A reused pid is the one way this could hit something innocent; ask the OS.
+    if (!looksLikeServe(record.pid)) {
+      console.log('pid ' + record.pid + ' 现在不是 node 进程（多半是 pid 被复用了），没有动它，只清掉记录。')
+      clearPid(pid)
+      return
+    }
+    try { process.kill(record.pid) } catch (error) {
+      console.error('dsh-trail: 停不下来：' + (error?.message ?? error))
+      process.exitCode = 1
+      return
+    }
+    clearPid(pid)
+    console.log('已让 pid ' + record.pid + ' 停下。')
+    return
+  }
   if (ids.length === 0) {
     console.error('dsh-trail: serve 需要至少一个 --session <id>。')
     console.error('  用 dsh-trail list 看现有会话。')
@@ -265,6 +297,30 @@ const runServe = async ids => {
     process.exitCode = 1
     return
   }
+  // One writer per cache root: a second one would interleave frames into the same
+  // files, and the daemon is the thing that is supposed to be unique.
+  const existing = readPid(pid)
+  if (!process.env.DSH_TRAIL_SERVE_CHILD && existing && looksLikeServe(existing.pid)) {
+    console.error('dsh-trail: 已经有一个 serve 在跑（pid ' + existing.pid + '）。')
+    console.error('  dsh-trail serve --status 看它，--stop 停下。')
+    process.exitCode = 1
+    return
+  }
+  if (argv.includes('--detach')) {
+    const childArgv = process.argv.slice(2).filter(value => value !== '--detach')
+    const child = spawn(process.execPath, [process.argv[1], ...childArgv], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, DSH_TRAIL_SERVE_CHILD: '1' },
+    })
+    child.unref()
+    writePid(pid, { pid: child.pid, at: Date.now(), sessions: ids })
+    console.log('serve 已在后台起来，pid ' + child.pid + '。')
+    console.log('  dsh-trail serve --status 看它，--stop 停下。')
+    return
+  }
+  writePid(pid, { pid: process.pid, at: Date.now(), sessions: ids })
+  process.on('exit', () => clearPid(pid))
   const controller = new AbortController()
   const stop = () => controller.abort()
   process.on('SIGINT', stop)
