@@ -25,18 +25,13 @@
 | 项 | 影响 | 备注 |
 |---|---|---|
 | 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，单测仍可跑 |
-| 主题只有默认色 | 观感单一 | `config.theme` 可覆盖，但没有预设 |
-| 响应式阈值未做 | 窄终端只靠裁剪 | opencode 的 22/44/120 没抄 |
-| 右侧边栏未做 | 上下文/用量挤在状态栏 | 要改布局 |
-| 工具行没有耗时 | 看不出哪步慢 | 数据源待查 |
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
-| 只在 Windows 验过 | 跨平台未知 | 平台标签、CRLF 处理都只在 Windows 跑过 |
 
 ## 测试
 
 ```
-npm test          182 个单元测试，不需要 Host
+npm test          206 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -52,7 +47,9 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 | `view` | 用户消息、助手文本、工具行、折叠提示、状态栏 |
 | `commands` | 补全、参数级补全、applyCompletion |
 | `commands-run` | `/model` `/trajectory` `/details` `/sessions` `/quit` |
-| `screen` | 尺寸下限、滚动钳制、可见行、宽度不溢出 |
+| `screen` | 尺寸下限、滚动钳制、可见行、宽度不溢出、侧栏拼接 |
+| `responsive` | 断点、侧栏宽度、窄屏状态栏 |
+| `sidepanel` | 面板内容、宽度、与正文拼接 |
 | `layers` | 替换、顺序、键的分发顺序 |
 | `render-events` | 13 类事件各自的渲染、三档详细度 |
 | `session-completions` | `@` 路径、`/` 命令、索引复位 |
