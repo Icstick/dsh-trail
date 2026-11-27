@@ -1,14 +1,11 @@
-refactor: reach layout state through one accessor object
+refactor: key handling moves to ui/session-keys.mjs
 
-The key handler reads and writes six closure variables (prefix, split,
-orientation, focus, state, extra) plus the panes array and setFocus. They now
-sit behind a layout object with getters and setters, and every reference in the
-handler goes through it. Behaviour is unchanged; the point is that the handler
-can now move to its own module without touching any of this code.
+session-view.mjs 333 -> 233. The 127-line key block now lives in its own
+module and takes everything through one context object: layout state, ui,
+pending, layers, details, the answer/submit/scroll callbacks.
 
-The bulk rename produced two silent mistakes -- panes[focus].state and
-panes[focus].extra got prefixed too, becoming panes[focus].layout.state. They
-were found by printing every layout reference and reading each line.
+Verified in a PTY: open renders, typing works, '/' raises the command list,
+Enter runs the highlighted entry, ctrl+b o still reports no second session.
 
-Verified in a PTY: open renders, ctrl+b o says there is no second session,
-ctrl+b x says only one pane is left.
+docs/state.md updated with the new layout: 2885 lines across 36 files, largest
+is now view.mjs at 243.
