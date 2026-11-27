@@ -3,7 +3,7 @@
 import { renderUserText } from '../render/text.mjs'
 import { paletteOf } from './palette.mjs'
 import { renderEvent } from './render-events.mjs'
-import { firstLine } from './text-utils.mjs'
+import { firstLine, clip } from '../render/text-utils.mjs'
 import { breakpoint } from './responsive.mjs'
 import { visibleWidth, clipTo, charWidth } from './width.mjs'
 
@@ -77,12 +77,6 @@ export function completionLines(ui, color) {
   })
 }
 
-/** Popup area: an explicit panel if one is open, otherwise command completion. */
-export function popupLines(ui) {
-  if (ui.popupOverride?.length > 0) return ui.popupOverride
-  return completionLines(ui)
-}
-
 /**
  * Three zones, like the TUIs people compare us to: identity on the left, running
  * state on the right, note appended. With a width the two sides are pushed apart;
@@ -112,7 +106,9 @@ export function statusBar(state, extra, width = 0) {
   if (extra.queueSize > 0) right.push('队列 ' + extra.queueSize)
   if (!narrow && state.hasMore) right.push('更多历史')
   if (extra.running) right.push('\u27f3 运行中')
-  if (extra.note) right.push(extra.note)
+  // A note is a toast, not a report: keep it short so the identity on the left
+  // is not squeezed out by a sentence that was never meant for a status bar.
+  if (extra.note) right.push(clip(extra.note, 40))
 
   let leftText = left.join(' · ')
   let rightText = right.join(' · ')

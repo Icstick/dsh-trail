@@ -1,6 +1,9 @@
 // Session state built only from what the Host streams: snapshot, event, assistant-stream.
 // No second source of truth, no re-derivation the Web view would disagree with.
 
+/** Journal schema this client was written against (header.version). */
+export const JOURNAL_VERSION = 4
+
 export function createSessionState() {
   const events = []
   const seen = new Set()
@@ -80,6 +83,11 @@ export function createSessionState() {
           else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') entry.reasoning += chunk.text
         } else if (inner.type === 'end') {
           entry.done = true
+          // Finished attempts are only kept until the view has moved on; without
+          // this the map holds one full copy of every answer ever streamed.
+          if (streaming.size > 20) {
+            for (const [key, value] of streaming) if (value.done) { streaming.delete(key); break }
+          }
         }
         streaming.set(id, entry)
         return { kind: 'assistant-stream', inner, entry }
@@ -99,12 +107,3 @@ export function blocksOf(event) {
   return Array.isArray(content) ? content : []
 }
 
-export function textOf(block) {
-  if (block?.type === 'text') return block.text ?? ''
-  return ''
-}
-
-export function reasoningOf(block) {
-  if (block?.type === 'reasoning') return block.text ?? ''
-  return ''
-}

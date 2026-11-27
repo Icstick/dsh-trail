@@ -1,6 +1,6 @@
 // One Session being watched. A pane owns its state, its stream and its scroll
 // position; it knows nothing about layout, keys or the screen.
-import { createSessionState } from '../session/store.mjs'
+import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
 
 /**
  * @param options.sessionId  Session to follow
@@ -36,6 +36,12 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
     if (outcome.kind === 'snapshot') {
       pane.extra.connected = true
       if (pane.extra.note === '重连中…') pane.extra.note = ''
+      // Say it once instead of failing obscurely later: the journal schema this
+      // client reads is fixed, and a Host on another version will differ somewhere.
+      const version = pane.state.header?.version
+      if (typeof version === 'number' && version !== JOURNAL_VERSION) {
+        pane.extra.note = 'Host journal v' + version + '，本客户端按 v' + JOURNAL_VERSION + ' 写的'
+      }
       void refreshQueue()
     }
     if (outcome.kind === 'event') {

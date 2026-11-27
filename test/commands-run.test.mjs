@@ -95,19 +95,22 @@ test('/trajectory with no outline says so instead of showing an empty panel', as
   assert.ok(ctx.ui.popupOverride.some(line => line.includes('还没有轮次记录')))
 })
 
-test('/details with no argument lists the categories', async () => {
+test('/details with no argument lists the categories in a panel', async () => {
   const { ctx } = setup()
   await runCommand('/details', ctx)
+  const panel = ctx.ui.popupOverride.join('\n')
   for (const category of ['reasoning', 'toolCall', 'toolResult']) {
-    assert.ok(ctx.extra.note.includes(category), category)
+    assert.ok(panel.includes(category), category)
   }
+  assert.match(ctx.extra.note, /Esc/)
 })
 
-test('/details <category> reports the current level and the alternatives', async () => {
+test('/details <category> reports the current level and the alternatives in a panel', async () => {
   const { ctx } = setup()
   await runCommand('/details reasoning', ctx)
-  assert.match(ctx.extra.note, /summary/)
-  assert.match(ctx.extra.note, /hidden/)
+  const panel = ctx.ui.popupOverride.join('\n')
+  assert.match(panel, /summary/)
+  assert.match(panel, /hidden/)
 })
 
 test('/details <category> <level> sets it', async () => {
@@ -120,7 +123,7 @@ test('/details <category> <level> sets it', async () => {
 test('/details rejects an unknown category with the list', async () => {
   const { ctx } = setup()
   await runCommand('/details nonsense', ctx)
-  assert.match(ctx.extra.note, /未知类别/)
+  assert.match(ctx.ui.popupOverride.join('\n'), /未知类别/)
 })
 
 test('/sessions filters by title and fills the completion list', async () => {

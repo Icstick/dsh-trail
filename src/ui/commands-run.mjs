@@ -2,14 +2,9 @@
 // the text here; anything this returns false for is a plain prompt.
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
+import { titleOf } from '../render/text.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
-
-function titleOf(item) {
-  const raw = item.projections?.values?.title
-  const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
-  return text || '(untitled)'
-}
 
 /**
  * @returns {Promise<boolean>} true when the text was a command this module handled
@@ -86,13 +81,23 @@ export async function runCommand(text, ctx) {
 
   if (text === '/details' || text.startsWith('/details ')) {
     const parts = text.split(/\s+/u).slice(1)
+    // The six-category answer is far longer than the status bar can hold; it goes
+    // in the popup area, where rows wrap, instead of being cut to fit.
     if (parts.length === 0) {
-      extra.note = details.describe()
+      ui.popupOverride = ['详细程度', ...CATEGORIES.map(category =>
+        '  ' + category.padEnd(11) + details.get(category) + '   (' + LEVELS[category].join(' / ') + ')',
+      )]
+      extra.note = 'Esc 关闭'
     } else if (parts.length === 1) {
       const category = parts[0]
-      extra.note = CATEGORIES.includes(category)
-        ? category + ' 当前 ' + details.get(category) + '（可选：' + LEVELS[category].join(' / ') + '）'
-        : '未知类别：' + category + '（' + CATEGORIES.join(' ') + '）'
+      ui.popupOverride = CATEGORIES.includes(category)
+        ? [
+          category,
+          '  当前 ' + details.get(category),
+          '  可选 ' + LEVELS[category].join(' / '),
+        ]
+        : ['未知类别：' + category, '  可选 ' + CATEGORIES.join(' ')],
+      extra.note = 'Esc 关闭'
     } else {
       const failure = details.set(parts[0], parts[1])
       extra.note = failure ?? (parts[0] + '=' + parts[1])

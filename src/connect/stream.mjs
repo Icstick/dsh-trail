@@ -45,7 +45,9 @@ export async function* openStream({ base, cookie, endpoint, args, signal }) {
         }
         if (frame.type === 'end') return
         if (frame.type === 'item') { yield frame.value; continue }
-        throw new Error('stream ' + endpoint + ': unknown frame ' + frame.type)
+        // Newer Host, older client: skipping one frame beats dropping a live
+        // stream over a kind this build has never heard of.
+        continue
       }
       if (failure) throw failure
       if (closed) return

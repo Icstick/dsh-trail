@@ -183,3 +183,42 @@ test('a collapsed result carries the duration too', () => {
 test('an unknown event type is a no-op', () => {
   assert.deepEqual(render({ type: 'not/real', data: {} }).lines, [])
 })
+test('a tool-call block does not print an attachment line of its own', () => {
+  const { lines } = render({ type: 'assistant/message', data: { message: { content: [
+    { type: 'text', text: 'checking' },
+    { type: 'tool-call', name: 'read' },
+  ] } } })
+  assert.deepEqual(lines, ['  checking'], 'the tool call is drawn by its own event, once')
+})
+
+test('an image block still renders as an attachment', () => {
+  const { lines } = render({ type: 'assistant/message', data: { message: { content: [{ type: 'image' }] } } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].includes('image'))
+})
+
+test('a ptc dispatch names the inner call', () => {
+  const { lines } = render({ type: 'tool/ptc-dispatch', data: { name: 'read', content: 'src/main.mjs' } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].includes('read'))
+  assert.ok(lines[0].includes('src/main.mjs'))
+  assert.equal(lines[0].startsWith('    '), true, 'nested under the run_code call')
+})
+
+test('a failing ptc dispatch keeps its message', () => {
+  const { lines } = render({ type: 'tool/ptc-dispatch', data: { name: 'grep', isError: true, content: 'no such file' } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].includes('grep'))
+  assert.ok(lines[0].includes('no such file'))
+})
+
+test('ptc dispatches honour toolCall=hidden', () => {
+  const { lines } = render({ type: 'tool/ptc-dispatch', data: { name: 'read', content: 'x' } }, { toolCall: 'hidden' })
+  assert.deepEqual(lines, [])
+})
+
+test('a settled job names the job it finished', () => {
+  const { lines } = render({ type: 'job/settled', data: { kind: 'pwsh', label: 'npm test' } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0].includes('npm test'), lines[0])
+})

@@ -2,7 +2,10 @@
 // frames; everything else in the view reacts to Session-local events instead.
 //
 // The stream is shared by every Session on the Host, so a frame is only ours if
-// its agentId matches one of the panes we are watching.
+// its agentId matches one of the panes we are watching. Only questions and
+// approvals become cards: any other waterfall would render as an empty prompt.
+import { isQuestion, isApproval } from '../session/pending.mjs'
+
 export function startEvents({ openStream, BASE, cookie, ui, panes, pending, onCard, onNote, onReady }) {
   const abort = new AbortController()
   void (async () => {
@@ -13,6 +16,7 @@ export function startEvents({ openStream, BASE, cookie, ui, panes, pending, onCa
           onReady()
         } else if (frame.type === 'waterfall') {
           if (!panes.some(pane => pane.sessionId === String(frame.agentId))) continue
+          if (!isQuestion(frame.event) && !isApproval(frame.event)) continue
           pending.add(frame)
           onCard('Host 在等你应答')
         } else if (frame.type === 'cancel') {

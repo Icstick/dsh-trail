@@ -8,9 +8,9 @@ import { createSessionState } from '../session/store.mjs'
 import { followSession } from '../connect/stream.mjs'
 import { signCookie, signCookieFromFile } from '../connect/credentials.mjs'
 
-const BASE = process.env.DSH_TUI_BASE ?? 'http://127.0.0.1:2830'
+const BASE = process.env.DSH_TRAIL_BASE ?? process.env.DSH_TUI_BASE ?? 'http://127.0.0.1:2830'
 const authority = new URL(BASE).host
-const cookie = process.env.DSH_TUI_COOKIE_FILE
+const cookie = process.env.DSH_TRAIL_COOKIE_FILE ?? process.env.DSH_TUI_COOKIE_FILE
   ? signCookieFromFile(process.env.DSH_TUI_COOKIE_FILE)
   : signCookie(authority)
 const rpc = createRpc({ base: BASE, cookie })

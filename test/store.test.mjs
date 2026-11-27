@@ -89,3 +89,12 @@ test('a new start resets the accumulated text', () => {
   state.ingest(frame({ type: 'start', attemptId: 'a1' }))
   assert.equal(state.streaming.get('a1').text, '')
 })
+test('finished attempts are dropped instead of accumulating', () => {
+  const state = createSessionState()
+  for (let index = 0; index < 40; index += 1) {
+    state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a' + index } })
+    state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a' + index, chunk: { type: 'text-delta', text: 'x' } } })
+    state.ingest({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a' + index } })
+  }
+  assert.ok(state.streaming.size <= 21, 'kept ' + state.streaming.size)
+})

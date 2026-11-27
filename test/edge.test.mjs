@@ -42,9 +42,10 @@ test('a very long CJK line wraps on cell boundaries', () => {
   assert.equal(pieces.join(''), long)
 })
 
-test('a narrow terminal still produces lines', () => {
+test('a narrow terminal still produces the message', () => {
   const lines = render([{ type: 'user/message', seq: 1, data: { role: 'user', content: [{ type: 'text', text: 'hello world' }] } }], 20)
-  assert.ok(lines.length >= 0)
+  assert.equal(lines.length, 3, 'blank line, the message, blank line')
+  assert.ok(lines[1].includes('hello world'), 'wrapping is the screen\'s job, not the renderer\'s')
 })
 
 test('a wide glyph in a one-column terminal does not loop forever', () => {

@@ -11,7 +11,13 @@ const ansi = value => (value ? '\x1b[' + value + 'm' : '')
 
 export function paletteOf(theme) {
   if (!theme?.values) return DEFAULT_C
-  const pick = key => ansi(theme.values[key]) || DEFAULT_C[key]
+  // An empty string is a deliberate "off", not a missing value: `|| DEFAULT_C`
+  // here used to turn the documented off-switch back into the default colour.
+  const pick = key => {
+    const value = theme.values[key]
+    if (typeof value !== 'string') return DEFAULT_C[key]
+    return value === '' ? '' : ansi(value)
+  }
   return {
     reset: DEFAULT_C.reset,
     bold: DEFAULT_C.bold,

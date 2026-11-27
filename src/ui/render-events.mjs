@@ -2,7 +2,7 @@
 // state (collapsed hint, approval id map); this module only decides what an
 // event looks like.
 import { markdownLines } from './markdown.mjs'
-import { firstLine, clip, toolSummary, formatDuration } from './text-utils.mjs'
+import { firstLine, clip, toolSummary, formatDuration } from '../render/text-utils.mjs'
 
 /**
  * @param event one journal event
@@ -22,7 +22,9 @@ export function renderEvent(event, ctx) {
             else if (item.kind === 'code') push('  ' + item.line, C.reasoning)
             else push('  ' + item.line, C.assistant)
           }
-        } else if (block?.type && block.type !== 'text' && block.type !== 'reasoning') {
+        } else if (block?.type && block.type !== 'text' && block.type !== 'reasoning' && block.type !== 'tool-call') {
+          // tool-call blocks used to print as "📎 tool-call" and then again as the
+          // ⚙ line below: one call, two rows, the first one meaningless.
           const attachmentMode = level('attachment')
           push('  \ud83d\udcce ' + block.type + (attachmentMode === 'full' ? ' · ' + firstLine(JSON.stringify(block)) : ''), C.dim)
         } else if (block?.type === 'reasoning' && block.text?.trim()) {
@@ -107,11 +109,27 @@ export function renderEvent(event, ctx) {
       }
       break
     }
+    case 'tool/ptc-dispatch': {
+      // The inner calls of a run_code turn: without these the transcript shows
+      // "run_code" and nothing about what it actually ran.
+      if (level('toolCall') === 'hidden') break
+      const data = event.data ?? {}
+      const name = data.name ?? data.toolName ?? 'tool'
+      if (data.isError) {
+        push('    \u2716 ' + name + ' · ' + clip(JSON.stringify(data.content ?? ''), 100), C.error)
+      } else {
+        const hint = typeof data.content === 'string' ? firstLine(data.content) : ''
+        push('    \u00b7 ' + name + (hint ? ' · ' + clip(hint, 70) : ''), C.dim)
+      }
+      break
+    }
     case 'job/registered':
       push('  \u29d7 ' + (event.data?.kind ?? 'job') + ' · ' + clip(event.data?.label, 70), C.job)
       break
     case 'job/settled':
-      push('  \u29d7 ' + (event.data?.kind ?? 'job') + ' 完成', C.job)
+      // The label is what makes this line answerable: "pwsh 完成" without it does
+      // not say which of three running jobs just finished.
+      push('  \u29d7 ' + (event.data?.kind ?? 'job') + ' 完成' + (event.data?.label ? ' · ' + clip(event.data.label, 60) : ''), C.job)
       break
     case 'turn/error':
     case 'agent/error': {

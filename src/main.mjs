@@ -13,9 +13,13 @@ import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_
 import { createTunnel } from './connect/tunnel.mjs'
 import { createCli } from './cli/commands.mjs'
 import { openSession } from './ui/session-view.mjs'
-// dsh-trail: attach to a running DSH Host from any terminal.
 
 const argv = process.argv.slice(2)
+// The project was renamed dsh-tui -> dsh-trail; the config file already accepts
+// both prefixes, but the address and cookie overrides only ever read the old one,
+// so DSH_TRAIL_BASE (the name the integration tests document) did nothing.
+const BASE_FROM_ENV = process.env.DSH_TRAIL_BASE ?? process.env.DSH_TUI_BASE
+const COOKIE_FROM_ENV = process.env.DSH_TRAIL_COOKIE_FILE ?? process.env.DSH_TUI_COOKIE_FILE
 const flag = name => {
   const index = argv.indexOf(name)
   return index >= 0 ? argv[index + 1] : undefined
@@ -35,7 +39,7 @@ const hostName = flag('--host')
 let hostEntry
 try {
   hostEntry = hostName === undefined && config.hosts.length === 0
-    ? { base: process.env.DSH_TUI_BASE ?? config.base }
+    ? { base: BASE_FROM_ENV ?? config.base }
     : resolveHost(config, hostName)
 } catch (error) {
   console.error('dsh-trail: ' + (error?.message ?? error))
@@ -54,7 +58,7 @@ if (hostEntry.ssh) {
   process.on('exit', () => tunnel?.stop())
 }
 
-let resolvedBase = process.env.DSH_TUI_BASE ?? hostEntry.base ?? config.base
+let resolvedBase = BASE_FROM_ENV ?? hostEntry.base ?? config.base
 if (argv.includes('--probe')) {
   const found = await probeHost()
   if (!found) {
@@ -66,7 +70,7 @@ if (argv.includes('--probe')) {
 const BASE = resolvedBase
 const authority = hostEntry.authority ?? new URL(BASE).host
 const cookieFile = flag('--cookie-file')
-  ?? (process.env.DSH_TUI_COOKIE_FILE)
+  ?? COOKIE_FROM_ENV
   ?? cookiePathFor(hostEntry)
 // A missing cookie file is a setup mistake, not a crash: name the path and how
 // to mint one. A raw node:fs stack here reads like the tool itself is broken.
@@ -79,6 +83,9 @@ const cookie = cookieFile ? signCookieFromFile(cookieFile) : signCookie(authorit
 const rpc = createRpc({ base: BASE, cookie, authority })
 
 const [command, ...rest] = positional
+// --help used to fall through as "no command" and open the composer, which is
+// the one thing a help flag must not do.
+if (argv.includes('--help') || argv.includes('-h')) { usage(); process.exit(0) }
 // A config file that will not parse is a setup mistake, not a dead Host. Falling
 // back to the default address here is what made the original bug invisible: every
 // command said "cannot reach the Host" while the real problem was one bad line.
@@ -88,21 +95,6 @@ if (configError && command !== 'where') {
   console.error('  改好它，或用 DSH_TRAIL_CONFIG 指到另一份；dsh-trail where 仍会显示当前路径。')
   process.exit(1)
 }
-const titleOf = item => {
-  const raw = item.projections?.values?.title
-  const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
-  return text || '(untitled)'
-}
-const shortAge = timestamp => {
-  if (!timestamp) return ''
-  const minutes = Math.floor((Date.now() - timestamp) / 60000)
-  if (minutes < 1) return '刚刚'
-  if (minutes < 60) return minutes + ' 分钟'
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return hours + ' 小时'
-  return Math.floor(hours / 24) + ' 天'
-}
-
 function usage() {
   console.log('dsh-trail ' + (process.env.npm_package_version ?? '') + '  attach to a running DSH Host')
   console.log('')
