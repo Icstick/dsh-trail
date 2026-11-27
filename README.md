@@ -89,7 +89,9 @@ dsh-trail where     # 显示 Host 地址、配置文件、隧道、凭据来源
 dsh-trail --boot headless list
 ```
 
-它跑 `dsh --profile headless`，等不到应答就放弃并说明原因；起起来的 Host **不随本进程退出**。
+它跑 `dsh --profile <名字>`，等不到应答就放弃并说明原因；起起来的 Host **不随本进程退出**。
+web 类 profile 会打印一个带令牌的启动 URL，客户端拿它换一次会话 cookie 再连——
+这是它唯一能进去的路（web 的 Host 不认自签 cookie）。
 
 认证用 `<DSH_HOME>/.credentials.yaml` 里 `client-connection/browser-session` 的密钥
 **离线自签** cookie。不读浏览器、不连网、不写任何东西出来。
@@ -141,9 +143,11 @@ dsh-trail init [--force] 写一份配置样例
 | `/details [类别] [档位]` | 六类内容各自三档 |
 | `/steer` | 插话模式：回车插入当前轮，Esc 退出 |
 | `/sessions [关键词]` | 选会话，Enter 切到当前格；每行带它所属的 workspace |
-| `/model` | 列出可选模型；`/model <序号>` 切换 |
+| `/model` | 列出可选模型；`/model <序号>` 切当前会话，`/model global <序号>` 改全局默认 |
 | `/rename <标题>` | 改当前会话标题 |
 | `/fork [atSeq]` | 从当前会话分叉，新会话开在同一格 |
+| `/new [目录]` | 在指定目录新建会话并开在当前格 |
+| `/archive` | 归档当前会话；`/unarchive` 撤销 |
 | `/trajectory` | 轮次轨迹与耗时 |
 | `/help` `/quit` | 快捷键 / 退出 |
 
@@ -220,7 +224,7 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          245 个单元测试，不需要 Host
+npm test          253 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

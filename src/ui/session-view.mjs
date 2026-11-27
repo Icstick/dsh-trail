@@ -54,8 +54,18 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   const completions = createCompletions(ui)
   const refreshCompletions = completions.refresh
 
-  /** Swap what the focused pane is watching, keeping its slot in the layout. */
-  const openInPane = pane => sessionId => pane.retarget(sessionId)
+  /**
+   * Swap what the focused pane is watching, keeping its slot in the layout.
+   * retarget() installs a fresh state object, so the view has to re-point at it:
+   * the old one would keep feeding the status bar the previous Session's numbers.
+   */
+  const openInPane = pane => sessionId => {
+    pane.retarget(sessionId)
+    if (panes[focus] === pane) {
+      state = pane.state
+      extra = pane.extra
+    }
+  }
   const noteTimer = () => { setTimeout(() => { extra.note = ''; redraw() }, 2500) }
 
   let redrawQueued = false

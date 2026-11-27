@@ -72,10 +72,13 @@ test('retarget drops the old stream and starts a new one', async () => {
   const pane = createPane({ sessionId: 'first', follow, rpc: async () => ({}), wait: async () => {} })
   pane.start()
   await flush()
+  const before = pane.state
   pane.retarget('second')
   await flush()
   assert.deepEqual(seen, ['first', 'second'])
   assert.equal(pane.sessionId, 'second')
+  assert.notEqual(pane.state, before, 'a retargeted pane carries a fresh state, not the old numbers')
+  assert.equal(pane.state.events.length, 0)
   pane.stop()
   await flush()
 })

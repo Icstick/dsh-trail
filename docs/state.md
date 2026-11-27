@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          245 个单元测试，不需要 Host
+npm test          253 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -279,3 +279,33 @@ dsh-trail: Host 已在 http://127.0.0.1:28765 应答（pid 39788）。它不随�
 
 没有落成命令：唯一能安全验证写入的 tui-test Host 上不去（见更正 2），
 而在桌面 Host 上写等于改生产配置。等 token 那条通了再一起做。
+## 第四批（2026-11-29 凌晨）：进得去 tui-test 了
+
+### web Host 的入场券
+
+`GET /?token=<启动令牌>` → **303 + `Set-Cookie: dsh-auth-…`**（无令牌是 401）。
+所以 `--boot` 起 Host 之后：从子进程 stdout 抓那行启动 URL → 换 cookie → 用它连 `/api`。
+令牌只在本进程内存里过一手，不打印、不落盘。
+
+这一条打通后，tui-test Host 上的整条链都能验了：
+
+| 调用 | 结果 |
+|---|---|
+| `workspace/create {path}` | 幂等：第二次返回 `created:false` 与同一个 id |
+| `workspace/rename {workspaceId,title}` | 标题变了 |
+| `session/create {workspaceId}` | 新会话，`agentPreset:'standard'` |
+| `session/rename` / `workspace/pinSession` / `archiveSession` / `unarchiveSession` | 全部返回 `{archivedSessionIds}` 之类，符合 schema |
+| `settings/mutate {ns:'agent-default-model', ops:[…]}` | 默认模型 `deepseek-flash` → `deepseek-v4-pro`，revision 0→1 |
+
+注意：**归档不改 `session/list`**——归档后那条会话仍在列表里（实测），它是一份
+`archivedSessionIds`，界面自己按它过滤。客户端要隐藏归档会话，得自己记这份集合。
+
+### 新命令
+
+`/new [目录]`（`session/create {cwd}`）、`/archive` / `/unarchive`（`workspace/archiveSession`）、
+`/model global <序号>`（`settings/mutate`）。`/archive` 对正在跑的会话会被宿主拒绝
+（`workspace/session-active`），客户端把它翻成「先 Ctrl+C 停下再归档」。
+
+### 顺手修的
+
+`--boot` 在端口上已经有 Host 应答时直接跳过，不再去起第二个（否则 EADDRINUSE 报得莫名其妙）。

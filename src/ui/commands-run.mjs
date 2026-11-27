@@ -34,7 +34,7 @@ export async function runCommand(text, ctx) {
       const selection = state.projections?.modelSelection
       const current = selection?.next ?? selection?.lastUsed
       if (!args) {
-        const panel = ['模型（/model <序号> 切换）']
+        const panel = ['模型（/model <序号> 切换 · /model global <序号> 改全局默认）']
         flat.forEach((entry, index) => panel.push(
           '  ' + (index + 1) + '. ' + (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
         ))
@@ -43,6 +43,23 @@ export async function runCommand(text, ctx) {
         if (usage?.outputTokens !== undefined) panel.push('', '本次输出 ' + usage.outputTokens + ' tokens')
         ui.popupOverride = panel
         extra.note = 'Esc 关闭'
+        noteTimer(); redraw(); return true
+      }
+      // /model global <n> writes the Host-wide default new Sessions inherit,
+      // which is a different thing from the Session's own selection.
+      if (args === 'global' || args.startsWith('global ')) {
+        const rest = args.slice(6).trim()
+        const choice = /^\d+$/u.test(rest) ? flat[Number(rest) - 1] : null
+        if (!choice) throw new Error('用法：/model global <序号>')
+        await rpc('settings/mutate', {
+          ns: 'agent-default-model',
+          ops: [
+            { op: 'set', path: ['provider'], value: choice.provider },
+            { op: 'set', path: ['model'], value: choice.model },
+          ],
+        })
+        ui.popupOverride = null
+        extra.note = '全局默认：' + choice.provider + '/' + choice.model
         noteTimer(); redraw(); return true
       }
       let pick = null
@@ -76,6 +93,44 @@ export async function runCommand(text, ctx) {
       } catch (error) {
         extra.note = '改名失败：' + String(error?.message ?? error).slice(0, 60)
       }
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/new' || text.startsWith('/new ')) {
+    // A new Session in a chosen directory: the closest a terminal client gets to
+    // the workspace picker, without the workspace registry in the way.
+    const target = text.slice(4).trim() || state.header?.cwd
+    if (!target) {
+      extra.note = '用法：/new <目录>（不带参数就用当前会话的目录）'
+    } else {
+      try {
+        const value = await rpc('session/create', { request: { cwd: target } })
+        if (!value?.sessionId) throw new Error('Host 没有返回会话 id')
+        openInPane(value.sessionId)
+        extra.note = '已新建：' + String(value.sessionId).replace('session-', '').slice(0, 8) + ' · ' + shortCwd(target)
+      } catch (error) {
+        extra.note = '新建失败：' + String(error?.message ?? error).slice(0, 60)
+      }
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/archive' || text === '/unarchive') {
+    const archive = text === '/archive'
+    try {
+      const value = await rpc(archive ? 'workspace/archiveSession' : 'workspace/unarchiveSession', { request: { sessionId } })
+      const ids = value?.archivedSessionIds ?? []
+      extra.note = archive
+        ? (ids.includes(sessionId) ? '已归档（GUI 的列表里不再出现）' : '归档没有生效')
+        : '已取消归档'
+    } catch (error) {
+      const message = String(error?.message ?? error)
+      // An active Session cannot be archived without stopping its work; say that
+      // instead of relaying the machine code.
+      extra.note = /session-active/.test(message)
+        ? '这个会话还在跑：先 Ctrl+C 停下再归档'
+        : (archive ? '归档失败：' : '取消归档失败：') + message.slice(0, 50)
     }
     noteTimer(); redraw(); return true
   }

@@ -218,3 +218,53 @@ test('/sessions reports a failed lookup instead of throwing', async () => {
   assert.equal(await runCommand('/sessions', ctx), true)
   assert.match(ctx.extra.note, /搜索失败/)
 })
+
+test('/new creates a Session in the given directory and opens it in the pane', async () => {
+  const { ctx, seen, calls } = setup({}, {}, { 'session/create': { sessionId: 'session-new' } })
+  await runCommand('/new D:/work', ctx)
+  assert.equal(calls.find(call => call.method === 'session/create').args.request.cwd, 'D:/work')
+  assert.deepEqual(seen.opened, ['session-new'])
+  assert.match(ctx.extra.note, /已新建/)
+})
+
+test('/new without a directory reuses the current Session directory', async () => {
+  const { ctx, calls } = setup({}, {}, { 'session/create': { sessionId: 'session-x' } })
+  ctx.state.header = { cwd: 'D:/here' }
+  await runCommand('/new', ctx)
+  assert.equal(calls.find(call => call.method === 'session/create').args.request.cwd, 'D:/here')
+})
+
+test('/archive archives the focused Session', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/archiveSession': { archivedSessionIds: ['session-test'] } })
+  await runCommand('/archive', ctx)
+  assert.equal(calls[0].method, 'workspace/archiveSession')
+  assert.equal(calls[0].args.request.sessionId, 'session-test')
+  assert.match(ctx.extra.note, /已归档/)
+})
+
+test('/archive explains a running Session instead of relaying the machine code', async () => {
+  const { ctx } = setup({}, {})
+  ctx.rpc = async () => { throw new Error('workspace/archiveSession: workspace/session-active — busy') }
+  await runCommand('/archive', ctx)
+  assert.match(ctx.extra.note, /Ctrl\+C/)
+})
+
+test('/unarchive reverses it', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/unarchiveSession': { archivedSessionIds: [] } })
+  await runCommand('/unarchive', ctx)
+  assert.equal(calls[0].method, 'workspace/unarchiveSession')
+  assert.match(ctx.extra.note, /已取消归档/)
+})
+
+test('/model global <n> writes the Host-wide default', async () => {
+  const { ctx, calls } = setup({}, {}, catalog)
+  await runCommand('/model', ctx)
+  await runCommand('/model global 2', ctx)
+  const mutate = calls.find(call => call.method === 'settings/mutate')
+  assert.equal(mutate.args.ns, 'agent-default-model')
+  assert.deepEqual(mutate.args.ops, [
+    { op: 'set', path: ['provider'], value: 'deepseek-official' },
+    { op: 'set', path: ['model'], value: 'deepseek-pro' },
+  ])
+  assert.match(ctx.extra.note, /全局默认/)
+})

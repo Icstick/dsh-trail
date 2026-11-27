@@ -8,6 +8,19 @@ import { spawn } from 'node:child_process'
 const PROFILE = /^[A-Za-z0-9._-]+$/
 
 /**
+ * Trade the launch token for the session cookie the web app issues. A plain GET
+ * with the token answers 303 and sets the cookie; the token itself is a one-shot
+ * credential and is never logged or written anywhere.
+ * @returns the `name=value` cookie, or null when the Host set none
+ */
+export async function cookieFromLaunch(launchUrl) {
+  const response = await fetch(launchUrl, { redirect: 'manual' })
+  const raw = response.headers.getSetCookie?.() ?? []
+  const auth = raw.find(entry => entry.startsWith('dsh-auth-'))
+  return auth ? auth.split(';')[0] : null
+}
+
+/**
  * @param spec { profile, port }
  * @returns { pid, stderr(), describe() }
  */
@@ -34,7 +47,9 @@ export function bootHost({ profile, port, command }) {
   // it -- without that, a quoted path is reported as "not a command".
   const quoted = /\s/.test(executable) ? '"' + executable + '"' : executable
   const line = [quoted, ...args].join(' ')
-  const stdio = ['ignore', 'ignore', 'pipe']
+  // stdout is kept: a web profile prints its launch URL there, and that URL
+  // carries the one-time token this client needs to get a session cookie.
+  const stdio = ['ignore', 'pipe', 'pipe']
   // .exe can be spawned directly; a .cmd (or a bare name cmd has to resolve on
   // PATH) has to go through the command processor.
   const direct = process.platform !== 'win32' || /\.exe$/i.test(executable)
@@ -46,12 +61,16 @@ export function bootHost({ profile, port, command }) {
       windowsVerbatimArguments: true,
     })
   let stderr = ''
+  let stdout = ''
   child.stderr?.setEncoding('utf8')
   child.stderr?.on('data', chunk => { stderr += chunk; if (stderr.length > 4000) stderr = stderr.slice(-4000) })
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', chunk => { stdout += chunk; if (stdout.length > 8000) stdout = stdout.slice(-8000) })
   // The Host is meant to outlive this client, so it must not hold the process
   // open: without unref a `--boot ... list` prints its rows and then hangs.
   child.unref()
   child.stderr?.unref?.()
+  child.stdout?.unref?.()
   let failure = null
   child.on('error', error => {
     failure = error?.code === 'ENOENT'
@@ -66,6 +85,17 @@ export function bootHost({ profile, port, command }) {
     get failure() { return failure },
     stderr: () => stderr,
     describe: () => 'dsh ' + args.join(' '),
+    /** The launch URL a web profile prints, once it appears. */
+    async launchUrl(timeoutMs = 10_000) {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const match = /(https?:\/\/[^\s]+\?token=[A-Za-z0-9_-]+)/u.exec(stdout)
+        if (match) return match[1]
+        if (failure) throw new Error(failure)
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+      return null
+    },
     /** Wait until the Host answers, or give up. */
     async ready(base, timeoutMs = 30_000, probe) {
       const deadline = Date.now() + timeoutMs

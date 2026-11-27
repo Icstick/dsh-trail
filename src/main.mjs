@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import { createRpc } from './connect/rpc.mjs'
 import { followSession, openStream } from './connect/stream.mjs'
 import { signCookie, signCookieFromFile, homeDir, credentialsFile } from './connect/credentials.mjs'
-import { bootHost } from './connect/boot.mjs'
+import { bootHost, cookieFromLaunch } from './connect/boot.mjs'
 import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_DIR, sampleConfig } from './config.mjs'
 import { createTunnel } from './connect/tunnel.mjs'
 import { createCli } from './cli/commands.mjs'
@@ -85,7 +85,11 @@ if (cookieFile && !fs.existsSync(cookieFile)) {
 // written its credentials yet.
 const bootProfile = flag('--boot')
 let booted = null
-if (bootProfile) {
+// Booting when something already answers would start a second Host on the same
+// port and fail confusingly; attach to the live one instead.
+if (bootProfile && await probeHost([BASE])) {
+  process.stdout.write('dsh-trail: ' + BASE + ' 已经有 Host 在应答，跳过 --boot。\n')
+} else if (bootProfile) {
   try {
     booted = bootHost({
       profile: bootProfile,
@@ -106,8 +110,25 @@ if (bootProfile) {
   }
 }
 
-let cookie
-try {
+let cookie = null
+if (booted) {
+  // A web profile answers a launch token with a session cookie; that cookie is
+  // what its /api accepts. The self-signed one is refused there (401), so the
+  // exchange is the only way into a Host this client just started.
+  try {
+    const launch = await booted.launchUrl(12_000)
+    if (launch) {
+      const exchanged = await cookieFromLaunch(launch)
+      if (exchanged) {
+        cookie = exchanged
+        process.stdout.write('dsh-trail: 已用启动令牌换到会话 cookie。\n')
+      }
+    }
+  } catch (error) {
+    console.error('dsh-trail: 启动令牌换取失败：' + (error?.message ?? error))
+  }
+}
+if (!cookie) try {
   cookie = cookieFile ? signCookieFromFile(cookieFile) : signCookie(authority)
 } catch (error) {
   // A machine where dsh has never run has no credentials file. That is a setup
