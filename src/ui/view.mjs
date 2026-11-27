@@ -81,8 +81,10 @@ export function buildLines(state, { width, details, theme }) {
         const tool = data.toolName ?? data.tool ?? '工具'
         if (data.id) approvalTools.set(data.id, tool)
         push('  \u2696 ' + tool + ' 请求授权', C.dim)
-        const reason = String(data.reason ?? '').split('\n')[0].trim()
-        if (reason) push('    ' + reason.slice(0, 100), C.dim)
+        // The reason is multi-line and carries the evidence id on its own line;
+        // showing only the first line loses what the decision is actually about.
+        const reasonLines = String(data.reason ?? '').split('\n').map(l => l.trim()).filter(Boolean)
+        for (const line of reasonLines.slice(0, 4)) push('    ' + line.slice(0, 96), C.dim)
         break
       }
       case 'approval/decided': {
