@@ -139,7 +139,7 @@ toolResult = "collapsed"               # collapsed / summary / full
 ## 测试
 
 ```
-npm test          152 个单元测试，不需要 Host
+npm test          182 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

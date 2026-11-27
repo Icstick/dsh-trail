@@ -36,7 +36,7 @@
 ## 测试
 
 ```
-npm test          94 个单元测试，不需要 Host
+npm test          182 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -51,11 +51,14 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 | `bottom` | 撤销分组、退格、清空、层优先、粘贴 |
 | `view` | 用户消息、助手文本、工具行、折叠提示、状态栏 |
 | `commands` | 补全、参数级补全、applyCompletion |
+| `commands-run` | `/model` `/trajectory` `/details` `/sessions` `/quit` |
+| `screen` | 尺寸下限、滚动钳制、可见行、宽度不溢出 |
 | `layers` | 替换、顺序、键的分发顺序 |
 | `render-events` | 13 类事件各自的渲染、三档详细度 |
 | `session-completions` | `@` 路径、`/` 命令、索引复位 |
 | `edge` | 空会话、超长行、一列终端、畸形帧 |
 | `config` | 配置路径、两个环境变量名 |
+| `theme` | 四个预设、覆盖、空值关色 |
 | `integration` | session/list、404、follow、事件流、无效 cookie |
 
 写测试的过程里修掉了三个真 bug：
