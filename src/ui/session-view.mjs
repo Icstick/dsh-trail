@@ -13,6 +13,7 @@ import { createBottom } from './bottom.mjs'
 import { createPane } from './pane.mjs'
 import { createScrolling } from './scrolling.mjs'
 import { createScreenView } from './session-screen.mjs'
+import { startEvents } from './session-events.mjs'
 import { createActions } from './session-actions.mjs'
 import { runCommand } from './commands-run.mjs'
 import { completionFor, applyCompletion } from './commands.mjs'
@@ -325,22 +326,14 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   process.on('SIGTERM', stop)
   // Panes own their own follow streams and queue probes; main only starts them.
   for (const pane of panes) pane.start()
-  const eventsAbort = new AbortController()
-  void (async () => {
-    try {
-      for await (const frame of openStream({ base: BASE, cookie, endpoint: '$events', args: {}, signal: eventsAbort.signal })) {
-        if (frame.type === 'ready') { ui.clientId = frame.clientId; requestRedraw() }
-        else if (frame.type === 'waterfall') {
-          // The stream is Host-wide; only this pane's Session may raise a card here.
-          if (!panes.some(pane => pane.sessionId === String(frame.agentId))) continue
-          pending.add(frame); extra.note = 'Host 在等你应答'; requestRedraw()
-        }
-        else if (frame.type === 'cancel') { pending.remove(frame.eventId); requestRedraw() }
-      }
-    } catch (error) {
-      if (error?.name !== 'AbortError') extra.note = '事件流断开'
-    }
-  })()
+  // Approvals and questions arrive on the Host-wide stream; the module filters
+  // them down to the Sessions this view is watching.
+  startEvents({
+    openStream, BASE, cookie, ui, panes, pending,
+    onReady: () => requestRedraw(),
+    onCard: note => { extra.note = note; requestRedraw() },
+    onNote: note => { extra.note = note },
+  })
 
   try {
     redraw()

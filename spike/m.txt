@@ -1,14 +1,11 @@
-refactor: split the CLI entry points by interface
+refactor: move the Host-wide event stream out of session-view
 
-commands.mjs was 237 lines holding four unrelated things. They are now:
+session-events.mjs owns the $events subscription: the ready frame hands back a
+clientId, waterfall frames are filtered down to the Sessions this view watches,
+and cancel frames remove the card. It reports through callbacks instead of
+reaching into the view.
 
-  cli/home.mjs     the centred composer (103)
-  cli/picker.mjs   the session list (70)
-  cli/plain.mjs    list and tail, both non-TTY (65)
-  cli/shared.mjs   titleOf, shortAge (18)
-  cli/commands.mjs assembly only (15)
+session-view.mjs 340 -> 333.
 
-home and picker take their dependencies as parameters instead of closing over
-them, so each module is readable on its own.
-
-Verified: list, help, home (centred composer), resume (session list) all work.
+Verified: opening a Session still renders, and the stream still delivers
+(events counted up to 149 while attached).
