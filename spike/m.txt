@@ -1,13 +1,10 @@
-fix: user/message events were never rendered
+test: cover completion and the layer stack
 
-Two parsers assumed the message-shaped layout (role and content under
-data.message), but a user/message event carries them directly under data:
+commands: slash-only completion, prefix narrowing, the /details category and
+level levels, and that applyCompletion hands back the replace string.
 
-  renderUserText  read data.message.role, so role was undefined -> null
-  blocksOf        read data.message.content, so it returned []
+layers: replace-by-id keeps the stack flat, a replaced layer moves to the top,
+lines concatenate in push order, and the top layer sees a key first — a layer
+that declines lets the one below it handle it.
 
-The reason this was invisible: user turns usually also arrive as an
-agent/inbox/spliced event, and that branch has its own handling. A Session
-whose turns only appear as user/message would have shown no user text at all.
-
-Found by test/view.test.mjs. Both parsers now accept either shape.
+94 tests total.
