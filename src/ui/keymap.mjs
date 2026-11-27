@@ -64,6 +64,7 @@ export const DEFAULT_BINDINGS = {
   'input:submit': { keys: ['enter'], context: 'composer' },
   'input:newline': { keys: ['shift+enter'], context: 'composer' },
   'input:clear': { keys: ['ctrl+u'], context: 'composer' },
+  'input:undo': { keys: ['ctrl+z'], context: 'composer' },
   'input:backspace': { keys: ['backspace'], context: 'composer' },
   'scroll:up': { keys: ['up', 'pgup'], context: 'view' },
   'scroll:down': { keys: ['down', 'pgdn'], context: 'view' },
