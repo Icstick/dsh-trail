@@ -1,0 +1,12 @@
+feat: tool results report how long they took
+
+tool/call and tool/result both carry an event-level time, and a result names the
+call it answers, so the difference is the wall time. The renderer keeps a
+callId -> startedAt map and appends the duration to the result line:
+
+  ↳ 2 行结果已折叠（/details toolResult summary 展开）  1.0s
+
+formatDuration picks the unit: 42ms, 1.2s, 3m04s, 1h12m.
+
+A result with no matching call (page boundary, or a call from before the
+snapshot) shows no duration rather than a wrong one; that case is tested.

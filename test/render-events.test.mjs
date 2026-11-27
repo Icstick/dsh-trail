@@ -11,7 +11,7 @@ const makeCtx = (levels = {}, width = 80) => {
     C,
     level: category => levels[category] ?? 'summary',
     width,
-    state: { collapsedHintShown: false },
+    state: { collapsedHintShown: false, toolStarted: new Map() },
     approvalTools: new Map(),
   }
   return { ctx, lines }
@@ -157,6 +157,27 @@ test('subagents only appear at the inline level', () => {
   const event = { type: 'subagent/start', data: { name: 'helper' } }
   assert.deepEqual(render(event, { subagent: 'collapsed' }).lines, [])
   assert.ok(render(event, { subagent: 'inline' }).lines[0].includes('helper'))
+})
+
+test('a tool result reports the time since its call', () => {
+  const { ctx, lines } = makeCtx({ toolResult: 'summary' })
+  renderEvent({ type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'run_code', arguments: '{}' } }, ctx)
+  renderEvent({ type: 'tool/result', time: 2500, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'done' }] } } }, ctx)
+  const result = lines.find(line => line.includes('done'))
+  assert.match(result, /1\.5s/, result)
+})
+
+test('a result with no matching call shows no duration', () => {
+  const { lines } = render({ type: 'tool/result', time: 2000, data: { message: { toolCallId: 'orphan', content: [{ type: 'text', text: 'x' }] } } }, { toolResult: 'summary' })
+  assert.equal(/\d+ms|\d+\.\ds/.test(lines[0]), false, lines[0])
+})
+
+test('a collapsed result carries the duration too', () => {
+  const { ctx, lines } = makeCtx({ toolResult: 'collapsed' })
+  renderEvent({ type: 'tool/call', time: 0, data: { callId: 'c2', name: 'x', arguments: '{}' } }, ctx)
+  renderEvent({ type: 'tool/result', time: 4200, data: { message: { toolCallId: 'c2', content: [{ type: 'text', text: 'a\nb' }] } } }, ctx)
+  const hint = lines.find(line => line.includes('折叠'))
+  assert.match(hint, /4\.2s/, hint)
 })
 
 test('an unknown event type is a no-op', () => {

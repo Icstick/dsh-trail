@@ -2,7 +2,7 @@
 // state (collapsed hint, approval id map); this module only decides what an
 // event looks like.
 import { markdownLines } from './markdown.mjs'
-import { firstLine, clip, toolSummary } from './text-utils.mjs'
+import { firstLine, clip, toolSummary, formatDuration } from './text-utils.mjs'
 
 /**
  * @param event one journal event
@@ -66,6 +66,8 @@ export function renderEvent(event, ctx) {
     }
     case 'tool/call': {
       const mode = level('toolCall')
+      // Remember when it started so the result can report how long it took.
+      if (event.data?.callId && typeof event.time === 'number') state.toolStarted.set(event.data.callId, event.time)
       if (mode === 'hidden') break
       push('  \u2699 ' + toolSummary(event.data), C.tool)
       if (mode === 'full' && event.data?.arguments) {
@@ -80,19 +82,23 @@ export function renderEvent(event, ctx) {
       const text = (message.content ?? []).filter(block => block?.type === 'text').map(block => block.text ?? '').join('\n')
       if (!text.trim()) break
       const color = message.isError ? C.error : C.dim
+      // Wall time from the matching tool/call, when both timestamps are known.
+      const startedAt = message.toolCallId ? state.toolStarted.get(message.toolCallId) : undefined
+      const ms = typeof startedAt === 'number' && typeof event.time === 'number' ? event.time - startedAt : null
+      const took = ms === null ? '' : '  ' + formatDuration(ms)
       if (mode === 'collapsed') {
         // Show that something is here rather than nothing, and only the first of
         // a run of collapsed results gets the hint or the screen fills with it.
         if (!state.collapsedHintShown) {
           const count = text.trimEnd().split('\n').length
-          push('  \u21b3 ' + count + ' 行结果已折叠（/details toolResult summary 展开）', C.dim)
+          push('  \u21b3 ' + count + ' 行结果已折叠（/details toolResult summary 展开）' + took, C.dim)
           state.collapsedHintShown = true
         }
         break
       }
       state.collapsedHintShown = false
       if (mode === 'summary') {
-        push('  \u21b3 ' + firstLine(text), color)
+        push('  \u21b3 ' + firstLine(text) + took, color)
       } else {
         const all = text.trimEnd().split('\n')
         const shown = all.slice(0, 40)

@@ -16,7 +16,7 @@ export function buildLines(state, { width, details, theme }) {
   // shares one hint, and a decision names the tool its request named.
   const ctx = {
     push, C, level, width,
-    state: { collapsedHintShown: false },
+    state: { collapsedHintShown: false, toolStarted: new Map() },
     approvalTools: new Map(),
   }
 
