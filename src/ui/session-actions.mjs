@@ -3,6 +3,7 @@
 // are getters so they always reflect the current pane.
 import { randomUUID } from 'node:crypto'
 import { runCommand } from './commands-run.mjs'
+import { applyCompletion } from './commands.mjs'
 
 export function createActions(ctx) {
   const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane } = ctx
@@ -15,6 +16,15 @@ export function createActions(ctx) {
       openInPane(panes[ctx.focus])(picked.sessionId)
       ctx.extra.note = '已切换到 ' + picked.description
       noteTimer(); redraw(); return
+    }
+    // Enter on an open command list picks what the cursor is on and runs it,
+    // rather than submitting whatever half-typed text is in the box.
+    if (ui.completions.length > 0) {
+      const picked = ui.completions[ui.completionIndex]
+      const completed = picked ? applyCompletion(ui.input, picked) : null
+      ui.input = completed ?? ui.input
+      ui.completions = []
+      ui.completionIndex = 0
     }
     const raw = ui.input.trim()
     if (!raw) return

@@ -74,6 +74,7 @@ export function createCli(deps) {
       const text = input.trim()
       if (!text) return
       if (text === '/sessions') { return 'sessions' }
+      if (text === '/quit' || text === '/exit') { return 'quit' }
       if (text.startsWith('/')) { note = '未知命令：' + text; draw(); input = ''; return }
       note = '正在创建会话\u2026'
       draw()
@@ -98,7 +99,13 @@ export function createCli(deps) {
       process.stdin.on('data', chunk => {
         for (const key of chunk.match(/\x1b\[[0-9;~]*[A-Za-z~]|[\s\S]/gu) ?? []) {
           if (key === '\u0004' || key === '\u0003') { resolve({ quit: true }); return }
-          if (key === '\r' || key === '\n') { void submit().then(r => { if (r === 'sessions') resolve({ sessions: true }) }); continue }
+          if (key === '\r' || key === '\n') {
+            void submit().then(r => {
+              if (r === 'sessions') resolve({ sessions: true })
+              if (r === 'quit') resolve({ quit: true })
+            })
+            continue
+          }
           if (key === '\u007f' || key === '\b') { input = input.slice(0, -1); draw(); continue }
           if (key === '\u0015') { input = ''; draw(); continue }
           if (key.length === 1 && key.charCodeAt(0) >= 0x20) { input += key; draw(); continue }

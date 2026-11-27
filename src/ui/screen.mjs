@@ -181,7 +181,9 @@ export class Screen {
     // Park the cursor after the last typed line, unless the caller placed it
     // somewhere else (the home screen puts it inside a centred box).
     const lastLine = lines2[lines2.length - 1] ?? ''
-    const cursorRow = frame.cursorRow ?? (rows - 1 - (lines2.length - 1))
+    // cursorRow is relative to the caller's lines array; the lead padding added
+    // for bottom alignment shifts everything down by that many rows.
+    const cursorRow = frame.cursorRow ? frame.cursorRow + lead : (rows - 1 - (lines2.length - 1))
     const cursorColumn = frame.cursorColumn ?? Math.min(columns, visibleWidth((lines2.length > 1 ? '  ' : prompt) + lastLine) + 1)
     out += ESC + Math.max(1, cursorRow) + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
     this.stream.write(out)
