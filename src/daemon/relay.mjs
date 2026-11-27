@@ -13,7 +13,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
  * @param file     cache file this relay owns
  * @param log      one line per event worth reporting (a dropped stream, a resume)
  */
-export function createRelay({ sessionId, follow, file, maxMessages = 200, log = () => {}, wait = sleep, maxBackoff = 10_000, compactOnSnapshot = true }) {
+export function createRelay({ sessionId, follow, file, maxMessages = 50, log = () => {}, wait = sleep, maxBackoff = 10_000, compactOnSnapshot = true }) {
   const controller = new AbortController()
   // The resume point is the snapshot cursor, never the last event seq: it is the
   // one value the Host itself wrote as a position, and it is what a pane resumes

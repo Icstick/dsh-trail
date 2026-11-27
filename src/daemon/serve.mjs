@@ -13,7 +13,7 @@ const short = id => String(id).replace(/^session-/, '').slice(0, 8).padEnd(8)
  * @param root      cache directory (CACHE_DIR unless a test says otherwise)
  * @param signal    aborted when the process is asked to stop
  */
-export function serve({ sessions, follow, root, signal, log = () => {}, maxMessages = 200, wait, compactOnStart = true }) {
+export function serve({ sessions, follow, root, signal, log = () => {}, maxMessages = 50, wait, compactOnStart = true }) {
   if (!Array.isArray(sessions) || sessions.length === 0) throw new Error('serve: at least one --session <id> is required')
   const relays = sessions.map(sessionId => {
     const file = cachePath(root, sessionId)

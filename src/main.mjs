@@ -193,7 +193,7 @@ function usage() {
   console.log('  --boot-command <path>    用指定的 dsh 去起（PATH 上的可能不是安装版）')
   console.log('  --cookie-file <path>     用指定的 cookie 文件（远程 Host）')
   console.log('  --cache-dir <path>       serve 的缓存目录，也是 open 回放读的地方（默认 ~/.dsh-trail/cache）')
-  console.log('  --max-messages <n>       serve 每次跟流的窗口，默认 200')
+  console.log('  --max-messages <n>       serve 每次跟流的窗口（消息数），默认 50：窗口是 snapshot 的大小，缓存自己会往后累积')
   console.log('')
   console.log('当前 Host：' + BASE)
 }
@@ -267,12 +267,12 @@ const runServe = async ids => {
   const stop = () => controller.abort()
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
-  const maxMessages = Number(flag('--max-messages') ?? 200)
+  const maxMessages = Number(flag('--max-messages') ?? 50)
   const running = serve({
     sessions: ids,
     follow: trailFollow,
     root: CACHE_ROOT,
-    maxMessages: Number.isFinite(maxMessages) && maxMessages > 0 ? maxMessages : 200,
+    maxMessages: Number.isFinite(maxMessages) && maxMessages > 0 ? maxMessages : 50,
     signal: controller.signal,
     log: line => process.stderr.write('dsh-trail: ' + line + '\n'),
   })
