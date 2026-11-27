@@ -210,7 +210,7 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          234 个单元测试，不需要 Host
+npm test          235 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

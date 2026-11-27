@@ -67,6 +67,14 @@ test('where still reports the config path when the config is broken', () => {
   assert.ok(out.configError, 'configError is reported by where')
 })
 
+test('--help prints the usage and exits cleanly, even when piped', () => {
+  const result = run(['--help'])
+  assert.equal(result.status, 0)
+  const out = String(result.stdout)
+  assert.match(out, /dsh-trail 0\.1\.0/, 'the version comes from the manifest')
+  assert.match(out, /dsh-trail open <id>/)
+})
+
 test('an unknown --host names the hosts it knows and prints no stack', () => {
   const dir = sandbox()
   const config = path.join(dir, 'config.toml')

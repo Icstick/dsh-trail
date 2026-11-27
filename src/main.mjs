@@ -95,8 +95,15 @@ if (configError && command !== 'where') {
   console.error('  改好它，或用 DSH_TRAIL_CONFIG 指到另一份；dsh-trail where 仍会显示当前路径。')
   process.exit(1)
 }
+/** The package version, read from the manifest that ships beside this file. */
+function version() {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+  } catch { return '' }
+}
+
 function usage() {
-  console.log('dsh-trail ' + (process.env.npm_package_version ?? '') + '  attach to a running DSH Host')
+  console.log('dsh-trail ' + version() + '  attach to a running DSH Host')
   console.log('')
   console.log('  dsh-trail                新建会话：直接输入第一句话开始')
   console.log('  dsh-trail resume         选一个已有会话接上（↑↓ 选，Enter 打开）')

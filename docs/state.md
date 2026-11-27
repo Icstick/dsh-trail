@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          234 个单元测试，不需要 Host
+npm test          235 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -56,7 +56,7 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 | `edge` | 空会话、超长行、一列终端、畸形帧 |
 | `config` | 配置路径、两个环境变量名 |
 | `theme` | 四个预设、覆盖、空值关色（含渲染层） |
-| `cli` | 非 TTY 回落、坏配置、未知 host、`where` 仍可诊断 |
+| `cli` | 非 TTY 回落、坏配置、未知 host、`--help`、`where` 仍可诊断 |
 | `session-keys` | 前缀键与滚动键走键位表、配置覆盖生效、Ctrl+C 三级 |
 | `pane` | 断流重连与 `throughSeq` 续传、stop、retarget |
 | `session-events` | ready 取 clientId、只有提问与审批进待答栈 |
