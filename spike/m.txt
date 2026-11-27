@@ -1,9 +1,12 @@
-test: cover render-events branch by branch
+refactor: completion moves out of session-view; test it
 
-22 cases over the event renderer: assistant text and reasoning at each level,
-attachment blocks, approval request/decision/policy, tool calls at three
-detail levels, tool results at three detail levels including the shared
-collapsed hint and the 40-line cap, jobs, errors, subagents, and unknown types.
+session-completions.mjs owns the '@' path listing and the '/ command' switch.
+session-view.mjs 233 -> 205.
 
-The renderer takes a context object whose colour codes can be empty strings, so
-the assertions compare plain text rather than escape sequences.
+Seven tests over the module, using a real temp directory: command narrowing,
+the at-sign switch, directories marked with a trailing slash, stem filtering,
+a missing directory returning [] rather than throwing, the index resetting when
+the list shrinks, and switching back to command mode.
+
+Verified in a PTY: '@/'' lists the working directory, '/det' highlights
+/details.

@@ -17,7 +17,8 @@ import { startEvents } from './session-events.mjs'
 import { attachKeys } from './session-keys.mjs'
 import { createActions } from './session-actions.mjs'
 import { runCommand } from './commands-run.mjs'
-import { completionFor, applyCompletion } from './commands.mjs'
+import { applyCompletion } from './commands.mjs'
+import { createCompletions } from './session-completions.mjs'
 import { completionLines } from './view.mjs'
 export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream }) {
   if (!sessionId) throw new Error('open needs a sessionId')
@@ -52,38 +53,8 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   layers.push({ id: 'trajectory', lines: () => ui.popupOverride ?? [] })
   layers.push({ id: 'pending', lines: () => pendingLines(pending) })
   layers.push({ id: 'completion', lines: () => completionLines(ui) })
-  /** `@` paths: list the current directory (and its subdirectories) matching the tail. */
-  const fileCompletions = raw => {
-    const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
-    const dir = expanded.endsWith('/') || expanded.endsWith('\\') || expanded === '' ? (expanded || '.') : path.dirname(expanded)
-    const stem = expanded.endsWith('/') || expanded.endsWith('\\') || expanded === '' ? '' : path.basename(expanded)
-    try {
-      return fs.readdirSync(dir, { withFileTypes: true })
-        .filter(entry => entry.name.toLowerCase().startsWith(stem.toLowerCase()))
-        .slice(0, 12)
-        .map(entry => {
-          const joined = path.join(dir, entry.name)
-          const shown = joined.startsWith(os.homedir()) ? '~' + joined.slice(os.homedir().length) : joined
-          return {
-            text: entry.name + (entry.isDirectory() ? '/' : ''),
-            description: entry.isDirectory() ? '目录' : '文件',
-            replace: '@' + shown + (entry.isDirectory() ? path.sep : ' '),
-          }
-        })
-    } catch { return [] }
-  }
-
-  const refreshCompletions = () => {
-    if (ui.input.startsWith('@')) {
-      ui.completionsKind = 'file'
-      ui.completions = fileCompletions(ui.input.slice(1))
-      if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
-      return
-    }
-    ui.completionsKind = 'command'
-    ui.completions = completionFor(ui.input)
-    if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
-  }
+  const completions = createCompletions(ui)
+  const refreshCompletions = completions.refresh
 
   /** Swap what the focused pane is watching, keeping its slot in the layout. */
   const openInPane = pane => sessionId => pane.retarget(sessionId)
