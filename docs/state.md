@@ -165,38 +165,33 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 ## 代码结构
 
-3400 行上下 / 41 个文件。每个文件只做一件事；最大的是 `ui/screen.mjs`（287 行）。
+5512 行 / 55 个文件（`git ls-files src/**/*.mjs` 实测）。每个文件只做一件事；
+最大的是 `ui/commands-run.mjs`（359 行）——它已经拆过两回（`cmd-workspace`、`cmd-queue`），
+再长就该拆第三回。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
-| `connect/` | 5 | 294 | RPC（超时与 https）、流、cookie 自签、SSH 隧道、`--boot` 起 Host |
-| `session/` | 2 | 160 | 事件归约、待应答（审批/提问） |
-| `render/` | 2 | 108 | 纯文本渲染 + 文本小件（`ui`/`cli` 共用） |
-| `ui/` | 23 | 2106 | 全屏视图 |
-| `cli/` | 4 | 240 | 四个入口各自一个文件 |
-| `verify/` | 3 | 194 | J1 判据、流式一致性 |
-| 根 | 2 | 333 | `main.mjs`（组装）、`config.mjs` |
+| `connect/` | 6 | 463 | RPC（超时与 https）、流、cookie 自签、SSH 隧道、`--boot`、`--probe` 找 Host |
+| `daemon/` | 6 | 420 | 帧缓存、中继、回放、常驻服务、pid 文件、离开期间摘要 |
+| `session/` | 2 | 174 | 事件归约、待应答（审批/提问） |
+| `render/` | 3 | 164 | 纯文本渲染、文本小件（`ui`/`cli` 共用）、行首符号 |
+| `ui/` | 28 | 3163 | 全屏视图 |
+| `cli/` | 5 | 354 | 各入口各自一个文件 |
+| `verify/` | 3 | 215 | J1 判据、流式一致性 |
+| 根 | 2 | 559 | `main.mjs`（组装）、`config.mjs` |
 
-`ui/` 里按职责分开：
+`ui/` 里按职责分开，前十个都在 130 行以上：`commands-run` 359（命令调度）、`screen` 296
+（终端输出）、`session-view` 252（装配）、`view` 198（事件分派与状态栏）、`session-keys` 176、
+`cmd-workspace` 167、`bottom` 160（输入与层路由）、`render-events` 158（每类事件长什么样）、
+`pane` 140（单格状态与订阅）、`session-screen` 139、`keymap` 131。
 
-| 文件 | 行数 | 管什么 |
-|---|---|---|
-| `session-view.mjs` | 205 | 会话视图装配 |
-| `screen.mjs` | 198 | 终端输出 |
-| `render-events.mjs` | 132 | 每一类事件长什么样 |
-| `session-keys.mjs` | 147 | 键位处理 |
-| `bottom.mjs` | 145 | 输入与层路由 |
-| `keymap.mjs` | 120 | 键位表 |
-| `pane.mjs` | 103 | 单格状态与订阅 |
-| `view.mjs` | 93 | 事件分派与状态栏 |
-| `session-events.mjs` | 28 | Host 事件流 |
-| `session-completions.mjs` | 44 | `@` 路径与 `/` 命令补全 |
-| `palette.mjs` | 24 | 颜色角色 |
-| ~~`text-utils.mjs`~~ | — | 已搬到 `render/text-utils.mjs`，`ui` 与 `cli` 共用一份 |
-| ~~`layout.mjs`~~ | — | 已删：零调用者，`session-view` 用的是自己的布局状态 |
+其余：`workspaces` 107、`session-actions` 99、`cmd-queue` 96、`width` 92、`theme` 84、
+`commands` 65、`layers` 63、`list-layer` 63、`sidepanel` 53、`session-completions` 52、
+`detail` 40、`markdown` 37、`palette` 34、`session-events` 33、`clipboard` 25、
+`responsive` 24、`scrolling` 20。
 
-`cli/` 里：`home.mjs`（居中输入框，95）、`picker.mjs`（会话列表，63）、
-`plain.mjs`（list/tail，60）、`shared.mjs`（15）、`commands.mjs`（组装，15）。
+`cli/`：`home`（居中输入框）、`picker`（会话列表）、`plain`（list/tail/copy）、`cache`（缓存清单）、
+`commands`（组装）。
 ## 排查记录
 
 ### 问题卡片：一度误判为「接不了」
