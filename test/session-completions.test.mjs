@@ -10,14 +10,13 @@ const withTempDir = fn => {
   try { return fn(dir) } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
 
-const ui = () => ({ input: '', completions: [], completionIndex: 0, completionsKind: 'command' })
+const ui = () => ({ input: '', completions: [], completionIndex: 0, })
 
 test('a slash prefix lists commands', () => {
   const state = ui()
   const completions = createCompletions(state)
   state.input = '/det'
   completions.refresh()
-  assert.equal(state.completionsKind, 'command')
   assert.equal(state.completions[0].text, '/details')
 })
 
@@ -28,7 +27,6 @@ test('an at-sign switches to file completion', () => withTempDir(dir => {
   const completions = createCompletions(state)
   state.input = '@' + dir + path.sep
   completions.refresh()
-  assert.equal(state.completionsKind, 'file')
   const names = state.completions.map(item => item.text)
   assert.ok(names.includes('alpha.txt'), names.join(','))
   assert.ok(names.includes('beta' + path.sep) || names.includes('beta/'), names.join(','))
@@ -78,10 +76,10 @@ test('switching away from at-sign returns to command completion', () => withTemp
   const completions = createCompletions(state)
   state.input = '@' + dir + path.sep
   completions.refresh()
-  assert.equal(state.completionsKind, 'file')
+  assert.ok(state.completions.every(row => row.replace.startsWith('@')), 'file rows carry the @ they replace')
   state.input = '/'
   completions.refresh()
-  assert.equal(state.completionsKind, 'command')
+  assert.ok(state.completions.some(row => row.text === '/details'), 'back to command rows')
 }))
 
 test('an @ token in the middle of a sentence completes in place', () => withTempDir(dir => {
@@ -90,7 +88,6 @@ test('an @ token in the middle of a sentence completes in place', () => withTemp
   const completions = createCompletions(state)
   state.input = '看一下 @' + dir + path.sep + 'ma'
   completions.refresh()
-  assert.equal(state.completionsKind, 'file')
   assert.equal(state.completions[0].text, 'main.mjs')
   // The shown path may be tilde-collapsed when it lives under the home directory,
   // so assert the shape rather than one exact string.

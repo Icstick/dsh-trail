@@ -17,7 +17,7 @@ const harness = ({ overrides = {}, panes = 2 } = {}) => {
   input.pause = () => {}
   const ui = {
     input: '', steer: false, clientId: null, completions: [], completionIndex: 0,
-    completionsKind: 'command', popupOverride: null,
+    popupOverride: null,
   }
   const calls = { scroll: [], focus: [], redraw: 0, cancel: 0, submit: 0, restore: 0 }
   const paneList = Array.from({ length: panes }, (_, index) => ({

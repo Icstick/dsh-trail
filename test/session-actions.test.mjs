@@ -27,7 +27,7 @@ test('/quit restores the terminal and then exits the process', async () => {
   let exited = 0
   process.exit = () => { exited += 1 }
   try {
-    const ui = { input: '/quit', completions: [], completionsKind: 'command', completionIndex: 0, steer: false }
+    const ui = { input: '/quit', completions: [], completionIndex: 0, steer: false }
     const { actions, calls } = ctxFor(ui)
     await actions.submit()
     assert.equal(calls.restored, 1, 'the terminal is handed back first')
@@ -39,7 +39,7 @@ test('/quit restores the terminal and then exits the process', async () => {
 })
 
 test('a failed send puts the draft back in the composer', async () => {
-  const ui = { input: 'half a thought', completions: [], completionsKind: 'command', completionIndex: 0, steer: false }
+  const ui = { input: 'half a thought', completions: [], completionIndex: 0, steer: false }
   const extra = { note: '', running: false, queueSize: 0 }
   const actions = createActions({
     rpc: async () => { throw new Error('ECONNRESET') },
@@ -56,7 +56,7 @@ test('a failed send puts the draft back in the composer', async () => {
 
 test('while editing a queued item, Enter replaces it instead of sending a prompt', async () => {
   const calls = []
-  const ui = { input: '改写后的文字', completions: [], completionsKind: 'command', completionIndex: 0, steer: false, editing: { itemId: 'item-7' } }
+  const ui = { input: '改写后的文字', completions: [], completionIndex: 0, steer: false, editing: { itemId: 'item-7' } }
   const extra = { note: '', running: false, queueSize: 0 }
   const actions = createActions({
     rpc: async (method, args) => { calls.push({ method, args }); return {} },
@@ -78,7 +78,7 @@ test('while editing a queued item, Enter replaces it instead of sending a prompt
 })
 
 test('an edit whose item already started says so instead of relaying the code', async () => {
-  const ui = { input: '太晚了', completions: [], completionsKind: 'command', completionIndex: 0, steer: false, editing: { itemId: 'item-9' } }
+  const ui = { input: '太晚了', completions: [], completionIndex: 0, steer: false, editing: { itemId: 'item-9' } }
   const extra = { note: '', running: false, queueSize: 0 }
   const actions = createActions({
     rpc: async () => { throw new Error('session/updateQueue: session/queue-item-not-found — gone') },
@@ -94,7 +94,7 @@ test('an edit whose item already started says so instead of relaying the code', 
 
 test('an empty replacement cancels the edit without touching the Host', async () => {
   const calls = []
-  const ui = { input: '   ', completions: [], completionsKind: 'command', completionIndex: 0, steer: false, editing: { itemId: 'item-7' } }
+  const ui = { input: '   ', completions: [], completionIndex: 0, steer: false, editing: { itemId: 'item-7' } }
   const extra = { note: '', running: false, queueSize: 0 }
   const actions = createActions({
     rpc: async (method, args) => { calls.push({ method, args }); return {} },

@@ -44,7 +44,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   let prefix = false
   let state = panes[0].state
   let extra = panes[0].extra
-  const ui = { input: '', steer: false, clientId: null, completions: [], completionIndex: 0, completionsKind: 'command', popupOverride: null }
+  const ui = { input: '', steer: false, clientId: null, completions: [], completionIndex: 0, popupOverride: null }
 
   // One stack for everything that floats above the composer. Heights come from
   // the stack, not from subtracting each panel by hand.

@@ -7,7 +7,7 @@ import { createKeymap } from '../src/ui/keymap.mjs'
 const setup = (options = {}) => {
   const layers = createLayers()
   const keymap = createKeymap()
-  const ui = { input: '', steer: false, completions: [], completionIndex: 0, completionsKind: 'command', popupOverride: null }
+  const ui = { input: '', steer: false, completions: [], completionIndex: 0, popupOverride: null }
   const seen = { submits: 0, redraws: 0 }
   const bottom = createBottom({
     layers, keymap, state: ui,

@@ -39,12 +39,10 @@ export function createCompletions(ui) {
     // "看一下 @src/ma" is the way people actually reference a file.
     const token = trailingFileToken(ui.input)
     if (token) {
-      ui.completionsKind = 'file'
       ui.completions = fileCompletions(token.raw).map(item => ({ ...item, replace: token.prefix + item.replace }))
       if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
       return
     }
-    ui.completionsKind = 'command'
     ui.completions = completionFor(ui.input)
     if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
   }

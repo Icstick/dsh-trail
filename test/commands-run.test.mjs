@@ -15,7 +15,7 @@ const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
       calls.push({ method, args })
       return overrides[method] ?? rpcResult
     },
-    ui: { popupOverride: null, completions: [], completionsKind: 'command', completionIndex: 0 },
+    ui: { popupOverride: null, completions: [], completionIndex: 0 },
     extra: { note: '' },
     noteTimer: () => { seen.timers += 1 },
     redraw: () => { seen.redraws += 1 },

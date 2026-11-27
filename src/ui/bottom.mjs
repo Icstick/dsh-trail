@@ -23,7 +23,6 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     steer: false,
     completions: [],
     completionIndex: 0,
-    completionsKind: 'command',
     popupOverride: null,
     pasting: false,
     lastKeyAt: 0,

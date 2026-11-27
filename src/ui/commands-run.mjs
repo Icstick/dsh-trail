@@ -460,7 +460,6 @@ export async function runCommand(text, ctx) {
       // A panel, not a completion list: "switch to that Session" is an action on
       // a row, not the meaning of whatever happens to be typed in the composer.
       ui.completions = []
-      ui.completionsKind = 'command'
       ui.popupOverride = null
       openList(ui, {
         title: '会话 ' + items.length + ' 个' + (hidden > 0 ? '（隐藏 ' + hidden + ' 条归档）' : ''),
