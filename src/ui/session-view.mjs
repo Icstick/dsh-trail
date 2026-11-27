@@ -18,6 +18,7 @@ import { attachKeys } from './session-keys.mjs'
 import { createActions } from './session-actions.mjs'
 import { createCompletions } from './session-completions.mjs'
 import { startWorkspaces } from './workspaces.mjs'
+import { createListLayer } from './list-layer.mjs'
 import { completionLines } from './view.mjs'
 export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream }) {
   if (!sessionId) throw new Error('open needs a sessionId')
@@ -50,6 +51,9 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   const keymap = createKeymap(config.keybindings ?? {})
   const layers = createLayers()
   layers.push({ id: 'trajectory', lines: () => ui.popupOverride ?? [] })
+  // Created before the other two: it sits at the bottom of the stack, so a
+  // pending question or a completion list still gets the keys first.
+  layers.push(createListLayer(ui))
   layers.push({ id: 'pending', lines: () => pendingLines(pending) })
   layers.push({ id: 'completion', lines: () => completionLines(ui) })
   const completions = createCompletions(ui)

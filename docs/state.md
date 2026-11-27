@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          283 个单元测试，不需要 Host
+npm test          296 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -411,3 +411,28 @@ after : ord-a < ord-b < 验收工作区
 
 steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1 位移到末尾（其余项前移）。
 也就是说 steer 不是「立刻塞进当前轮然后消失」，而是换了个 placement 继续排在队里。
+## 第九批（2026-11-29 凌晨）：面板可以走了
+
+### 一个通用列表层
+
+`ui/list-layer.mjs`：面板 = `openList(ui, {title, rows, hint})`，行是 `{label, onEnter, keystrokes}`。
+`↑↓/j/k` 移动（循环）、`Enter` 跑当前行、`Esc` 收起、其它字母先问当前行再问面板。
+层的 `handleKey` 一直是空接口（`layers.mjs` 里写着却没人用），现在有了第一个使用者。
+
+### 三个面板都换了
+
+| 面板 | Enter | 字母 |
+|---|---|---|
+| `/workspace` | 切到那个目录最近的会话（没有就新建） | — |
+| `/queue` | — | `d` 删当前排队项 · `s` 转插话 |
+| `/model` | 切当前会话的模型 | `g` 设全局默认 |
+
+实测（真 TUI）：`/workspace` 面板里 `↓↓ Enter` → 状态栏从 `805827dc · 19 条` 换成
+`2d1a66f5 · 36 条`；`/model` 面板里 `↓ Enter` → 状态栏从 `deepseek-flash` 变成 `deepseek-v4-pro`。
+
+### 两个顺手修掉的
+
+- **`ctx NaN%`**：`contextPressure` 有 `contextWindow` 但还没有 `projectedTokens` 时，百分比算成 NaN。
+  现在两个数都在才显示。
+- **换模型后状态栏不动**：`session/selectModel` 的变更不走 Session 事件，快照里的 projection 不会自己更新。
+  现在把 Host 返回的 `selected` 折回本地 projection——值仍来自 Host，不是自己编的。

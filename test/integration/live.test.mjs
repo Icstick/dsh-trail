@@ -21,7 +21,10 @@ const firstSession = async rpc => {
   const listed = await rpc('session/list', { _request: {} })
   const items = listed?.items ?? []
   assert.ok(items.length > 0, 'Host reports no sessions')
-  return items[0].sessionId
+  // Prefer an idle Session: a running one can be slow to hand over a snapshot,
+  // which made this suite fail whenever the machine happened to be busy.
+  const chosen = items.find(item => item.running === false) ?? items[0]
+  return chosen.sessionId
 }
 
 test('session/list answers with an items array', { skip }, async () => {

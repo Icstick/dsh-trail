@@ -22,7 +22,7 @@ export function sidePanel(state, extra = {}, columns = 0) {
 
   const pressure = state.projections?.contextPressure
   heading('上下文')
-  if (pressure?.contextWindow) {
+  if (pressure?.contextWindow && typeof pressure.projectedTokens === 'number') {
     const percent = Math.round((pressure.projectedTokens / pressure.contextWindow) * 100)
     rows.push('  ' + bar(percent, Math.max(6, inner - 8)) + ' ' + percent + '%')
     field('tokens', pressure.projectedTokens + ' / ' + pressure.contextWindow)

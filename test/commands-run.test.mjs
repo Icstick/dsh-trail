@@ -56,10 +56,11 @@ test('/model lists the catalogue with numbers and marks the current model', asyn
     {}, catalog,
   )
   await runCommand('/model', ctx)
-  const panel = ctx.ui.popupOverride.join('\n')
-  assert.match(panel, /1\. ● deepseek-official\/deepseek-flash/)
-  assert.match(panel, /2\. ○ deepseek-official\/deepseek-pro/)
-  assert.match(panel, /V4\.1 Pro/)
+  assert.match(ctx.ui.list.title, /模型 2 个/)
+  assert.match(ctx.ui.list.rows[0].label, /● deepseek-official\/deepseek-flash/)
+  assert.match(ctx.ui.list.rows[1].label, /○ deepseek-official\/deepseek-pro/)
+  assert.match(ctx.ui.list.rows[1].label, /V4\.1 Pro/)
+  assert.match(ctx.ui.list.hint, /g 设全局默认/)
 })
 
 test('/model <n> selects the nth model of the catalogue', async () => {
@@ -295,10 +296,11 @@ test('/workspace lists the registry with session counts', async () => {
     { workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: ['s1', 's2'] },
   ])
   await runCommand('/workspace', ctx)
-  const panel = ctx.ui.popupOverride.join('\n')
-  assert.match(panel, /1\. A/)
-  assert.match(panel, /2 个会话/)
-  assert.match(panel, /1 归档/)
+  assert.equal(ctx.ui.list.rows.length, 1)
+  assert.match(ctx.ui.list.rows[0].label, /A/)
+  assert.match(ctx.ui.list.rows[0].label, /2 个会话/)
+  assert.match(ctx.ui.list.rows[0].label, /1 归档/)
+  assert.equal(ctx.ui.list.index, 0)
 })
 
 test('/workspace without a registry explains what to do', async () => {
@@ -395,10 +397,9 @@ const queued = (texts, placement = 'queued') => ({
 test('/queue lists what is waiting, with the placement of each item', async () => {
   const { ctx } = setup({}, {}, { 'session/state': queued(['第一条排队', '第二条排队']) })
   await runCommand('/queue', ctx)
-  const panel = ctx.ui.popupOverride.join('\n')
-  assert.match(panel, /队列 2 条/)
-  assert.match(panel, /1\. 排队  第一条排队/)
-  assert.match(panel, /2\. 排队  第二条排队/)
+  assert.match(ctx.ui.list.title, /队列 2 条/)
+  assert.deepEqual(ctx.ui.list.rows.map(row => row.label), ['排队  第一条排队', '排队  第二条排队'])
+  assert.match(ctx.ui.list.hint, /d 删/)
 })
 
 test('/queue says so when nothing is waiting', async () => {
@@ -422,7 +423,7 @@ test('/queue rm addresses the item by its id and re-reads the queue', async () =
   await runCommand('/queue rm 1', ctx)
   const call = seen.find(entry => entry.method === 'session/updateQueue')
   assert.deepEqual(call.args.request, { sessionId: 'session-test', itemId: 'item-0', action: { kind: 'remove' } })
-  assert.match(ctx.ui.popupOverride.join('\n'), /乙/)
+  assert.deepEqual(ctx.ui.list.rows.map(row => row.label), ['排队  乙'])
   assert.match(ctx.extra.note, /剩 1 条/)
 })
 
@@ -482,4 +483,33 @@ test('/workspace down at the bottom does nothing and says why', async () => {
   await runCommand('/workspace down 2', ctx)
   assert.equal(calls.length, 0)
   assert.match(ctx.extra.note, /已经在最下面/)
+})
+
+test('a row in the model panel selects that model on Enter', async () => {
+  const { ctx, calls } = setup({}, {}, catalog)
+  await runCommand('/model', ctx)
+  ctx.ui.list.index = 1
+  await ctx.ui.list.rows[1].onEnter()
+  const select = calls.find(call => call.method === 'session/selectModel')
+  assert.deepEqual(select.args.request, { sessionId: 'session-test', provider: 'deepseek-official', model: 'deepseek-pro' })
+  assert.equal(ctx.ui.list, null, 'the panel closes once a model is picked')
+})
+
+test('g on a model row writes the global default', async () => {
+  const { ctx, calls } = setup({}, {}, catalog)
+  await runCommand('/model', ctx)
+  await ctx.ui.list.rows[0].keystrokes.g()
+  const mutate = calls.find(call => call.method === 'settings/mutate')
+  assert.equal(mutate.args.ns, 'agent-default-model')
+  assert.deepEqual(mutate.args.ops.map(op => op.value), ['deepseek-official', 'deepseek-flash'])
+})
+
+test('selecting a model updates the projection the status bar reads', async () => {
+  const { ctx } = setup({ modelSelection: { lastUsed: { provider: 'deepseek-official', model: 'deepseek-flash' } } }, {}, {
+    'session/modelCatalog': catalog['session/modelCatalog'],
+    'session/selectModel': { selected: { provider: 'deepseek-official', model: 'deepseek-pro' } },
+  })
+  await runCommand('/model', ctx)
+  await ctx.ui.list.rows[1].onEnter()
+  assert.equal(ctx.state.projections.modelSelection.next.model, 'deepseek-pro')
 })

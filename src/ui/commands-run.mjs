@@ -3,6 +3,7 @@
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { titleOf, shortCwd } from '../render/text.mjs'
+import { openList, closeList } from './list-layer.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
@@ -34,16 +35,49 @@ export async function runCommand(text, ctx) {
       ui.modelChoices = flat
       const selection = state.projections?.modelSelection
       const current = selection?.next ?? selection?.lastUsed
+      const selectForSession = async (provider, model, effort) => {
+        const request = { sessionId, provider, model }
+        if (effort) request.reasoningEffort = effort
+        const value = await rpc('session/selectModel', { request })
+        const selected = value?.selected ?? {}
+        // The projection in the snapshot is what the status bar reads, and a
+        // model change does not arrive as a Session event. Fold the Host's own
+        // normalized answer back in so the bar is not stale until a reconnect.
+        const projection = state.projections?.modelSelection
+        if (projection && selected.provider && selected.model) projection.next = selected
+        closeList(ui)
+        ui.popupOverride = null
+        extra.note = '模型：' + (selected.provider ?? provider) + '/' + (selected.model ?? model)
+        noteTimer(); redraw()
+      }
+      const setGlobal = async (provider, model) => {
+        await rpc('settings/mutate', {
+          ns: 'agent-default-model',
+          ops: [
+            { op: 'set', path: ['provider'], value: provider },
+            { op: 'set', path: ['model'], value: model },
+          ],
+        })
+        closeList(ui)
+        ui.popupOverride = null
+        extra.note = '全局默认：' + provider + '/' + model
+        noteTimer(); redraw()
+      }
       if (!args) {
-        const panel = ['模型（/model <序号> 切换 · /model global <序号> 改全局默认）']
-        flat.forEach((entry, index) => panel.push(
-          '  ' + (index + 1) + '. ' + (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
-        ))
-        if (flat.length === 0) panel.push('  这个 Host 没有可选的模型')
-        const usage = state.projections?.tokenUsage
-        if (usage?.outputTokens !== undefined) panel.push('', '本次输出 ' + usage.outputTokens + ' tokens')
-        ui.popupOverride = panel
-        extra.note = 'Esc 关闭'
+        if (flat.length === 0) {
+          ui.popupOverride = ['模型', '  这个 Host 没有可选的模型']
+          extra.note = 'Esc 关闭'
+          noteTimer(); redraw(); return true
+        }
+        openList(ui, {
+          title: '模型 ' + flat.length + ' 个',
+          hint: 'Enter 切当前会话 · g 设全局默认 · Esc 收起',
+          rows: flat.map(entry => ({
+            label: (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
+            onEnter: () => selectForSession(entry.provider, entry.model),
+            keystrokes: { g: () => setGlobal(entry.provider, entry.model) },
+          })),
+        })
         noteTimer(); redraw(); return true
       }
       // /model global <n> writes the Host-wide default new Sessions inherit,
@@ -52,16 +86,8 @@ export async function runCommand(text, ctx) {
         const rest = args.slice(6).trim()
         const choice = /^\d+$/u.test(rest) ? flat[Number(rest) - 1] : null
         if (!choice) throw new Error('用法：/model global <序号>')
-        await rpc('settings/mutate', {
-          ns: 'agent-default-model',
-          ops: [
-            { op: 'set', path: ['provider'], value: choice.provider },
-            { op: 'set', path: ['model'], value: choice.model },
-          ],
-        })
-        ui.popupOverride = null
-        extra.note = '全局默认：' + choice.provider + '/' + choice.model
-        noteTimer(); redraw(); return true
+        await setGlobal(choice.provider, choice.model)
+        return true
       }
       let pick = null
       if (/^\d+$/u.test(args)) {
@@ -71,12 +97,8 @@ export async function runCommand(text, ctx) {
         const [provider, model, effort] = args.split(/\s+/u)
         pick = { provider, model, effort }
       }
-      const request = { sessionId, provider: pick.provider, model: pick.model }
-      if (pick.effort) request.reasoningEffort = pick.effort
-      const value = await rpc('session/selectModel', { request })
-      const selected = value?.selected ?? {}
-      ui.popupOverride = null
-      extra.note = '模型：' + (selected.provider ?? pick.provider) + '/' + (selected.model ?? pick.model)
+      await selectForSession(pick.provider, pick.model, pick.effort)
+      return true
     } catch (error) {
       extra.note = '模型操作失败：' + String(error?.message ?? error).slice(0, 60)
     }
@@ -105,14 +127,45 @@ export async function runCommand(text, ctx) {
       const index = Number(value) - 1
       return Number.isInteger(index) ? items[index] : null
     }
-    const buildPanel = () => {
-      const panel = ['工作区（/workspace <序号> 打开 · new / rename / delete）']
-      for (const [index, item] of (registry?.items ?? []).entries()) {
-        const archived = (item.sessionIds ?? []).filter(id => registry.isArchived(id)).length
-        panel.push('  ' + (index + 1) + '. ' + item.title + '  ' + shortCwd(item.path))
-        panel.push('     ' + (item.sessionIds?.length ?? 0) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''))
+    // Opening a workspace: its newest Session, or a new one inside it when there
+    // is none left (archived Sessions do not count as "there is one").
+    const switchTo = async item => {
+      closeList(ui)
+      try {
+        const listed = await rpc('session/list', { _request: {} })
+        const inWorkspace = (listed?.items ?? [])
+          .filter(entry => entry.cwd === item.path && !registry.isArchived(entry.sessionId))
+          .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+        if (inWorkspace.length > 0) {
+          openInPane(inWorkspace[0].sessionId)
+          extra.note = '已切到 ' + item.title + ' · ' + shortCwd(item.path)
+        } else {
+          const created = await rpc('session/create', { request: { workspaceId: item.workspaceId } })
+          if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
+          openInPane(created.sessionId)
+          extra.note = '在 ' + item.title + ' 里新建了会话'
+        }
+      } catch (error) {
+        extra.note = '打开工作区失败：' + String(error?.message ?? error).slice(0, 60)
       }
-      return panel
+      noteTimer(); redraw()
+    }
+    const showWorkspaceList = (index = 0) => {
+      ui.popupOverride = null
+      const rows = (registry?.items ?? []).map(item => {
+        const archived = (item.sessionIds ?? []).filter(id => registry.isArchived(id)).length
+        return {
+          label: item.title + '  ' + shortCwd(item.path) + '  ' +
+            (item.sessionIds?.length ?? 0) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''),
+          onEnter: () => switchTo(item),
+        }
+      })
+      const list = openList(ui, {
+        title: '工作区 ' + rows.length + ' 个',
+        hint: '↑↓ 选 · Enter 打开 · Esc 收起 · 增删改用 /workspace new|rename|delete',
+        rows,
+      })
+      list.index = Math.min(index, Math.max(0, rows.length - 1))
     }
 
     // new / rename / delete work on the registry itself, so they run before the
@@ -131,7 +184,7 @@ export async function runCommand(text, ctx) {
         }
       }
       // A panel that is already open must show the change, not the old rows.
-      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      if (ui.list) showWorkspaceList(ui.list.index)
       noteTimer(); redraw(); return true
     }
 
@@ -149,7 +202,7 @@ export async function runCommand(text, ctx) {
         }
       }
       // A panel that is already open must show the change, not the old rows.
-      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      if (ui.list) showWorkspaceList(ui.list.index)
       noteTimer(); redraw(); return true
     }
 
@@ -174,7 +227,7 @@ export async function runCommand(text, ctx) {
         }
       }
       // A panel that is already open must show the change, not the old rows.
-      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      if (ui.list) showWorkspaceList(ui.list.index)
       noteTimer(); redraw(); return true
     }
 
@@ -198,7 +251,7 @@ export async function runCommand(text, ctx) {
           extra.note = '排序失败：' + String(error?.message ?? error).slice(0, 60)
         }
       }
-      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      if (ui.list) showWorkspaceList(ui.list.index)
       noteTimer(); redraw(); return true
     }
 
@@ -207,8 +260,7 @@ export async function runCommand(text, ctx) {
       noteTimer(); redraw(); return true
     }
     if (!args) {
-      ui.popupOverride = buildPanel()
-      extra.note = 'Esc 关闭'
+      showWorkspaceList()
       noteTimer(); redraw(); return true
     }
     const chosen = pick(args)
@@ -216,24 +268,8 @@ export async function runCommand(text, ctx) {
       extra.note = '没有第 ' + args + ' 个工作区'
       noteTimer(); redraw(); return true
     }
-    try {
-      const listed = await rpc('session/list', { _request: {} })
-      const inWorkspace = (listed?.items ?? [])
-        .filter(item => item.cwd === chosen.path && !registry.isArchived(item.sessionId))
-        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-      if (inWorkspace.length > 0) {
-        openInPane(inWorkspace[0].sessionId)
-        extra.note = '已切到 ' + chosen.title + ' · ' + shortCwd(chosen.path)
-      } else {
-        const created = await rpc('session/create', { request: { workspaceId: chosen.workspaceId } })
-        if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
-        openInPane(created.sessionId)
-        extra.note = '在 ' + chosen.title + ' 里新建了会话'
-      }
-    } catch (error) {
-      extra.note = '打开工作区失败：' + String(error?.message ?? error).slice(0, 60)
-    }
-    noteTimer(); redraw(); return true
+    await switchTo(chosen)
+    return true
   }
 
   if (text === '/new' || text.startsWith('/new ')) {
@@ -260,19 +296,44 @@ export async function runCommand(text, ctx) {
     const readQueue = async () => (await rpc('session/state', { request: { sessionId } }))?.queue ?? []
     const oneLine = item => String((item.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join(' '))
       .replace(/\s+/gu, ' ').slice(0, 60)
-    const buildPanel = items => {
-      const panel = ['队列 ' + items.length + ' 条（rm / steer / edit <序号>）']
-      items.forEach((item, index) => {
-        panel.push('  ' + (index + 1) + '. ' + (item.placement === 'steer' ? '插话' : '排队') + '  ' + oneLine(item))
+    // The panel is the UI: ↑↓ walks the queue, d removes, s turns one into a
+    // steer. After each action the queue is re-read, so the rows are never stale.
+    const showQueue = (items, index = 0) => {
+      if (items.length === 0) {
+        closeList(ui)
+        ui.popupOverride = ['队列 0 条', '  没有排队的内容']
+        return
+      }
+      ui.popupOverride = null
+      const list = openList(ui, {
+        title: '队列 ' + items.length + ' 条',
+        hint: '↑↓ 选 · d 删 · s 转插话 · Esc 收起',
+        rows: items.map(item => ({
+          label: (item.placement === 'steer' ? '插话' : '排队') + '  ' + oneLine(item),
+          keystrokes: {
+            d: async () => {
+              await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'remove' } } })
+              const left = await readQueue()
+              showQueue(left, Math.min(index, Math.max(0, left.length - 1)))
+              extra.note = '已删除排队项（剩 ' + left.length + ' 条）'
+              noteTimer(); redraw()
+            },
+            s: async () => {
+              await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'steer' } } })
+              const left = await readQueue()
+              showQueue(left, Math.min(index, Math.max(0, left.length - 1)))
+              extra.note = '已转成插话'
+              noteTimer(); redraw()
+            },
+          },
+        })),
       })
-      if (items.length === 0) panel.push('  没有排队的内容')
-      return panel
+      list.index = Math.min(index, items.length - 1)
     }
     try {
       const items = await readQueue()
       if (!args) {
-        ui.popupOverride = buildPanel(items)
-        extra.note = 'Esc 关闭'
+        showQueue(items)
         noteTimer(); redraw(); return true
       }
       const match = /^(rm|steer|edit)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(args)
@@ -290,7 +351,7 @@ export async function runCommand(text, ctx) {
       }
       await rpc('session/updateQueue', { request })
       const after = await readQueue()
-      ui.popupOverride = buildPanel(after)
+      showQueue(after, Math.min(Number(indexText) - 1, Math.max(0, after.length - 1)))
       extra.note = (verb === 'rm' ? '已删除排队项' : verb === 'steer' ? '已转成插话' : '已改写排队项') + '（剩 ' + after.length + ' 条）'
     } catch (error) {
       extra.note = '队列操作失败：' + String(error?.message ?? error).slice(0, 60)

@@ -99,7 +99,9 @@ export function statusBar(state, extra, width = 0) {
   }
 
   const pressure = state.projections?.contextPressure
-  if (!narrow && pressure?.contextWindow) {
+  // Both numbers, or neither: a Host that reports the window before the first
+  // measurement used to turn this into "ctx NaN%".
+  if (!narrow && pressure?.contextWindow && typeof pressure.projectedTokens === 'number') {
     const percent = Math.round((pressure.projectedTokens / pressure.contextWindow) * 100)
     right.push('ctx ' + percent + '%')
   }

@@ -98,3 +98,12 @@ test('statusBar without a width still returns one line', () => {
   assert.ok(text.includes('\u25cb 断开'))
   assert.equal(text.includes('\n'), false)
 })
+
+test('a context window without a measurement does not print NaN', () => {
+  const text = statusBar({
+    events: [], header: { id: 'session-x' }, hasMore: false,
+    projections: { contextPressure: { contextWindow: 1048576 } },
+  }, { connected: true }, 120)
+  assert.equal(/NaN/.test(text), false, text)
+  assert.equal(/ctx/.test(text), false, text)
+})
