@@ -1,12 +1,12 @@
-# 当前状态（2026-11-28 · v0.1.0）
+# 当前状态（2026-11-27 夜 · v0.1.0）
 
-`D:/DSH_workspace/project/dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
+`D:/Gemini_workspace/dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
 
 
 ## 现在是什么样（2026-11-27 晚汇总）
 
-一天里从 MVP 长到这里，以下都对着真 Host / 真 TUI 验过：
+两天里（11-26 → 11-27）从 MVP 长到这里，以下都对着真 Host / 真 TUI 验过：
 
 **看**
 - 会话视图：流式正文、六类内容各三档（`/details`）、工具调用与结果、审批与提问卡片
@@ -36,8 +36,7 @@ macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windo
 `serve --detach` → `--status` → `cache` → `--stop`，382 单测 + 8 集成在 C 机上同样全绿。
 
 **还没做**
-- 缓存体积：`assistant-stream` 帧占大头（一次 14 秒跟流写出 2670 条），还没按 attemptId 收敛
-- 复制依赖终端支持 OSC52；不支持时得走 `dsh-trail copy`
+- 没有：能想到的都做完了。下面「已知缺口」里的是外部限制或设计取舍，不是待办
 
 ## 能做什么（都验过）
 
@@ -63,6 +62,8 @@ macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windo
 | 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，单测仍可跑 |
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
+| `--probe` 只认三个固定端口 | DSH 桌面版用随机端口时要手填 `DSH_TRAIL_BASE` | 探 2830 / 19387 / 38080（2026-11-27 实测 Host 在 63977，探不到） |
+| 复制依赖终端支持 OSC52 | 不支持的终端里 `/copy` 静默失败 | 兜底是 `dsh-trail copy <id> [seq]` 打到 stdout，接 `clip` / `pbcopy` / `xclip` |
 
 ## 测试
 
@@ -98,7 +99,18 @@ npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 | `session-events` | ready 取 clientId、只有提问与审批进待答栈 |
 | `session-actions` | `/quit` 还原终端并退出、发送失败还原草稿 |
 | `rpc` | Host 不回包时超时，不冻界面 |
-| `integration` | session/list、404、follow、事件流、无效 cookie |
+| `view-units` | 单元层与扁平层逐字节一致（golden）、每条单元有 id |
+| `symbols` | 行首符号带 U+FE0E、宽度不变、源码里没有裸符号（反例守卫） |
+| `clipboard` | OSC52 写法、空文本拒绝 |
+| `event-text` | 复制出去的是文字，不是画面 |
+| `list-layer` | 可操作面板的移动、执行、Esc |
+| `cache` | 一行一帧、半截尾行、压缩到最后一个 snapshot、原子替换 |
+| `relay` | 续传点、退避封顶、放弃阈值、写者被杀后首帧不丢、snapshot 不堆叠 |
+| `replay` | 回放顺序、窗口从最后 snapshot 起、missing 时纯透传、不破坏 seq 去重 |
+| `serve` | 一会话一 relay、启动时压缩、同错误不刷屏、stop 干净 |
+| `cache-cli` | 目录不存在 / 空 / 有内容 / 半截行 / 过滤 |
+| `service` | pid 文件读写、裸数字兼容、只认 node 进程、Linux 命令行更严 |
+| `integration` | session/list、404、follow、事件流、无效 cookie、serve 真写缓存、回放+续传无重复 |
 
 写测试的过程里修掉了三个真 bug：
 
