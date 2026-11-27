@@ -11,8 +11,8 @@
 
 const isPrintable = key => key.length > 0 && key.charCodeAt(0) >= 0x20
 
-export function createBottom({ layers, keymap, onRedraw = () => {} }) {
-  const state = {
+export function createBottom({ layers, keymap, state: shared, onRedraw = () => {} }) {
+  const state = shared ?? {
     input: '',
     steer: false,
     completions: [],

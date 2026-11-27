@@ -16,6 +16,7 @@ import { Screen } from './ui/screen.mjs'
 import { buildLines, statusBar, popupLines, completionLines } from './ui/view.mjs'
 import { createLayers } from './ui/layers.mjs'
 import { createKeymap } from './ui/keymap.mjs'
+import { createBottom } from './ui/bottom.mjs'
 import { completionFor, applyCompletion } from './ui/commands.mjs'
 import { createTheme } from './ui/theme.mjs'
 import { createPending, pendingLines, isApproval } from './session/pending.mjs'
@@ -184,6 +185,8 @@ async function open(sessionId, secondId) {
     ui.input = ''
     requestRedraw()
   }
+
+  const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => requestRedraw() })
 
   const redraw = () => {
     const width = screen.size().columns
@@ -457,6 +460,11 @@ async function open(sessionId, secondId) {
         extra.note = 'toolCall=' + next
         noteTimer(); requestRedraw(); continue
       }
+      // Composer owns input, undo, paste and plain text from here on.
+      if (bottom.handleKey(key, {
+        onSubmit: () => void submit(),
+        onLayerChange: () => { prefix = false },
+      })) { refreshCompletions(); redraw(); continue }
       if (key === '\u0003') { void cancel(); continue }
       // Shift+Enter: kitty CSI-u, xterm modifyOtherKeys, and the legacy ESC-CR form.
       if (key === '\u001b[13;2u' || key === '\u001b[27;2;13~' || key === '\u001b\r') {
