@@ -52,6 +52,10 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 | `view` | 用户消息、助手文本、工具行、折叠提示、状态栏 |
 | `commands` | 补全、参数级补全、applyCompletion |
 | `layers` | 替换、顺序、键的分发顺序 |
+| `render-events` | 13 类事件各自的渲染、三档详细度 |
+| `session-completions` | `@` 路径、`/` 命令、索引复位 |
+| `edge` | 空会话、超长行、一列终端、畸形帧 |
+| `config` | 配置路径、两个环境变量名 |
 | `integration` | session/list、404、follow、事件流、无效 cookie |
 
 写测试的过程里修掉了三个真 bug：
@@ -87,7 +91,7 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 ## 代码结构
 
-3000 行上下 / 41 个文件。每个文件只做一件事；最大的已经不超过 240 行。
+3000 行上下 / 40 个文件。每个文件只做一件事；最大的已经不超过 210 行。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
@@ -103,7 +107,7 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 | 文件 | 行数 | 管什么 |
 |---|---|---|
-| `session-view.mjs` | 233 | 会话视图装配 |
+| `session-view.mjs` | 205 | 会话视图装配 |
 | `screen.mjs` | 198 | 终端输出 |
 | `render-events.mjs` | 132 | 每一类事件长什么样 |
 | `session-keys.mjs` | 147 | 键位处理 |
@@ -112,6 +116,7 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 | `pane.mjs` | 103 | 单格状态与订阅 |
 | `view.mjs` | 93 | 事件分派与状态栏 |
 | `session-events.mjs` | 28 | Host 事件流 |
+| `session-completions.mjs` | 44 | `@` 路径与 `/` 命令补全 |
 | `palette.mjs` | 24 | 颜色角色 |
 | `text-utils.mjs` | 23 | firstLine / clip / toolSummary |
 
