@@ -594,3 +594,15 @@ test('a jump that misses says the turn is not loaded instead of pretending', asy
   await ctx.ui.list.rows[0].onEnter()
   assert.match(ctx.extra.note, /不在已加载的历史里/)
 })
+
+test('/fold folds the selected unit, not the last one', async () => {
+  const { ctx } = setup()
+  ctx.state.events = [
+    { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'older' }] } } },
+    { seq: 9, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'newer' }] } } },
+  ]
+  ctx.ui.anchor = 'e5'
+  await runCommand('/fold', ctx)
+  assert.deepEqual([...ctx.ui.folded], ['e5'])
+  assert.match(ctx.extra.note, /选中的那条（e5）/)
+})

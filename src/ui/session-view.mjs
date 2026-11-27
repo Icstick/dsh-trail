@@ -49,6 +49,8 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     // editing: a queued item's id while the composer is borrowed to rewrite it.
     // folded: ids of the units the reader folded away, for this view only.
     popupOverride: null, editing: null, folded: new Set(),
+    // anchor: the unit Ctrl+P/N is standing on; the transcript marks it.
+    anchor: null,
   }
 
   // One stack for everything that floats above the composer. Heights come from
@@ -216,7 +218,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     layout, ui, pending, layers, details, bottom, config, isApproval, keymap,
     answerApproval, answerPending, settlePending, toggleOption,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
-    submit, cancel, scrollBy,
+    submit, cancel, scrollBy, moveAnchor: screenView.moveAnchor,
   })
   const controller = new AbortController()
   const stop = () => { try { restore() } catch {} process.exit(0) }

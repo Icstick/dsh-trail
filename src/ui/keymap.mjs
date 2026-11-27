@@ -69,6 +69,8 @@ export const DEFAULT_BINDINGS = {
   'input:clear': { keys: ['ctrl+u'], context: 'composer' },
   'input:undo': { keys: ['ctrl+z'], context: 'composer' },
   'input:backspace': { keys: ['backspace'], context: 'composer' },
+  'unit:prev': { keys: ['ctrl+p'], context: 'view' },
+  'unit:next': { keys: ['ctrl+n'], context: 'view' },
   'scroll:up': { keys: ['up', 'pgup'], context: 'view' },
   'scroll:down': { keys: ['down', 'pgdn'], context: 'view' },
   'scroll:top': { keys: ['home'], context: 'view' },

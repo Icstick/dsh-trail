@@ -125,15 +125,15 @@ export async function runCommand(text, ctx) {
       extra.note = '已展开全部'
       noteTimer(); redraw(); return true
     }
-    // Folding targets the newest message that actually drew lines: the last
-    // event is often turn/end, and folding that looks like nothing happened.
-    const id = lastVisibleUnitId(state, { details: details.values })
+    // The selected unit if there is one; otherwise the newest message that
+    // actually drew lines (the last event is often turn/end, which draws nothing).
+    const id = ui.anchor ?? lastVisibleUnitId(state, { details: details.values })
     if (!id) {
       extra.note = '这段会话还没有可折叠的内容'
     } else {
       const turned = ui.folded.has(id)
       if (turned) ui.folded.delete(id); else ui.folded.add(id)
-      extra.note = (turned ? '已展开' : '已折叠') + '最后一条（' + id + '）'
+      extra.note = (turned ? '已展开' : '已折叠') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + id + '）'
     }
     noteTimer(); redraw(); return true
   }

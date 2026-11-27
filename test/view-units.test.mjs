@@ -102,3 +102,16 @@ test('folding an empty unit or an unknown id changes nothing', () => {
   assert.deepEqual(buildUnits(state, { ...options, folded: new Set(['e1']) })[0].lines, [])
 })
 
+
+test('the anchored unit is marked on its first line only', () => {
+  const units = buildUnits(fixture(), { ...options, anchor: 'e2' })
+  const anchored = units.find(unit => unit.id === 'e2')
+  assert.equal(anchored.anchored, true)
+  assert.match(stripAnsi(anchored.lines[0]), /^▸ /)
+  assert.equal(anchored.lines.length, buildUnits(fixture(), options).find(unit => unit.id === 'e2').lines.length)
+  assert.equal(units.filter(unit => unit.anchored).length, 1)
+})
+
+test('an anchor that does not exist leaves the transcript alone', () => {
+  assert.deepEqual(buildLines(fixture(), { ...options, anchor: 'nope' }), GOLDEN)
+})

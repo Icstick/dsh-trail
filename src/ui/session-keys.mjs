@@ -17,7 +17,7 @@ export function attachKeys(ctx, input = process.stdin) {
     layout, ui, pending, layers, details, bottom, config, isApproval, keymap,
     answerApproval, answerPending, settlePending, toggleOption,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
-    submit, cancel, scrollBy,
+    submit, cancel, scrollBy, moveAnchor,
   } = ctx
 let pasting = false
 input.on('data', chunk => {
@@ -125,6 +125,9 @@ input.on('data', chunk => {
       if (ui.editing) { ui.editing = null; ui.input = ''; refreshCompletions(); redraw(); continue }
       if (ui.popupOverride) { ui.popupOverride = null; redraw(); continue }
       if (ui.completions.length > 0) { ui.completions = []; redraw(); continue }
+      // The anchor is the last thing Esc gives up: a panel or a completion list
+      // on top of it should close first.
+      if (ui.anchor) { ui.anchor = null; redraw(); continue }
       if (ui.steer) { ui.steer = false; redraw() }
       continue
     }
@@ -135,6 +138,17 @@ input.on('data', chunk => {
       else if (button === 65) scrollBy(-3)
       continue
     }
+    // Ctrl+P / Ctrl+N walk the messages that drew something, and the viewport
+    // follows the anchor so the reader never loses it. The keys come from the
+    // table, so /help lists them and a config can rebind them.
+    const unitHit = keymap.resolve(key, 'view')
+    if (unitHit?.action === 'unit:prev' || unitHit?.action === 'unit:next') {
+      const moved = moveAnchor?.(unitHit.action === 'unit:prev' ? -1 : 1)
+      if (moved) { layout.extra.note = '选中 ' + moved + '（/fold 收起来 · Esc 取消）'; noteTimer() }
+      else layout.extra.note = '这条会话还没有可选的内容'
+      requestRedraw(); continue
+    }
+
     // Viewport bindings, also from the table: a page key moves ten rows, a line
     // key moves one, and a config override keeps its own key without losing that.
     const view = keymap.resolve(key, 'view')

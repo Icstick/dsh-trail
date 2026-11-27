@@ -44,7 +44,7 @@ const KIND_OF = type => {
  * The lines are exactly what buildLines has always produced -- that is what
  * test/view-units.test.mjs pins.
  */
-export function buildUnits(state, { width, details, theme, folded = null }) {
+export function buildUnits(state, { width, details, theme, folded = null, anchor = null }) {
   const C = paletteOf(theme)
   const level = category => details?.[category] ?? 'summary'
   const units = []
@@ -86,6 +86,16 @@ export function buildUnits(state, { width, details, theme, folded = null }) {
     }
   }
   if (streamLines.length > 0) units.push({ id: 'stream', kind: 'stream', lines: streamLines })
+
+  // The anchored unit is the one the reader is standing on: marking it here keeps
+  // the marker aligned with the same wrap everything else uses.
+  if (anchor) {
+    const unit = units.find(entry => entry.id === anchor && entry.lines.length > 0)
+    if (unit) {
+      unit.anchored = true
+      unit.lines[0] = C.bold + '\u25b8 ' + C.reset + unit.lines[0]
+    }
+  }
 
   // Folding happens after the fact: the event still rendered (the collapsed-hint
   // bookkeeping depends on that), and only then is its output swapped for a hint.

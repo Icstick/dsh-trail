@@ -34,7 +34,7 @@ export function createScreenView(ctx) {
     }
     const rendered = visible.map(pane => ({
       lines: hasContent(pane)
-        ? buildLines(pane.state, { width: each, details: details.values, theme, folded: ui.folded })
+        ? buildLines(pane.state, { width: each, details: details.values, theme, folded: ui.folded, anchor: ui.anchor })
         : wordmark(each),
       status: statusBar(pane.state, pane.extra, each) + (pane === panes[focus] ? ' \u25c0' : ''),
       scroll: pane.scroll ?? 0,
@@ -66,6 +66,54 @@ export function createScreenView(ctx) {
    * is the same memo the screen draws from.
    * @returns true when the target exists and the viewport moved
    */
+  /** Units of the focused pane that drew something, with the width they drew at. */
+  const visibleUnits = () => {
+    const pane = panes[ctx.focus()]
+    if (!pane) return { pane: null, each: 20, units: [] }
+    const { each } = bodyWidth()
+    const units = buildUnits(pane.state, {
+      width: each, details: details.values, theme, folded: ui.folded,
+    }).filter(unit => unit.lines.length > 0)
+    return { pane, each, units }
+  }
+
+  /** Put unit `index` at the top of the viewport. */
+  const scrollToUnit = (units, index) => {
+    const pane = panes[ctx.focus()]
+    if (!pane) return false
+    const { each } = bodyWidth()
+    let rowsBefore = 0
+    for (let position = 0; position < index; position += 1) {
+      for (const line of units[position].lines) rowsBefore += screen.rowsOf(line, each).length
+    }
+    const max = Math.max(0, (screen.lastTotal ?? 0) - (screen.lastBody ?? 1))
+    pane.scroll = Math.min(max, Math.max(0, max - rowsBefore))
+    return true
+  }
+
+  /**
+   * Move the anchor by `delta` units (-1 older, +1 newer) and follow it with the
+   * viewport. With no anchor yet, start from the newest unit, so the first
+   * Ctrl+P lands on the message just above the tail.
+   */
+  const moveAnchor = delta => {
+    const { units } = visibleUnits()
+    if (units.length === 0) return null
+    const current = ui.anchor ? units.findIndex(unit => unit.id === ui.anchor) : units.length
+    const next = Math.min(units.length - 1, Math.max(0, current + delta))
+    ui.anchor = units[next].id
+    scrollToUnit(units, next)
+    return ui.anchor
+  }
+
+  const jumpToUnit = id => {
+    const { units } = visibleUnits()
+    const index = units.findIndex(unit => unit.id === id)
+    if (index < 0) return false
+    ui.anchor = id
+    return scrollToUnit(units, index)
+  }
+
   const jumpToSeq = seq => {
     const pane = panes[ctx.focus()]
     if (!pane) return false
@@ -86,5 +134,5 @@ export function createScreenView(ctx) {
     return true
   }
 
-  return { draw, jumpToSeq }
+  return { draw, jumpToSeq, moveAnchor, jumpToUnit }
 }

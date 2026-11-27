@@ -19,7 +19,7 @@ const harness = ({ overrides = {}, panes = 2 } = {}) => {
     input: '', steer: false, clientId: null, completions: [], completionIndex: 0,
     popupOverride: null,
   }
-  const calls = { scroll: [], focus: [], redraw: 0, cancel: 0, submit: 0, restore: 0 }
+  const calls = { scroll: [], focus: [], redraw: 0, cancel: 0, submit: 0, restore: 0, anchor: [] }
   const paneList = Array.from({ length: panes }, (_, index) => ({
     sessionId: 'session-' + index,
     state: {}, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0,
@@ -51,6 +51,7 @@ const harness = ({ overrides = {}, panes = 2 } = {}) => {
     noteTimer: () => {}, restore: () => { calls.restore += 1 },
     submit: async () => { calls.submit += 1 }, cancel: async () => { calls.cancel += 1 },
     scrollBy: lines => calls.scroll.push(lines),
+    moveAnchor: delta => { calls.anchor.push(delta); return 'e9' },
   }, input)
   return { input, ui, layout, calls, detach, keymap }
 }
@@ -110,4 +111,19 @@ test('the prefix chord still switches focus with the configured prefix', () => {
   input.emit('data', 'w')
   assert.deepEqual(calls.focus, [1])
   assert.equal(layout.prefix, false, 'the prefix is consumed by the chord')
+})
+
+test('Ctrl+P and Ctrl+N walk the transcript anchor', () => {
+  const { input, calls } = harness()
+  input.emit('data', '\u0010')
+  input.emit('data', '\u000e')
+  assert.deepEqual(calls.anchor, [-1, 1])
+})
+
+test('Esc gives the anchor up after panels have closed', () => {
+  const { input, ui, layout } = harness()
+  ui.anchor = 'e5'
+  input.emit('data', '\u001b')
+  assert.equal(ui.anchor, null)
+  assert.equal(layout.prefix, false)
 })
