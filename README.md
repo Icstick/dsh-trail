@@ -310,7 +310,7 @@ workspace 与 queue 各自成模块）。
 ## 测试
 
 ```
-npm test          381 个单元测试，不需要 Host
+npm test          382 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

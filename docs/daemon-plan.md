@@ -78,8 +78,10 @@ relay 不持有 `createSessionState()`：那个结构的 `events` 只增不减�
 ## 常驻形态（2026-11-27 晚）
 
 `serve --detach` 用脱离终端的 spawn 起一个自己，pid 写进缓存目录的 `serve.pid`（pid + 启动时间 +
-跟着哪些会话）；`--status` 报还活着吗，`--stop` 停下。真机验过一轮：detach → status 报 pid 与
-会话 → cache 看到 1.24 MB / 1 帧 → stop → status 说没有在跑。
+跟着哪些会话）；`--status` 报还活着吗，`--stop` 停下。真机验过两轮（Windows 与 cloud-server 各一次）：detach → status 报 pid 与会话 → cache 看到
+1.14–1.24 MB / 1 帧 → stop → status 说没有在跑。Linux 上 `--status` 能打出完整命令行，所以那侧的
+「是不是我们的进程」判据更严：命令行里有 `serve` 才算，另一个 `dsh-trail list` 不算；Windows 的
+tasklist 只给进程名，那一侧只能信「是 node」。
 两条保护：同一份缓存只允许一个写者（第二个 `serve` 直接拒绝）；`--stop` 前问 OS 那个 pid 是不是
 node，pid 被复用时不动手，只清记录。
 

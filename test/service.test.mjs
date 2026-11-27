@@ -55,3 +55,10 @@ test('a pid that the OS no longer has is not ours', () => {
 test('describeProcess returns nothing when the lookup throws', () => {
   assert.equal(describeProcess(1, { platform: 'win32', run: () => { throw new Error('nope') } }), '')
 })
+test('a command line with serve in it is ours, another dsh-trail verb is not', () => {
+  const linux = text => ({ platform: 'linux', run: () => text })
+  const serve = '/usr/bin/node /home/ubuntu/dsh-trail/src/main.mjs serve --session abc'
+  assert.equal(looksLikeServe(1234, linux(serve)), true)
+  const list = '/usr/bin/node /home/ubuntu/dsh-trail/src/main.mjs list'
+  assert.equal(looksLikeServe(1234, linux(list)), false)
+})

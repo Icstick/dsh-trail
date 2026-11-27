@@ -49,7 +49,9 @@ export function describeProcess(pid, { platform = process.platform, run = execFi
       if (!out || /No tasks/i.test(out)) return ''
       return out.split(',')[0].replace(/"/g, '')
     }
-    return fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').replace(/\0/g, ' ').trim()
+    // Same injection point as the Windows path: a test can answer without a
+    // process existing, and production reads the real command line.
+    return String(run('cat', ['/proc/' + pid + '/cmdline'], { encoding: 'utf8' })).replace(/\0/g, ' ').trim()
   } catch {
     return ''
   }
@@ -63,5 +65,10 @@ export function describeProcess(pid, { platform = process.platform, run = execFi
 export function looksLikeServe(pid, options) {
   const text = describeProcess(pid, options)
   if (!text) return false
-  return /node/i.test(text)
+  if (!/node/i.test(text)) return false
+  // Linux gives the whole command line, so it can be told apart from another
+  // dsh-trail invocation (`list`, `open`, …) sharing the same binary. Windows'
+  // tasklist only names the process, and then the process name is all there is.
+  if (/\bserve\b/.test(text)) return true
+  return !/main\.mjs/.test(text)
 }

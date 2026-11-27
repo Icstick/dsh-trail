@@ -29,7 +29,8 @@
   `dsh-trail cache` 看每份多大、多少帧、最后写于何时
 
 **验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
-macOS 只在代码里推断过，没实测。
+macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windows 与 Linux 各一轮
+`serve --detach` → `--status` → `cache` → `--stop`，382 单测 + 8 集成在 C 机上同样全绿。
 
 **还没做**
 - 缓存体积：`assistant-stream` 帧占大头（一次 14 秒跟流写出 2670 条），还没按 attemptId 收敛
@@ -65,7 +66,7 @@ macOS 只在代码里推断过，没实测。
 ## 测试
 
 ```
-npm test          381 个单元测试，不需要 Host
+npm test          382 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
