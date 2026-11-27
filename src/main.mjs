@@ -8,7 +8,8 @@ import process from 'node:process'
 import fs from 'node:fs'
 import { createRpc } from './connect/rpc.mjs'
 import { followSession, openStream } from './connect/stream.mjs'
-import { signCookie, signCookieFromFile, homeDir } from './connect/credentials.mjs'
+import { signCookie, signCookieFromFile, homeDir, credentialsFile } from './connect/credentials.mjs'
+import { bootHost } from './connect/boot.mjs'
 import { loadConfig, resolveHost, cookiePathFor, probeHost, CONFIG_FILE, CONFIG_DIR, sampleConfig } from './config.mjs'
 import { createTunnel } from './connect/tunnel.mjs'
 import { createCli } from './cli/commands.mjs'
@@ -79,7 +80,41 @@ if (cookieFile && !fs.existsSync(cookieFile)) {
   console.error('  远程 Host 用对端的 dsh-attach.mjs cookie 签一个，写到这个路径；本地 Host 不需要 cookie_file。')
   process.exit(1)
 }
-const cookie = cookieFile ? signCookieFromFile(cookieFile) : signCookie(authority)
+// --boot is the one path where this client starts a Host instead of attaching to
+// one. It runs before the cookie is signed: a Host that has never run has not
+// written its credentials yet.
+const bootProfile = flag('--boot')
+let booted = null
+if (bootProfile) {
+  try {
+    booted = bootHost({ profile: bootProfile })
+  } catch (error) {
+    console.error('dsh-trail: ' + (error?.message ?? error))
+    process.exit(1)
+  }
+  process.stdout.write('dsh-trail: 正在启动 ' + booted.describe() + ' …\n')
+  try {
+    await booted.ready(BASE, Number(flag('--boot-timeout') ?? 30) * 1000, probeHost)
+    process.stdout.write('dsh-trail: Host 已在 ' + BASE + ' 应答（pid ' + booted.pid + '）。它不随本进程退出。\n')
+  } catch (error) {
+    console.error('dsh-trail: ' + (error?.message ?? error))
+    process.exit(1)
+  }
+}
+
+let cookie
+try {
+  cookie = cookieFile ? signCookieFromFile(cookieFile) : signCookie(authority)
+} catch (error) {
+  // A machine where dsh has never run has no credentials file. That is a setup
+  // step, not a broken tool: name the file and the command that writes it.
+  console.error('dsh-trail: 读不到 dsh 的凭据。')
+  console.error('  找的是：' + (cookieFile ?? credentialsFile()))
+  console.error('  dsh 启动过一次之后会自己写这份文件；没启动过就先 dsh --profile <名字>，')
+  console.error('  或者用 dsh-trail --boot <profile> 让它先把 Host 起起来。')
+  console.error('  远程 Host 用对端的 dsh-attach.mjs cookie 签一份，再用 --cookie-file 指过去。')
+  process.exit(1)
+}
 const rpc = createRpc({ base: BASE, cookie, authority })
 
 const [command, ...rest] = positional
@@ -115,6 +150,8 @@ function usage() {
   console.log('')
   console.log('  --host <name>            选一个 [[hosts]] 条目')
   console.log('  --probe                  自动探测 2830 / 19387 / 38080')
+  console.log('  --boot <profile>         没有 Host 时先起 dsh --profile <名字>，等它应答再连')
+  console.log('  --cookie-file <path>     用指定的 cookie 文件（远程 Host）')
   console.log('')
   console.log('当前 Host：' + BASE)
 }
@@ -159,8 +196,10 @@ try {
     host: BASE,
     authority,
     tunnel: tunnel ? tunnel.describe() : null,
+    boot: booted ? booted.describe() : null,
     configFile: CONFIG_FILE,
     configError,
+    credentials: cookieFile ?? credentialsFile(),
     hosts: config.hosts.map(host => host.name),
     home: homeDir(),
   }, null, 1))

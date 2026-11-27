@@ -2,7 +2,7 @@
 // the text here; anything this returns false for is a plain prompt.
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
-import { titleOf } from '../render/text.mjs'
+import { titleOf, shortCwd } from '../render/text.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
@@ -10,7 +10,7 @@ const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
  * @returns {Promise<boolean>} true when the text was a command this module handled
  */
 export async function runCommand(text, ctx) {
-  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit } = ctx
+  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId } = ctx
 
   if (text === '/quit' || text === '/exit') { exit(); return true }
 
@@ -19,24 +19,80 @@ export async function runCommand(text, ctx) {
     noteTimer(); redraw(); return true
   }
 
-  if (text === '/model') {
-    const selection = state.projections?.modelSelection
-    const current = selection?.next ?? selection?.lastUsed
-    const usage = state.projections?.tokenUsage
-    const pressure = state.projections?.contextPressure
-    // A panel rather than a status note: the status bar has room for a few
-    // words on the right, and a long note there pushes the identity off the left.
-    const panel = current
-      ? [
-        '模型',
-        '  ' + current.provider + '/' + current.model,
-        '  effort   ' + (current.reasoningEffort ?? '(未设)'),
-        '  输出     ' + (usage?.outputTokens ?? '?') + ' tokens',
-        '  上下文   ' + (pressure?.projectedTokens ?? '?') + ' / ' + (pressure?.contextWindow ?? '?'),
-      ]
-      : ['模型', '  这个会话还没有选过模型']
-    ui.popupOverride = panel
-    extra.note = 'Esc 关闭'
+  if (text === '/model' || text.startsWith('/model ')) {
+    const args = text.slice(6).trim()
+    try {
+      const catalog = await rpc('session/modelCatalog', {})
+      const flat = []
+      for (const group of catalog?.groups ?? []) {
+        for (const model of group.models ?? []) {
+          flat.push({ provider: group.id, model: model.id, name: model.name ?? model.id })
+        }
+      }
+      // Numbering is kept on the ui so /model 2 can refer to what /model listed.
+      ui.modelChoices = flat
+      const selection = state.projections?.modelSelection
+      const current = selection?.next ?? selection?.lastUsed
+      if (!args) {
+        const panel = ['模型（/model <序号> 切换）']
+        flat.forEach((entry, index) => panel.push(
+          '  ' + (index + 1) + '. ' + (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
+        ))
+        if (flat.length === 0) panel.push('  这个 Host 没有可选的模型')
+        const usage = state.projections?.tokenUsage
+        if (usage?.outputTokens !== undefined) panel.push('', '本次输出 ' + usage.outputTokens + ' tokens')
+        ui.popupOverride = panel
+        extra.note = 'Esc 关闭'
+        noteTimer(); redraw(); return true
+      }
+      let pick = null
+      if (/^\d+$/u.test(args)) {
+        pick = flat[Number(args) - 1]
+        if (!pick) throw new Error('没有第 ' + args + ' 个模型')
+      } else {
+        const [provider, model, effort] = args.split(/\s+/u)
+        pick = { provider, model, effort }
+      }
+      const request = { sessionId, provider: pick.provider, model: pick.model }
+      if (pick.effort) request.reasoningEffort = pick.effort
+      const value = await rpc('session/selectModel', { request })
+      const selected = value?.selected ?? {}
+      ui.popupOverride = null
+      extra.note = '模型：' + (selected.provider ?? pick.provider) + '/' + (selected.model ?? pick.model)
+    } catch (error) {
+      extra.note = '模型操作失败：' + String(error?.message ?? error).slice(0, 60)
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/rename' || text.startsWith('/rename ')) {
+    const title = text.slice(7).trim()
+    if (!title) {
+      extra.note = '用法：/rename 新标题'
+    } else {
+      try {
+        const value = await rpc('session/rename', { request: { sessionId, title } })
+        extra.note = '已改名：' + (value?.title ?? title)
+      } catch (error) {
+        extra.note = '改名失败：' + String(error?.message ?? error).slice(0, 60)
+      }
+    }
+    noteTimer(); redraw(); return true
+  }
+
+  if (text === '/fork' || text.startsWith('/fork ')) {
+    const atSeq = Number(text.slice(5).trim())
+    try {
+      const request = { sessionId }
+      if (Number.isFinite(atSeq) && atSeq > 0) request.atSeq = atSeq
+      const value = await rpc('session/fork', { request })
+      if (!value?.sessionId) throw new Error('Host 没有返回新会话 id')
+      // The fork is a new Session: open it in the same pane, where you forked from.
+      openInPane(value.sessionId)
+      extra.note = '已 fork 到 ' + String(value.sessionId).replace('session-', '').slice(0, 8)
+    } catch (error) {
+      extra.note = 'fork 失败：' + String(error?.message ?? error).slice(0, 60)
+    }
     noteTimer(); redraw(); return true
   }
 
@@ -63,10 +119,14 @@ export async function runCommand(text, ctx) {
       const needle = query.toLowerCase()
       const items = (result?.items ?? [])
         .filter(item => !needle || titleOf(item).toLowerCase().includes(needle))
+        // Group by directory: two Sessions with the same title are told apart by
+        // which workspace they belong to, not by their ids.
+        .sort((left, right) => String(left.cwd ?? '').localeCompare(String(right.cwd ?? ''))
+          || (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
         .slice(0, 8)
       ui.completions = items.map(item => ({
-        text: titleOf(item).slice(0, 40),
-        description: String(item.sessionId).replace('session-', '').slice(0, 8),
+        text: titleOf(item).slice(0, 34),
+        description: shortCwd(item.cwd) + ' · ' + String(item.sessionId).replace('session-', '').slice(0, 8),
         replace: '',
         sessionId: item.sessionId,
       }))

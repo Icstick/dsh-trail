@@ -5,21 +5,26 @@ import assert from 'node:assert/strict'
 import { runCommand } from '../src/ui/commands-run.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 
-const setup = (projections = {}, rpcResult = { items: [] }) => {
-  const seen = { redraws: 0, exits: 0, timers: 0 }
+const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
+  const seen = { redraws: 0, exits: 0, timers: 0, opened: [] }
+  const calls = []
   const ctx = {
     state: { projections },
     details: createDetails(),
-    rpc: async () => rpcResult,
+    rpc: async (method, args) => {
+      calls.push({ method, args })
+      return overrides[method] ?? rpcResult
+    },
     ui: { popupOverride: null, completions: [], completionsKind: 'command', completionIndex: 0 },
     extra: { note: '' },
     noteTimer: () => { seen.timers += 1 },
     redraw: () => { seen.redraws += 1 },
-    openInPane: () => () => {},
+    openInPane: id => { seen.opened.push(id) },
     exit: () => { seen.exits += 1 },
     quit: () => { seen.exits += 1 },
+    sessionId: 'session-test',
   }
-  return { ctx, seen }
+  return { ctx, seen, calls }
 }
 
 test('an unknown command is not handled, so it can become a prompt', async () => {
@@ -34,38 +39,100 @@ test('/quit exits', async () => {
   assert.equal(seen.exits, 1)
 })
 
-test('/model shows a panel with provider, model and effort', async () => {
-  const { ctx } = setup({ modelSelection: { lastUsed: { provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'high' } } })
+const catalog = {
+  'session/modelCatalog': {
+    groups: [
+      { id: 'deepseek-official', name: 'DeepSeek API', models: [
+        { id: 'deepseek-flash', name: 'V4.1 Flash' },
+        { id: 'deepseek-pro', name: 'V4.1 Pro' },
+      ] },
+    ],
+  },
+}
+
+test('/model lists the catalogue with numbers and marks the current model', async () => {
+  const { ctx } = setup(
+    { modelSelection: { lastUsed: { provider: 'deepseek-official', model: 'deepseek-flash' } } },
+    {}, catalog,
+  )
   await runCommand('/model', ctx)
   const panel = ctx.ui.popupOverride.join('\n')
-  assert.match(panel, /deepseek\/deepseek-flash/)
-  assert.match(panel, /high/)
+  assert.match(panel, /1\. ● deepseek-official\/deepseek-flash/)
+  assert.match(panel, /2\. ○ deepseek-official\/deepseek-pro/)
+  assert.match(panel, /V4\.1 Pro/)
 })
 
-test('/model prefers the pending selection over the last used one', async () => {
-  const { ctx } = setup({
-    modelSelection: { lastUsed: { provider: 'a', model: 'old' }, next: { provider: 'b', model: 'new' } },
+test('/model <n> selects the nth model of the catalogue', async () => {
+  const { ctx, calls } = setup({}, {}, catalog)
+  await runCommand('/model', ctx)
+  await runCommand('/model 2', ctx)
+  const select = calls.find(call => call.method === 'session/selectModel')
+  assert.deepEqual(select.args.request, {
+    sessionId: 'session-test', provider: 'deepseek-official', model: 'deepseek-pro',
   })
-  await runCommand('/model', ctx)
-  assert.match(ctx.ui.popupOverride.join('\n'), /b\/new/)
+  assert.equal(ctx.ui.popupOverride, null, 'the panel closes once a model is picked')
+  assert.match(ctx.extra.note, /deepseek-pro/)
 })
 
-test('/model includes output tokens and context pressure', async () => {
-  const { ctx } = setup({
-    modelSelection: { lastUsed: { provider: 'p', model: 'm' } },
-    tokenUsage: { outputTokens: 1234 },
-    contextPressure: { projectedTokens: 100, contextWindow: 1000 },
+test('/model provider model effort selects explicitly', async () => {
+  const { ctx, calls } = setup({}, {}, catalog)
+  await runCommand('/model deepseek-official deepseek-pro max', ctx)
+  const select = calls.find(call => call.method === 'session/selectModel')
+  assert.equal(select.args.request.reasoningEffort, 'max')
+})
+
+test('/model reports an index that is not in the catalogue', async () => {
+  const { ctx } = setup({}, {}, catalog)
+  await runCommand('/model 9', ctx)
+  assert.match(ctx.extra.note, /没有第 9 个模型|模型操作失败/)
+})
+
+test('/rename sends the new title and reports what the Host accepted', async () => {
+  const { ctx, calls } = setup({}, {}, {
+    'session/rename': { title: 'renamed by test', seq: 42 },
   })
-  await runCommand('/model', ctx)
-  const panel = ctx.ui.popupOverride.join('\n')
-  assert.match(panel, /1234/)
-  assert.match(panel, /100 \/ 1000/)
+  await runCommand('/rename renamed by test', ctx)
+  const call = calls.find(entry => entry.method === 'session/rename')
+  assert.deepEqual(call.args.request, { sessionId: 'session-test', title: 'renamed by test' })
+  assert.match(ctx.extra.note, /renamed by test/)
 })
 
-test('/model says so when nothing has been selected', async () => {
-  const { ctx } = setup({})
-  await runCommand('/model', ctx)
-  assert.match(ctx.ui.popupOverride.join('\n'), /还没有选过模型/)
+test('/rename without a title explains the usage instead of calling the Host', async () => {
+  const { ctx, calls } = setup()
+  await runCommand('/rename   ', ctx)
+  assert.equal(calls.length, 0)
+  assert.match(ctx.extra.note, /用法/)
+})
+
+test('/fork opens the new session in the pane it came from', async () => {
+  const { ctx, seen, calls } = setup({}, {}, { 'session/fork': { sessionId: 'session-new' } })
+  await runCommand('/fork', ctx)
+  assert.equal(calls.find(call => call.method === 'session/fork').args.request.sessionId, 'session-test')
+  assert.deepEqual(seen.opened, ['session-new'])
+})
+
+test('/fork passes atSeq when one is given', async () => {
+  const { ctx, calls } = setup({}, {}, { 'session/fork': { sessionId: 'session-new' } })
+  await runCommand('/fork 120', ctx)
+  assert.equal(calls.find(call => call.method === 'session/fork').args.request.atSeq, 120)
+})
+
+test('/fork reports a Host refusal without opening anything', async () => {
+  const { ctx, seen } = setup({}, {}, {})
+  ctx.rpc = async () => { throw new Error('session/fork-unavailable') }
+  await runCommand('/fork', ctx)
+  assert.deepEqual(seen.opened, [])
+  assert.match(ctx.extra.note, /fork 失败/)
+})
+
+test('/sessions labels each row with the workspace it belongs to', async () => {
+  const { ctx } = setup({}, { items: [
+    { sessionId: 'session-b', cwd: 'D:\\DSH_workspace', title: 'same title', updatedAt: 2 },
+    { sessionId: 'session-a', cwd: 'D:\\codex_workspace\\dsh-trail', title: 'same title', updatedAt: 1 },
+  ] })
+  await runCommand('/sessions', ctx)
+  assert.match(ctx.ui.completions[0].description, /codex_workspace\/dsh-trail/)
+  assert.match(ctx.ui.completions[1].description, /DSH_workspace/)
 })
 
 test('/trajectory summarises turns, steps and time', async () => {

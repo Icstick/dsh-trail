@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          235 个单元测试，不需要 Host
+npm test          245 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -97,17 +97,17 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 ## 代码结构
 
-3200 行上下 / 40 个文件。每个文件只做一件事；最大的是 `ui/screen.mjs`（267 行）。
+3400 行上下 / 41 个文件。每个文件只做一件事；最大的是 `ui/screen.mjs`（287 行）。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
-| `connect/` | 4 | 239 | RPC（超时与 https）、流、cookie 自签、SSH 隧道 |
+| `connect/` | 5 | 294 | RPC（超时与 https）、流、cookie 自签、SSH 隧道、`--boot` 起 Host |
 | `session/` | 2 | 160 | 事件归约、待应答（审批/提问） |
 | `render/` | 2 | 108 | 纯文本渲染 + 文本小件（`ui`/`cli` 共用） |
-| `ui/` | 23 | 2018 | 全屏视图 |
-| `cli/` | 4 | 238 | 四个入口各自一个文件 |
+| `ui/` | 23 | 2106 | 全屏视图 |
+| `cli/` | 4 | 240 | 四个入口各自一个文件 |
 | `verify/` | 3 | 194 | J1 判据、流式一致性 |
-| 根 | 2 | 289 | `main.mjs`（组装）、`config.mjs` |
+| 根 | 2 | 333 | `main.mjs`（组装）、`config.mjs` |
 
 `ui/` 里按职责分开：
 
@@ -192,3 +192,34 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 - **消息单元**（`history_cell` 那层）：要动 `buildLines` 与 `screen` 的接口，且和「换语言」冲突，单独排期。
 - **前后端分离（daemon）**：断线续传做掉之后，先看还需要不需要「关终端不丢流」。
 - **换语言**：先看类型检查能不能兜住这次的错误类型（三个 P0 全是未定义标识符）。
+## 第二批（2026-11-28 晚）
+
+### 渲染
+
+`Screen.visibleRows` 每帧把整份正文重新折行：2255 条事件的会话实测 **20.8ms/帧**（30fps 预算的 63%）。
+改成按行文本 memo（宽度一变就清）后 **0.72ms/帧**，整帧从 24ms 降到 2.7ms。
+
+### 会话语义（全部对活 Host 验过）
+
+| 命令 | 方法 | 实测 |
+|---|---|---|
+| `/rename <标题>` | `session/rename {sessionId,title}` | 返回 `{title,seq}`，列表里立刻看到新标题 |
+| `/fork [atSeq]` | `session/fork {sessionId,atSeq?}` | 返回 `{sessionId}`，新会话开在原格；空白会话会被拒（`fork-unavailable`，无已完成轮次） |
+| `/model` / `/model <序号>` | `session/modelCatalog` + `session/selectModel` | 目录两条模型，切换返回 `{selected}` |
+| `/sessions` | `session/list` | 每行带 workspace（末两段路径），按 workspace 排序 |
+
+方法签名是从 `app.asar` 里 `dsh-api-session-controller/lib/typert.host.js` 的 JSON Schema 读出来的，
+不是猜的。
+
+### 没有 Host 的时候
+
+- `--boot <profile>`：起 `dsh --profile <名字>` 并轮询到应答；profile 名做了字符校验；child 不随本进程退出。
+- 没有 `.credentials.yaml` 时给的是「先 `dsh --profile` 或 `--boot`」，不再吐 `node:fs` 栈。
+- `dsh --profile desktop` 会被 Electron 独占（实测原话：`managed exclusively by the Electron application`），
+  `tui` 这个 profile 本机不存在——`--boot` 只对 headless 或自建 profile 有用。
+
+### 还没做
+
+- `workspace/create` / `workspace/rename`：方法在，但 schema 不在 session-controller 那份里，要再挖一层。
+- `session/updateQueue`：schema 已拿到（`{sessionId,itemId,action:{kind:'edit'|'remove'|'steer'}}`），没有队列 UI 可操作。
+- 归档：Host 没有 archive/delete/remove（实测 404），只能在 DSH 侧加。

@@ -86,3 +86,23 @@ test('an unknown --host names the hosts it knows and prints no stack', () => {
   assert.match(stderr, /known: local/)
   assert.equal(/\n\s+at /.test(stderr), false, 'no Node stack: ' + stderr)
 })
+test('a machine where dsh never ran gets a setup message, not a stack', () => {
+  const dir = sandbox()
+  const result = run(['list'], { DSH_HOME: path.join(dir, 'never-ran'), DSH_TRAIL_BASE: DEAD_HOST })
+  const stderr = String(result.stderr)
+  assert.equal(result.status, 1)
+  assert.match(stderr, /读不到 dsh 的凭据/)
+  assert.ok(stderr.includes(path.join('never-ran', '.credentials.yaml')), 'it names the file it looked for')
+  assert.equal(/\n\s+at /.test(stderr), false, 'no Node stack: ' + stderr)
+})
+
+test('--boot relays why the Host it started did not come up', () => {
+  const dir = sandbox()
+  const started = Date.now()
+  const result = run(['--cookie-file', cookieFile(dir), '--boot', 'no-such-profile', '--boot-timeout', '5', 'list'], {
+    DSH_TRAIL_BASE: DEAD_HOST,
+  })
+  assert.equal(result.status, 1)
+  assert.match(String(result.stderr), /dsh 退出了|Host 还没在/)
+  assert.ok(Date.now() - started < 30000, 'it gives up instead of waiting forever')
+})

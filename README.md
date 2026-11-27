@@ -83,6 +83,14 @@ npm link            # 之后可以直接敲 dsh-trail
 dsh-trail where     # 显示 Host 地址、配置文件、隧道、凭据来源
 ```
 
+没有 Host 在跑的时候，可以让它顺手起一个（只对非 desktop 的 profile 有效）：
+
+```
+dsh-trail --boot headless list
+```
+
+它跑 `dsh --profile headless`，等不到应答就放弃并说明原因；起起来的 Host **不随本进程退出**。
+
 认证用 `<DSH_HOME>/.credentials.yaml` 里 `client-connection/browser-session` 的密钥
 **离线自签** cookie。不读浏览器、不连网、不写任何东西出来。
 
@@ -132,8 +140,10 @@ dsh-trail init [--force] 写一份配置样例
 |---|---|
 | `/details [类别] [档位]` | 六类内容各自三档 |
 | `/steer` | 插话模式：回车插入当前轮，Esc 退出 |
-| `/sessions [关键词]` | 选会话，Enter 切到当前格 |
-| `/model` | 看 `provider/model · effort · out tokens · ctx` |
+| `/sessions [关键词]` | 选会话，Enter 切到当前格；每行带它所属的 workspace |
+| `/model` | 列出可选模型；`/model <序号>` 切换 |
+| `/rename <标题>` | 改当前会话标题 |
+| `/fork [atSeq]` | 从当前会话分叉，新会话开在同一格 |
 | `/trajectory` | 轮次轨迹与耗时 |
 | `/help` `/quit` | 快捷键 / 退出 |
 
@@ -199,7 +209,7 @@ src/ui/        screen · view · render-events · session-* · sidepanel · them
 src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ```
 
-约 3200 行 / 40 个文件，最大的 `ui/screen.mjs` 267 行。
+约 3400 行 / 41 个文件，最大的 `ui/screen.mjs`。
 
 `src/` 不依赖任何 DSH 内部包，只用 `ws` 和 `smol-toml`——协议是自己实现的：
 
@@ -210,7 +220,7 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          235 个单元测试，不需要 Host
+npm test          245 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

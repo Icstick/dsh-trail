@@ -1,7 +1,7 @@
 // The session picker: a list, arrow keys, Enter to attach.
 import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
-import { titleOf, shortAge } from '../render/text.mjs'
+import { titleOf, shortAge, shortCwd } from '../render/text.mjs'
 
 export const picker = async ({ rpc, open, BASE, list }) => {
   if (!process.stdout.isTTY) { await list(); return }
@@ -11,6 +11,7 @@ export const picker = async ({ rpc, open, BASE, list }) => {
       id: item.sessionId,
       title: titleOf(item),
       running: Boolean(item.running),
+      cwd: shortCwd(item.cwd),
       updatedAt: item.updatedAt,
     }))
     .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
@@ -29,8 +30,9 @@ export const picker = async ({ rpc, open, BASE, list }) => {
       const item = items[cursor]
       const arrow = cursor === index ? '\u25b8 ' : '  '
       const dot = item.running ? '\u25cf ' : '  '
-      const title = item.title.length > 42 ? item.title.slice(0, 41) + '\u2026' : item.title
-      lines.push('  ' + arrow + dot + title.padEnd(44) + shortAge(item.updatedAt))
+      const title = item.title.length > 34 ? item.title.slice(0, 33) + '\u2026' : item.title
+      // The workspace is what tells two identically titled Sessions apart.
+      lines.push('  ' + arrow + dot + title.padEnd(36) + item.cwd.padEnd(30) + shortAge(item.updatedAt))
     }
     screen.draw(lines, { input: '', prompt: '', status: '\u2191\u2193 选择 · Enter 打开 · q 退出' })
   }
@@ -66,4 +68,3 @@ export const picker = async ({ rpc, open, BASE, list }) => {
     process.exit(0)
   }
 }
-

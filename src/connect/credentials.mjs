@@ -12,8 +12,13 @@ export function homeDir() {
   return process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh')
 }
 
+/** Where the Host keeps the secret this client signs cookies with. */
+export function credentialsFile() {
+  return path.join(homeDir(), '.credentials.yaml')
+}
+
 export function signCookie(authority, days = 1) {
-  const file = path.join(homeDir(), '.credentials.yaml')
+  const file = credentialsFile()
   const text = fs.readFileSync(file, 'utf8')
   const match = text.match(/browser-session:[\s\S]*?secret:\s*([A-Za-z0-9_-]+)/)
   if (!match) throw new Error('no client-connection/browser-session secret in ' + file)

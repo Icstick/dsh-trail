@@ -9,6 +9,12 @@ export const titleOf = item => {
   return text || '(untitled)'
 }
 
+/** Last two path segments of a workspace, for a field that has one line. */
+export const shortCwd = cwd => {
+  const parts = String(cwd ?? '').split(/[\\/]+/).filter(Boolean)
+  return parts.slice(-2).join('/') || '?'
+}
+
 /** Compact age: 刚刚 / 12 分钟 / 3 小时 / 2 天. */
 export const shortAge = timestamp => {
   if (!timestamp) return ''
