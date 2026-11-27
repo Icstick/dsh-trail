@@ -34,11 +34,18 @@ test('remove reports whether it removed anything', () => {
   assert.equal(layers.all.length, 0)
 })
 
-test('lines concatenates every layer in push order', () => {
+test('lines concatenates every layer in push order, separated by a blank row', () => {
   const layers = createLayers()
   layers.push({ id: 'a', lines: () => ['a1', 'a2'] })
   layers.push({ id: 'b', lines: () => ['b1'] })
-  assert.deepEqual(layers.lines(), ['a1', 'a2', 'b1'])
+  assert.deepEqual(layers.lines(), ['a1', 'a2', '', 'b1'])
+})
+
+test('an empty layer adds no blank row of its own', () => {
+  const layers = createLayers()
+  layers.push({ id: 'a', lines: () => [] })
+  layers.push({ id: 'b', lines: () => ['b1'] })
+  assert.deepEqual(layers.lines(), ['b1'], 'no leading blank when the first layer is empty')
 })
 
 test('a layer without lines contributes nothing', () => {

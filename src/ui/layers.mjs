@@ -37,6 +37,10 @@ export function createLayers() {
       const out = []
       for (const layer of stack) {
         const produced = layer.lines?.() ?? []
+        if (produced.length === 0) continue
+        // A blank row between panels: three stacked popups running together read
+        // as one block, and the approval card stops looking like a command hint.
+        if (out.length > 0) out.push('')
         for (const line of produced) out.push(line)
       }
       return out

@@ -7,15 +7,20 @@ import process from 'node:process'
 import { LEVELS } from './detail.mjs'
 import { applyCompletion } from './commands.mjs'
 
-export function attachKeys(ctx) {
+/**
+ * @param ctx the view's state and callbacks
+ * @param input where keys come from; process.stdin in production, a fake stream
+ *   in tests. The keymap table, not this module, decides what a key means.
+ */
+export function attachKeys(ctx, input = process.stdin) {
   const {
-    layout, ui, pending, layers, details, bottom, config, isApproval,
+    layout, ui, pending, layers, details, bottom, config, isApproval, keymap,
     answerApproval, answerPending, settlePending, toggleOption,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
     submit, cancel, scrollBy,
   } = ctx
 let pasting = false
-process.stdin.on('data', chunk => {
+input.on('data', chunk => {
   for (const key of chunk.match(/\x1b\[200~|\x1b\[201~|\x1b\[<[0-9;]+[Mm]|\x1b\[[0-9;~]*[A-Za-z~]|[\s\S]/gu) ?? []) {
     if (key === '\u001b[200~') { pasting = true; continue }
     if (key === '\u001b[201~') { pasting = false; continue }
@@ -24,7 +29,10 @@ process.stdin.on('data', chunk => {
       else if (key.charCodeAt(0) >= 0x20) ui.input += key
       refreshCompletions(); redraw(); continue
     }
-    if (key === '\u0004') { restore(); process.exit(0) }
+    // Global bindings come from the keymap table, so [keybindings] in the config
+    // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
+    const global = keymap.resolve(key, 'global')
+    if (global?.action === 'app:quit') { restore(); process.exit(0) }
     if (pending.first) {
       const composerEmpty = ui.input.length === 0
       if (isApproval(pending.first.event)) {
@@ -47,7 +55,7 @@ process.stdin.on('data', chunk => {
     if (config.splitKeys === 'alt' && /\u001b\[1;3[ABCD]/.test(key)) {
       layout.setFocus((layout.focus + 1) % layout.panes.length); continue
     }
-    if (key === '\u0002') { layout.prefix = !layout.prefix; requestRedraw(); continue }
+    if (global?.action === 'app:prefix') { layout.prefix = !layout.prefix; requestRedraw(); continue }
     if (layout.prefix) {
       layout.prefix = false
       if (key === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
@@ -78,7 +86,7 @@ process.stdin.on('data', chunk => {
       requestRedraw()
       continue
     }
-    if (key === '\u000f') {
+    if (global?.action === 'tools:cycle-level') {
       const levels = LEVELS.toolCall
       const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
       details.set('toolCall', next)
@@ -90,7 +98,7 @@ process.stdin.on('data', chunk => {
       onSubmit: () => void submit(),
       onLayerChange: () => { layout.prefix = false },
     })) { refreshCompletions(); redraw(); continue }
-    if (key === '\u0003') {
+    if (global?.action === 'app:cancel') {
       // A5: clear the draft before cancelling the turn.
       if (ui.input.length > 0) { ui.input = ''; refreshCompletions(); redraw(); continue }
       void cancel(); continue
@@ -126,12 +134,18 @@ process.stdin.on('data', chunk => {
       else if (button === 65) scrollBy(-3)
       continue
     }
-    if (key === '\u001b[5~') { scrollBy(10); continue }
-    if (key === '\u001b[6~') { scrollBy(-10); continue }
-    if (key === '\u001b[A') { scrollBy(1); continue }
-    if (key === '\u001b[B') { scrollBy(-1); continue }
-    if (key === '\u001b[F' || key === '\u001b[4~') { layout.panes[layout.focus].scroll = 0; redraw(); continue }
-    if (key === '\u001b[H' || key === '\u001b[1~') { scrollBy(1e9); continue }
+    // Viewport bindings, also from the table: a page key moves ten rows, a line
+    // key moves one, and a config override keeps its own key without losing that.
+    const view = keymap.resolve(key, 'view')
+    if (view) {
+      const page = key === '\u001b[5~' || key === '\u001b[6~'
+      if (view.action === 'scroll:up') { scrollBy(page ? 10 : 1); continue }
+      if (view.action === 'scroll:down') { scrollBy(page ? -10 : -1); continue }
+      if (view.action === 'scroll:top') { scrollBy(1e9); continue }
+      if (view.action === 'scroll:bottom') { layout.panes[layout.focus].scroll = 0; redraw(); continue }
+    }
+    if (key === '\u001b[4~') { layout.panes[layout.focus].scroll = 0; redraw(); continue }
+    if (key === '\u001b[1~') { scrollBy(1e9); continue }
     if (key.charCodeAt(0) < 0x20) continue
     // A slash command already starts with "/"; typing the slash again while the
     // command name is still being typed must not produce "//trajectory".
@@ -142,5 +156,5 @@ process.stdin.on('data', chunk => {
   }
 })
 
-  return () => process.stdin.removeAllListeners('data')
+  return () => input.removeAllListeners('data')
 }

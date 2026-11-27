@@ -57,14 +57,18 @@ export async function* openStream({ base, cookie, endpoint, args, signal }) {
   }
 }
 
-export async function* followSession({ base, cookie, sessionId, maxMessages = 50, assistantStream = true, signal }) {
+/**
+ * @param throughSeq resume point: the Host replays everything after this seq, so
+ *   a dropped stream can be re-opened without losing or duplicating events.
+ */
+export async function* followSession({ base, cookie, sessionId, maxMessages = 50, assistantStream = true, throughSeq = null, signal }) {
   yield* openStream({
     base, cookie, endpoint: 'session/follow', signal,
     args: { request: {
       address: { kind: 'session', sessionId },
       activate: true,
       assistantStream,
-      throughSeq: null,
+      throughSeq,
       maxMessages,
     } },
   })

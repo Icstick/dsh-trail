@@ -8,7 +8,9 @@ import { createSessionState } from '../session/store.mjs'
  * @param options.rpc        rpc function, for session/state queue depth
  * @param options.onUpdate   called whenever this pane changed something visible
  */
-export function createPane({ sessionId, follow, rpc, onUpdate = () => {} }) {
+export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }) {
+  // Injected so tests can run the reconnect loop without real timers.
+  const sleep = wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
   const pane = {
     sessionId,
     state: createSessionState(),
@@ -33,6 +35,7 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {} }) {
     const outcome = pane.state.ingest(frame)
     if (outcome.kind === 'snapshot') {
       pane.extra.connected = true
+      if (pane.extra.note === '重连中…') pane.extra.note = ''
       void refreshQueue()
     }
     if (outcome.kind === 'event') {
@@ -67,19 +70,37 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {} }) {
     }
   }
 
+  /**
+   * Follow the Session and keep following it. A dropped stream is not the end of
+   * the view: reconnect with backoff and resume from the last seq, so a Host
+   * restart costs a status note instead of a restart of the whole client.
+   */
   const start = () => {
+    // Hold this attempt's controller: retarget() installs a fresh one, and the
+    // old loop has to stop on its own signal instead of adopting the new pane's.
+    const controller = pane.controller
     void (async () => {
-      try {
-        for await (const frame of follow({
-          sessionId: pane.sessionId,
-          maxMessages: 200,
-          signal: pane.controller.signal,
-        })) {
-          ingest(frame)
+      let backoff = 250
+      while (!controller.signal.aborted) {
+        try {
+          for await (const frame of follow({
+            sessionId: pane.sessionId,
+            maxMessages: 200,
+            throughSeq: pane.state.cursor >= 0 ? pane.state.cursor : null,
+            signal: controller.signal,
+          })) {
+            ingest(frame)
+            backoff = 250
+          }
+        } catch (error) {
+          if (controller.signal.aborted || error?.name === 'AbortError') break
         }
-      } catch (error) {
-        if (error?.name !== 'AbortError') pane.extra.note = '连接断开'
+        if (controller.signal.aborted) break
+        pane.extra.connected = false
+        pane.extra.note = '重连中…'
         touch()
+        await sleep(backoff)
+        backoff = Math.min(backoff * 2, 10_000)
       }
     })()
   }

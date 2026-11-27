@@ -26,24 +26,35 @@ export function visibleWidth(text) {
   return width
 }
 
-/** Split by display width, keeping escape sequences with the text that follows them. */
+/**
+ * Split by display width, keeping escape sequences with the text that follows
+ * them. The colour in force at a split is repeated at the start of the next
+ * piece: the screen resets every row it writes, so without this a wrapped
+ * coloured line turns default-coloured from its second row on.
+ */
 export function wrap(text, columns) {
   const source = String(text)
   if (columns <= 0) return ['']
   const lines = []
   let current = ''
   let currentWidth = 0
+  let active = ''
   let index = 0
   while (index < source.length) {
     const rest = source.slice(index)
     const escape = rest.match(/^\x1b\[[0-9;?]*[A-Za-z]/)
-    if (escape) { current += escape[0]; index += escape[0].length; continue }
+    if (escape) {
+      current += escape[0]
+      active = /\x1b\[[0-9;]*m$/.test(escape[0]) && /\[00m$/.test(escape[0]) ? '' : active + escape[0]
+      index += escape[0].length
+      continue
+    }
     const code = rest.codePointAt(0)
     const glyph = String.fromCodePoint(code)
     const width = charWidth(code)
     if (currentWidth + width > columns && currentWidth > 0) {
       lines.push(current)
-      current = ''
+      current = active
       currentWidth = 0
     }
     current += glyph

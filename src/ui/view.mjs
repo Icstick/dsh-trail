@@ -5,7 +5,22 @@ import { paletteOf } from './palette.mjs'
 import { renderEvent } from './render-events.mjs'
 import { firstLine } from './text-utils.mjs'
 import { breakpoint } from './responsive.mjs'
-import { visibleWidth } from './width.mjs'
+import { visibleWidth, clipTo, charWidth } from './width.mjs'
+
+/** Keep the tail of a string within a display budget, never splitting a glyph. */
+const tailOf = (text, budget) => {
+  const glyphs = [...String(text)]
+  let out = ''
+  let width = 0
+  const limit = Math.max(1, budget - 2)
+  for (let index = glyphs.length - 1; index >= 0; index -= 1) {
+    const size = charWidth(glyphs[index].codePointAt(0))
+    if (width + size > limit) break
+    out = glyphs[index] + out
+    width += size
+  }
+  return '\u2026 ' + out
+}
 
 
 export function buildLines(state, { width, details, theme }) {
@@ -107,12 +122,14 @@ export function statusBar(state, extra, width = 0) {
   // wider than the terminal (a long note), it is cut from the left so the tail —
   // which is where the newest state lives — stays visible.
   const rightBudget = Math.max(4, width - 8)
-  if (visibleWidth(rightText) > rightBudget) {
-    while (rightText.length > 0 && visibleWidth('… ' + rightText) > rightBudget) rightText = rightText.slice(1)
-    rightText = '… ' + rightText
-  }
+  if (visibleWidth(rightText) > rightBudget) rightText = tailOf(rightText, rightBudget)
   const room = Math.max(4, width - visibleWidth(rightText) - 2)
-  while (leftText.length > 0 && visibleWidth(leftText) > room) leftText = leftText.slice(0, -1)
+  // Drop whole fields rather than characters: "deepseek-flash" cut to "deeps"
+  // reads as corruption, while leaving the model name off reads as "no room".
+  // Connection state and the session id are never dropped.
+  while (left.length > 2 && visibleWidth(left.join(' · ')) > room) left.pop()
+  leftText = left.join(' · ')
+  if (visibleWidth(leftText) > room) leftText = clipTo(leftText, room)
   const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(rightText))
   return leftText + ' '.repeat(gap) + rightText
 }

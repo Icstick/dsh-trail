@@ -50,7 +50,19 @@ export class Screen {
   visibleRows(lines, columns, bodyRows, scroll) {
     const screenLines = []
     for (const line of lines) {
-      for (const piece of wrap(line, columns)) screenLines.push(piece)
+      const pieces = wrap(line, columns)
+      // A wrapped message keeps its left margin: without this the second screen
+      // row of a message starts at column 0 and the transcript looks shredded.
+      const indent = leadingIndent(line, columns)
+      if (pieces.length === 0 || indent === 0) {
+        for (const piece of pieces) screenLines.push(piece)
+        continue
+      }
+      screenLines.push(pieces[0])
+      const narrower = Math.max(1, columns - indent)
+      for (const piece of pieces.slice(1)) {
+        for (const sub of wrap(piece, narrower)) screenLines.push(' '.repeat(indent) + sub)
+      }
     }
     this.wrapRecord = screenLines.length
     const maxScroll = Math.max(0, screenLines.length - bodyRows)
@@ -60,6 +72,26 @@ export class Screen {
     const end = screenLines.length - clamped
     const start = Math.max(0, end - bodyRows)
     return screenLines.slice(start, end)
+  }
+
+  /**
+   * Wrap the popup rows and cap them so the composer can never be pushed off the
+   * screen. A long approval reason used to be cut mid-sentence by clipTo; now it
+   * wraps, and only a stack taller than the screen loses its tail.
+   */
+  layerRows(raw = [], columns, rows, chromeRows, inputExtra = 0) {
+    const cap = Math.max(1, rows - chromeRows - 2 - inputExtra)
+    const out = []
+    let truncated = false
+    for (const line of raw) {
+      if (out.length >= cap) { truncated = true; break }
+      for (const piece of wrap(line, columns)) {
+        if (out.length >= cap) { truncated = true; break }
+        out.push(piece)
+      }
+    }
+    if (truncated && out.length > 0) out[out.length - 1] = '…'
+    return out
   }
 
   /**
@@ -75,6 +107,7 @@ export class Screen {
         input: frame.input, prompt: frame.prompt, composing: frame.composing,
         layerLines: frame.layerLines,
         side: frame.side,
+        align: frame.align,
         // Prefer the assembled status: it carries the key hints and focus marker
         // that the per-pane string does not know about.
         status: frame.status ?? only.status,
@@ -82,7 +115,7 @@ export class Screen {
     }
     if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)
     const { columns, rows } = this.size()
-    const layerLines = frame.layerLines ?? []
+    const layerLines = this.layerRows(frame.layerLines, columns, rows, 2, 0)
     const bodyRows = Math.max(1, rows - 2 - layerLines.length)
     const count = panes.length
     const width = Math.max(12, Math.floor((columns - (count - 1)) / count))
@@ -114,7 +147,7 @@ export class Screen {
   /** Panes stacked top to bottom, separated by a rule. */
   drawStacked(panes, frame = {}) {
     const { columns, rows } = this.size()
-    const layerLines = frame.layerLines ?? []
+    const layerLines = this.layerRows(frame.layerLines, columns, rows, 2, 0)
     const bodyRows = Math.max(1, rows - 2 - layerLines.length)
     const count = panes.length
     const separators = count - 1
@@ -152,11 +185,14 @@ export class Screen {
    */
   draw(lines, frame = {}) {
     const { columns, rows } = this.size()
-    const layerLines = frame.layerLines ?? []
     const typedLines = String(frame.input ?? '').split('\n')
     const inputExtra = Math.max(0, typedLines.length - 1)
     // One row for the rule that separates the transcript from the composer.
-    const bodyRows = Math.max(1, rows - (frame.noRule ? 2 : 3) - layerLines.length - inputExtra)
+    const chrome = frame.noRule ? 2 : 3
+    // Popup rows wrap now, so their height depends on the width: size them first
+    // and give the transcript whatever is left.
+    const layerLines = this.layerRows(frame.layerLines, columns, rows, chrome, inputExtra)
+    const bodyRows = Math.max(1, rows - chrome - layerLines.length - inputExtra)
     // The side panel is pinned to the screen, not to the transcript: it belongs
     // beside whatever rows happen to be visible right now, so it is spliced here
     // after the viewport has been cut, never into the logical line list.
@@ -166,7 +202,10 @@ export class Screen {
     // Short transcripts sit at the bottom of the viewport, the way a terminal
     // does. Leaving them at the top makes a new Session look empty: the text is
     // up there, off the top of what you are looking at.
-    const lead = Math.max(0, bodyRows - window.length)
+    // Callers that already centred their block (the home screen) opt out of the
+    // bottom-align rule; otherwise their padding is applied twice and the block
+    // ends up glued to the bottom of the screen.
+    const lead = frame.align === 'top' ? 0 : Math.max(0, bodyRows - window.length)
     let out = HOME
     for (let index = 0; index < bodyRows; index += 1) {
       const line = index < lead ? '' : (window[index - lead] ?? '')
@@ -200,6 +239,18 @@ export class Screen {
     out += ESC + Math.max(1, cursorRow) + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
     this.stream.write(out)
   }
+}
+
+/** Display cells of the leading indent, capped so a narrow screen still fits. */
+function leadingIndent(text, columns) {
+  const plain = String(text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+  let cells = 0
+  for (const glyph of plain) {
+    if (glyph !== ' ') break
+    cells += 1
+    if (cells >= 8) break
+  }
+  return Math.min(cells, Math.max(0, columns - 12))
 }
 
 function padTo(text, width) {
