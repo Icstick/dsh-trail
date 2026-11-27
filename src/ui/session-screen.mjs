@@ -12,8 +12,18 @@ export function createScreenView(ctx) {
     const width = screen.size().columns
     const visible = split ? panes : [panes[focus]]
     const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length))
+    // A Session with no conversation yet shows a wordmark instead of an empty
+    // transcript, so the first screen is not a blank rectangle.
+    const hasContent = pane => pane.state.events.some(event =>
+      event.type === 'assistant/message' || event.type === 'user/message' || event.type === 'agent/inbox/spliced')
+    const wordmark = width => {
+      const art = ['', '', 'dsh-trail', '\u2500'.repeat(12), 'attach to a running DSH host', '', '直接输入开始新会话']
+      return art.map(line => ' '.repeat(Math.max(0, Math.floor((width - line.length) / 2))) + line)
+    }
     const rendered = visible.map(pane => ({
-      lines: buildLines(pane.state, { width: each, details: details.values, theme }),
+      lines: hasContent(pane)
+        ? buildLines(pane.state, { width: each, details: details.values, theme })
+        : wordmark(each),
       status: statusBar(pane.state, pane.extra, each) + (pane === panes[focus] ? ' \u25c0' : ''),
       scroll: pane.scroll ?? 0,
     }))
