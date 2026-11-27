@@ -223,3 +223,59 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 - `workspace/create` / `workspace/rename`：方法在，但 schema 不在 session-controller 那份里，要再挖一层。
 - `session/updateQueue`：schema 已拿到（`{sessionId,itemId,action:{kind:'edit'|'remove'|'steer'}}`），没有队列 UI 可操作。
 - 归档：Host 没有 archive/delete/remove（实测 404），只能在 DSH 侧加。
+## 第三批（2026-11-28 深夜）：--boot 落地与两条更正
+
+### --boot 实测
+
+用一个独立 home `D:\DSH_workspace\.dsh-tui-test`（profile `tui-test`，web-app 模板）验：
+
+```
+dsh-trail: 正在启动 dsh --profile tui-test --port 28765 --no-open …
+dsh-trail: Host 已在 http://127.0.0.1:28765 应答（pid 39788）。它不随本进程退出。
+```
+
+起 Host、轮询到应答、打印 pid、自己干净退出、子进程继续活着——这四件都验过。
+修掉的两个 Windows 坑：`cmd /c` 会把最外层引号吃掉（要再套一层 + `windowsVerbatimArguments`），
+以及子进程要 `unref`，否则 `--boot … list` 打完表就挂着不退出。
+
+新增 `--boot-command`：PATH 上的 `dsh` 在本机是 `D:\deepseek-harness` 的开发封装（走 tsx），
+不是安装版；直接用它会起不来。错误信息现在会点名是哪个可执行文件。
+
+### 更正 1：归档是有的
+
+之前写「Host 没有 archive/delete/remove（实测 404）」——那只查了 `session/*`。真正的家在
+`@deepseek-ai/dsh-api-workspace-controller`：
+
+| 方法 | 参数 |
+|---|---|
+| `workspace/archiveSession` | `{sessionId, stopActivity?}` |
+| `workspace/unarchiveSession` | `{sessionId}` |
+| `workspace/create` | `{path}` |
+| `workspace/rename` | `{workspaceId, title}` |
+| `workspace/delete` | `{workspaceId}` |
+| `workspace/pinSession` / `unpinSession` | `{sessionId}` |
+| `workspace/insertBefore` / `insertSessionBefore` | 排序用 |
+| `workspace/follow` | 流，baseline 里是 `items[{workspaceId,path,title,sessionIds,createdAt}]` |
+
+所以「归档」不用改 DSH，是客户端没接。
+
+### 更正 2：`dsh web` 的 Host 不认自签 cookie
+
+新起的 web-app Host 对自签 cookie 一律 `401 unauthorized`（无 cookie 也是同一句）。
+原因看得到：web 那条 bundle 里根本没有 `client-connection`（215 个 entry 里没有），
+自签 cookie 是它验的。试过在 tui-test 的 patch 里 `insert` 一个
+`@deepseek-ai/dsh-client-connection`，**仍然是 401**，所以这条也堵死了。
+那条 patch 已还原成 `[]`，并留了注释说明试过什么。
+
+剩下的一条路是 web app 启动时打印的 `/?token=…`：API 客户端要在 `/connect` 换一次，
+换回来的 cookie 才能用。协议还没读。桌面版那个 Host 是另一条路（Electron 自己的服务端），
+所以 dsh-trail 今天能用，靠的是它。
+
+### 全局模型（未落地，schema 已取到）
+
+- 读：`settings/describe` → `namespaces[]`（40 个，含 `agent-default-model`）
+- `agent-default-model` 现值：`{provider:'deepseek-official', model:'deepseek-flash'}`，`applies:'live'`
+- 写：`settings/mutate { ns:'agent-default-model', ops:[{op:'set', path:['provider'], value}, {op:'set', path:['model'], value}] }`
+
+没有落成命令：唯一能安全验证写入的 tui-test Host 上不去（见更正 2），
+而在桌面 Host 上写等于改生产配置。等 token 那条通了再一起做。

@@ -87,7 +87,11 @@ const bootProfile = flag('--boot')
 let booted = null
 if (bootProfile) {
   try {
-    booted = bootHost({ profile: bootProfile })
+    booted = bootHost({
+      profile: bootProfile,
+      port: flag('--boot-port'),
+      command: flag('--boot-command'),
+    })
   } catch (error) {
     console.error('dsh-trail: ' + (error?.message ?? error))
     process.exit(1)
@@ -151,6 +155,8 @@ function usage() {
   console.log('  --host <name>            选一个 [[hosts]] 条目')
   console.log('  --probe                  自动探测 2830 / 19387 / 38080')
   console.log('  --boot <profile>         没有 Host 时先起 dsh --profile <名字>，等它应答再连')
+  console.log('  --boot-port <port>       起 Host 时钉住端口（同时关掉浏览器窗口）')
+  console.log('  --boot-command <path>    用指定的 dsh 去起（PATH 上的可能不是安装版）')
   console.log('  --cookie-file <path>     用指定的 cookie 文件（远程 Host）')
   console.log('')
   console.log('当前 Host：' + BASE)
