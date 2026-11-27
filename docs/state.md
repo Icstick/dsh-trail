@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          276 个单元测试，不需要 Host
+npm test          283 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -384,3 +384,30 @@ dsh-trail: Host 已在 http://127.0.0.1:28765 应答（pid 39788）。它不随�
 
 在 TUI 里连发三条，很可能第三条到达时第一条已经跑完，于是各自成了回合、队列里什么都没留下。
 要看到队列里有东西，得在 turn 还在跑的时候发（或者从外面用脚本灌）。这不是客户端的毛病，是队列本来就短命。
+## 第八批（2026-11-29 凌晨）：@ 补全、工作区排序、steer
+
+### `@` 补全不再要求整行以 @ 开头
+
+原来的判断是 `ui.input.startsWith('@')`，所以「看一下 @src/ma」这种写法根本不弹列表。
+现在取行尾那个 `@词`（`/(^|\s)@([^\s@]*)$/`），补全时保留它前面的文字。
+邮箱 `akari@example` 不会被当成补全目标——`@` 必须在一个词的开头。
+
+### 工作区排序
+
+`/workspace up <n>` / `down <n>` → `workspace/insertBefore {workspaceId, beforeWorkspaceId}`。
+上移 = 把自己插到上一个前面；下移 = 把下一个插到自己前面（同一个方法，两种参数顺序）。
+
+实测（tui-test）：
+
+```
+before: ord-b < ord-a < 验收工作区
+insertBefore(ord-a, ord-b) -> workspaceIds: ord-a < ord-b < 验收工作区
+after : ord-a < ord-b < 验收工作区
+```
+
+返回值里直接带新的 `workspaceIds`，所以顺序变化是看得见的，不靠猜。
+
+### `/queue steer` 的实测
+
+steer 一个排队项之后返回 `{accepted:true}`，队列里那一项从第 1 位移到末尾（其余项前移）。
+也就是说 steer 不是「立刻塞进当前轮然后消失」，而是换了个 placement 继续排在队里。

@@ -10,7 +10,7 @@ export const COMMANDS = [
   { name: '/rename', description: '改当前会话的标题：/rename 新标题' },
   { name: '/new', description: '在指定目录新建会话并开在当前格：/new <目录>' },
   { name: '/archive', description: '把当前会话归档（/unarchive 撤销）' },
-  { name: '/workspace', description: '工作区：<序号> 切过去 · new / rename / delete' },
+  { name: '/workspace', description: '工作区：<序号> 切 · new / rename / delete / up / down' },
   { name: '/queue', description: '看排队；/queue rm|steer|edit <序号>' },
   { name: '/fork', description: '从当前会话分叉出一个新会话（可带 atSeq）' },
   { name: '/trajectory', description: '查看本轮的执行轨迹（turn / step 摘要）' },

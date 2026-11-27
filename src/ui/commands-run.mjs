@@ -178,6 +178,30 @@ export async function runCommand(text, ctx) {
       noteTimer(); redraw(); return true
     }
 
+    if (args === 'up' || args === 'down' || args.startsWith('up ') || args.startsWith('down ')) {
+      const [verb, indexText] = args.split(/\s+/u)
+      const here = pick(indexText)
+      const anchor = verb === 'up' ? items[Number(indexText) - 2] : items[Number(indexText)]
+      if (!here) {
+        extra.note = '用法：/workspace up|down <序号>'
+      } else if (!anchor) {
+        extra.note = verb === 'up' ? '它已经在最上面了' : '它已经在最下面了'
+      } else {
+        try {
+          // insertBefore(a, b) puts a in front of b. Moving up means putting this
+          // one in front of its neighbour; moving down means the neighbour in front.
+          await rpc('workspace/insertBefore', { request: verb === 'up'
+            ? { workspaceId: here.workspaceId, beforeWorkspaceId: anchor.workspaceId }
+            : { workspaceId: anchor.workspaceId, beforeWorkspaceId: here.workspaceId } })
+          extra.note = '已' + (verb === 'up' ? '上移' : '下移') + '：' + here.title
+        } catch (error) {
+          extra.note = '排序失败：' + String(error?.message ?? error).slice(0, 60)
+        }
+      }
+      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      noteTimer(); redraw(); return true
+    }
+
     if (items.length === 0) {
       extra.note = '还没有工作区：/workspace new <目录> 建一个，或者用 /new <目录> 直接开会话'
       noteTimer(); redraw(); return true

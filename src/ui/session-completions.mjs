@@ -5,6 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { completionFor } from './commands.mjs'
 
+/** The `@token` at the end of the composer, or null when there is not one. */
+export function trailingFileToken(input) {
+  const match = /(^|\s)@([^\s@]*)$/u.exec(String(input ?? ''))
+  if (!match) return null
+  return { prefix: input.slice(0, match.index + match[1].length), raw: match[2] }
+}
+
 export function createCompletions(ui) {
   /** `@` paths: list the current directory (and its subdirectories) matching the tail. */
   const fileCompletions = raw => {
@@ -28,9 +35,12 @@ export function createCompletions(ui) {
   }
 
   const refresh = () => {
-    if (ui.input.startsWith('@')) {
+    // An @ token completes wherever it is, not only at the start of the line:
+    // "看一下 @src/ma" is the way people actually reference a file.
+    const token = trailingFileToken(ui.input)
+    if (token) {
       ui.completionsKind = 'file'
-      ui.completions = fileCompletions(ui.input.slice(1))
+      ui.completions = fileCompletions(token.raw).map(item => ({ ...item, replace: token.prefix + item.replace }))
       if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
       return
     }

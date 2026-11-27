@@ -132,7 +132,7 @@ dsh-trail init [--force] 写一份配置样例
 | `Ctrl+U` / `Ctrl+D` | 清空输入 / 退出 |
 | `Ctrl+Z` | 撤销（连续输入算一步） |
 | `PgUp/PgDn` `↑↓` `Home/End` `滚轮` | 滚动（每格独立） |
-| `Tab` `↑↓` `Esc` | 命令补全：补全 / 选 / 收起 |
+| `Tab` `↑↓` `Esc` | 补全：补全 / 选 / 收起。`@` 在句子中间也认，补的是最后那个 `@词` |
 
 ### 命令
 
@@ -148,7 +148,7 @@ dsh-trail init [--force] 写一份配置样例
 | `/fork [atSeq]` | 从当前会话分叉，新会话开在同一格 |
 | `/new [目录]` | 在指定目录新建会话并开在当前格 |
 | `/archive` | 归档当前会话；`/unarchive` 撤销。归档的会话在 `/sessions` 和 resume 里不出现 |
-| `/workspace` | 列出工作区（会话数、归档数）；`<序号>` 切过去，`new <目录>` 建，`rename <序号> <标题>` 改名，`delete <序号> yes` 删（只取消分组，会话和文件都留着） |
+| `/workspace` | 列出工作区（会话数、归档数）；`<序号>` 切过去，`new <目录>` 建，`rename <序号> <标题>` 改名，`up`/`down <序号>` 排序，`delete <序号> yes` 删（只取消分组，会话和文件都留着） |
 | `/queue` | 看排队；`/queue rm|steer|edit <序号>` 删 / 转成插话 / 改写 |
 | `/trajectory` | 轮次轨迹与耗时 |
 | `/help` `/quit` | 快捷键 / 退出 |
@@ -226,7 +226,7 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          276 个单元测试，不需要 Host
+npm test          283 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

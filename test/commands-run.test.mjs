@@ -446,3 +446,40 @@ test('/queue rejects an index that is not there, without calling the Host', asyn
   assert.equal(calls.some(entry => entry.method === 'session/updateQueue'), false)
   assert.match(ctx.extra.note, /没有第 5 条/)
 })
+
+const twoWorkspaces = () => registry([], [
+  { workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: [] },
+  { workspaceId: 'w2', path: 'D:/b', title: 'B', sessionIds: [] },
+])
+
+test('/workspace up moves one in front of its neighbour', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/insertBefore': { value: null } })
+  ctx.workspaces = twoWorkspaces()
+  await runCommand('/workspace up 2', ctx)
+  assert.deepEqual(calls[0].args.request, { workspaceId: 'w2', beforeWorkspaceId: 'w1' })
+  assert.match(ctx.extra.note, /已上移：B/)
+})
+
+test('/workspace down moves one behind its neighbour', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/insertBefore': { value: null } })
+  ctx.workspaces = twoWorkspaces()
+  await runCommand('/workspace down 1', ctx)
+  assert.deepEqual(calls[0].args.request, { workspaceId: 'w2', beforeWorkspaceId: 'w1' })
+  assert.match(ctx.extra.note, /已下移：A/)
+})
+
+test('/workspace up at the top does nothing and says why', async () => {
+  const { ctx, calls } = setup()
+  ctx.workspaces = twoWorkspaces()
+  await runCommand('/workspace up 1', ctx)
+  assert.equal(calls.length, 0)
+  assert.match(ctx.extra.note, /已经在最上面/)
+})
+
+test('/workspace down at the bottom does nothing and says why', async () => {
+  const { ctx, calls } = setup()
+  ctx.workspaces = twoWorkspaces()
+  await runCommand('/workspace down 2', ctx)
+  assert.equal(calls.length, 0)
+  assert.match(ctx.extra.note, /已经在最下面/)
+})
