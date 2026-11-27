@@ -63,7 +63,7 @@ let resolvedBase = BASE_FROM_ENV ?? hostEntry.base ?? config.base
 if (argv.includes('--probe')) {
   const found = await probeHost()
   if (!found) {
-    console.error('dsh-trail: 没有 Host 应答（试过 2830 / 19387 / 38080）')
+    console.error('dsh-trail: 没有 Host 应答（试过 2830 / 19387 / 38080，以及本机由 node / dsh 持有的监听端口）')
     process.exit(1)
   }
   resolvedBase = found
@@ -192,7 +192,7 @@ function usage() {
   console.log('  dsh-trail init [--force] 写一份配置样例')
   console.log('')
   console.log('  --host <name>            选一个 [[hosts]] 条目')
-  console.log('  --probe                  自动探测 2830 / 19387 / 38080')
+  console.log('  --probe                  自动探测：先试 2830 / 19387 / 38080，再扫本机 Host 类进程的监听端口')
   console.log('  --boot <profile>         没有 Host 时先起 dsh --profile <名字>，等它应答再连')
   console.log('  --boot-port <port>       起 Host 时钉住端口（同时关掉浏览器窗口）')
   console.log('  --boot-command <path>    用指定的 dsh 去起（PATH 上的可能不是安装版）')

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parse } from 'smol-toml'
+import { DOCUMENTED_PORTS, listenerPorts, probeCandidates } from './connect/probe.mjs'
 
 export const CONFIG_DIR = path.join(os.homedir(), '.dsh-trail')
 /**
@@ -29,16 +30,22 @@ const DEFAULTS = {
   keybindings: {},
 }
 
-/** Walk the documented probe order until a Host answers. */
-export async function probeHost(candidates = ['http://127.0.0.1:2830', 'http://127.0.0.1:19387', 'http://127.0.0.1:38080']) {
-  for (const base of candidates) {
-    try {
-      const url = new URL('/api/session/list', base)
-      const response = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(1200) })
-      if (response.status !== 404) return base
-    } catch { /* next candidate */ }
-  }
-  return null
+/**
+ * Walk the documented ports, then — only when the caller did not name its own
+ * candidates — whatever else is listening on loopback. The desktop app picks a
+ * random port, so the second half is the only way to find it; a caller that asks
+ * about one specific Host (`--boot` waiting for it) must not trigger a scan.
+ */
+export async function probeHost(candidates, options = {}) {
+  const bases = candidates ?? DOCUMENTED_PORTS.map(port => 'http://127.0.0.1:' + port)
+  const scan = options.scan ?? candidates === undefined
+  const found = await probeCandidates(bases, options)
+  if (found || !scan) return found
+  const known = new Set(bases)
+  const rest = listenerPorts(options)
+    .map(port => 'http://127.0.0.1:' + port)
+    .filter(base => !known.has(base))
+  return probeCandidates(rest, options)
 }
 
 export function loadConfig() {

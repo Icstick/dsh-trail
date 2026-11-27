@@ -33,7 +33,7 @@
 
 **验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
 macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windows 与 Linux 各一轮
-`serve --detach` → `--status` → `cache` → `--stop`，382 单测 + 8 集成在 C 机上同样全绿。
+`serve --detach` → `--status` → `cache` → `--stop`，390 单测 + 8 集成在 C 机上同样全绿。
 
 **还没做**
 - 没有：能想到的都做完了。下面「已知缺口」里的是外部限制或设计取舍，不是待办
@@ -55,6 +55,24 @@ macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windo
 | journal 与 Web 一致 | J1：两条独立连接 1595 条事件 seq/hash/cursor 全同 |
 | 撤销 / Ctrl+C / `/quit` / 补全回车 | 真 PTY 逐项验过 |
 
+## `--probe` 的安全边界（2026-11-27）
+
+`--probe` 现在先试 2830 / 19387 / 38080，再枚举本机 loopback 上**由 Host 类进程持有**的监听端口
+（`node` / `dsh` / `DeepSeek Harness`），逐个发一次 `GET /api/session/list`，判据是「401 且 body 恰好是
+`unauthorized`」。桌面版用随机端口（实测 63977），这是唯一的发现方式。
+
+**三条硬约束**（写在 `src/connect/probe.mjs` 顶部）：探针不带任何 cookie、只发 GET、只连 loopback。
+
+存在的风险，**已注明、暂不解决**：
+
+| 风险 | 现状 | 为什么先不解决 |
+|---|---|---|
+| 误判：陌生服务也返回 401 + `unauthorized` | 加进程过滤前，本机 65 个监听端口里有 Antigravity 的 `language_server` 正是这样，会抢在真 Host 之前命中 | 已用进程过滤 + 严格判据压到很低，但理论上仍非零；彻底解决要 Host 提供一个可鉴别的握手，客户端单方面做不到 |
+| 探测行为本身像端口扫描 | 过滤后本机只剩 3 个候选；每波 8 个并发、每个 800ms 超时 | 属于「发现 Host」这件事的固有成本；企业 EDR 可能报告，本机 loopback 上通常不拦 |
+| TOCTOU：探测通过到真正连接之间端口易主 | 窗口在毫秒级 | 要消除得靠连接时的双向校验，代价大于收益 |
+
+凭据本身不在这条链路上：cookie 只在确定 Host 之后、连那个地址时才签，探针阶段一个字节都不发。
+
 ## 已知缺口
 
 | 项 | 影响 | 备注 |
@@ -62,13 +80,13 @@ macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windo
 | 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，单测仍可跑 |
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
-| `--probe` 只认三个固定端口 | DSH 桌面版用随机端口时要手填 `DSH_TRAIL_BASE` | 探 2830 / 19387 / 38080（2026-11-27 实测 Host 在 63977，探不到） |
+
 | 复制依赖终端支持 OSC52 | 不支持的终端里 `/copy` 静默失败 | 兜底是 `dsh-trail copy <id> [seq]` 打到 stdout，接 `clip` / `pbcopy` / `xclip` |
 
 ## 测试
 
 ```
-npm test          382 个单元测试，不需要 Host
+npm test          390 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -109,6 +127,7 @@ npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 | `replay` | 回放顺序、窗口从最后 snapshot 起、missing 时纯透传、不破坏 seq 去重 |
 | `serve` | 一会话一 relay、启动时压缩、同错误不刷屏、stop 干净 |
 | `cache-cli` | 目录不存在 / 空 / 有内容 / 半截行 / 过滤 |
+| `probe` | 只留 Host 类进程的端口、特权端口与非 loopback 丢弃、401+`unauthorized` 才算 Host、按波次探测 |
 | `service` | pid 文件读写、裸数字兼容、只认 node 进程、Linux 命令行更严 |
 | `integration` | session/list、404、follow、事件流、无效 cookie、serve 真写缓存、回放+续传无重复 |
 

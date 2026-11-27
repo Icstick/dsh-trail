@@ -283,7 +283,8 @@ ssh_local_port = 13080
 # error = "line"           # line / full
 ```
 
-`--host <名字>` 选条目，`--probe` 自动探 2830 / 19387 / 38080，
+`--host <名字>` 选条目，`--probe` 自动探 2830 / 19387 / 38080、以及本机由 node / dsh 持有的监听端口
+（桌面版用随机端口，只能这样找；安全边界见 [docs/state.md](docs/state.md)），
 `DSH_TRAIL_CONFIG` 换配置文件（旧名 `DSH_TUI_CONFIG` 也认）。
 
 远程 cookie 由对端的 `dsh-attach.mjs cookie` 签，落到本地文件即可——**别贴进命令行**。
@@ -313,7 +314,7 @@ workspace 与 queue 各自成模块）。
 ## 测试
 
 ```
-npm test          382 个单元测试，不需要 Host
+npm test          390 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
