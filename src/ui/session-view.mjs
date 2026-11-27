@@ -20,7 +20,7 @@ import { createCompletions } from './session-completions.mjs'
 import { startWorkspaces } from './workspaces.mjs'
 import { createListLayer } from './list-layer.mjs'
 import { completionLines } from './view.mjs'
-export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream }) {
+export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream, digest = null }) {
   if (!sessionId) throw new Error('open needs a sessionId')
   if (!process.stdout.isTTY) throw new Error('open needs a real terminal; use tail when piping')
   const pending = createPending()
@@ -44,6 +44,9 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   let prefix = false
   let state = panes[0].state
   let extra = panes[0].extra
+  // What happened while nothing was watching, from the cache: shown once, and
+  // replaced by the next note the reader's own actions raise.
+  if (digest) extra.note = digest
   const ui = {
     input: '', steer: false, clientId: null, completions: [], completionIndex: 0,
     // editing: a queued item's id while the composer is borrowed to rewrite it.

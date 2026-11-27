@@ -29,7 +29,8 @@
 - 断流自动重连并从 `seq` 续传（会话与工作区两路）
 - **常驻缓存**：`dsh-trail serve --session <id>` 跟会话并把帧写进 `~/.dsh-trail/cache/`，
   `open` 时先回放再续传（离开期间的事还在）；同一错误连续 5 次就停下来报，不刷屏；
-  `dsh-trail cache` 看每份多大、多少帧、最后写于何时
+  `dsh-trail cache` 看每份多大、多少帧、最后写于何时；`serve --recent 5` 不用逐个列会话；
+  重开时状态栏给一行「离开 2 小时：4 个回合 · 37 次工具调用 · 3 次失败」（没有内容就不说）
 
 **验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
 macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windows 与 Linux 各一轮
@@ -86,7 +87,7 @@ macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windo
 ## 测试
 
 ```
-npm test          390 个单元测试，不需要 Host
+npm test          394 个单元测试，不需要 Host
 npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
 ```
 

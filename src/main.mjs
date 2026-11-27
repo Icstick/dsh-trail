@@ -18,6 +18,8 @@ import { spawn } from 'node:child_process'
 import { pidFile, readPid, writePid, clearPid, looksLikeServe, describeProcess } from './daemon/service.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { withReplay } from './daemon/replay.mjs'
+import { cacheDigest, digestLine } from './daemon/digest.mjs'
+import { cachePath } from './daemon/cache.mjs'
 import { serve } from './daemon/serve.mjs'
 
 const argv = process.argv.slice(2)
@@ -199,6 +201,7 @@ function usage() {
   console.log('  --cookie-file <path>     用指定的 cookie 文件（远程 Host）')
   console.log('  --cache-dir <path>       serve 的缓存目录，也是 open 回放读的地方（默认 ~/.dsh-trail/cache）')
   console.log('  --max-messages <n>       serve 每次跟流的窗口（消息数），默认 50：窗口是 snapshot 的大小，缓存自己会往后累积')
+  console.log('  --recent <n>             不用逐个列 --session：跟最近更新的 n 个会话（子代理会话除外）')
   console.log('')
   console.log('当前 Host：' + BASE)
 }
@@ -237,7 +240,10 @@ const open = async (id, secondId, initialPrompt) => {
     process.exitCode = 1
     return
   }
-  await openSession({ sessionId: id, secondId, initialPrompt, BASE, cookie, rpc, config, followSession: replayFollow, openStream })
+  // The cache already knows what happened while the terminal was closed; say it
+  // once at the top of the session instead of making the reader scroll for it.
+  const digest = digestLine(cacheDigest(cachePath(CACHE_ROOT, id)))
+  await openSession({ sessionId: id, secondId, initialPrompt, BASE, cookie, rpc, config, followSession: replayFollow, openStream, digest })
 }
 /**
  * Stay attached to one or more Sessions and keep their caches fed. Runs in the
@@ -274,8 +280,9 @@ const runServe = async ids => {
     console.log('已让 pid ' + record.pid + ' 停下。')
     return
   }
-  if (ids.length === 0) {
-    console.error('dsh-trail: serve 需要至少一个 --session <id>。')
+  const recent = Number(flag('--recent') ?? 0)
+  if (ids.length === 0 && !(Number.isInteger(recent) && recent > 0)) {
+    console.error('dsh-trail: serve 需要至少一个 --session <id>，或者 --recent <n>。')
     console.error('  用 dsh-trail list 看现有会话。')
     process.exitCode = 1
     return
@@ -288,6 +295,22 @@ const runServe = async ids => {
     console.error('  ' + String(error?.message ?? error).slice(0, 120))
     process.exitCode = 1
     return
+  }
+  // --recent is the shorthand for "the Sessions I would have opened anyway": most
+  // recently updated first, subagent Sessions left out (they cannot be followed by
+  // bare id at all).
+  if (ids.length === 0) {
+    const top = (listed?.items ?? [])
+      .filter(item => item.origin !== 'subagent')
+      .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      .slice(0, recent)
+    ids = top.map(item => item.sessionId)
+    if (ids.length === 0) {
+      console.error('dsh-trail: Host 没有可跟的会话。')
+      process.exitCode = 1
+      return
+    }
+    console.log('跟最近 ' + ids.length + ' 个会话：' + ids.map(id => String(id).replace(/^session-/, '').slice(0, 8)).join(' '))
   }
   const known = new Set((listed?.items ?? []).map(item => item.sessionId))
   const unknown = ids.filter(id => !known.has(id))
