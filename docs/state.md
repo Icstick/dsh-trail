@@ -1,4 +1,4 @@
-# 当前状态（2026-11-27 · v0.1.0）
+# 当前状态（2026-11-28 · v0.1.0）
 
 `D:/DSH_workspace/project/dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
@@ -31,7 +31,7 @@
 ## 测试
 
 ```
-npm test          206 个单元测试，不需要 Host
+npm test          234 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
@@ -55,7 +55,13 @@ npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 | `session-completions` | `@` 路径、`/` 命令、索引复位 |
 | `edge` | 空会话、超长行、一列终端、畸形帧 |
 | `config` | 配置路径、两个环境变量名 |
-| `theme` | 四个预设、覆盖、空值关色 |
+| `theme` | 四个预设、覆盖、空值关色（含渲染层） |
+| `cli` | 非 TTY 回落、坏配置、未知 host、`where` 仍可诊断 |
+| `session-keys` | 前缀键与滚动键走键位表、配置覆盖生效、Ctrl+C 三级 |
+| `pane` | 断流重连与 `throughSeq` 续传、stop、retarget |
+| `session-events` | ready 取 clientId、只有提问与审批进待答栈 |
+| `session-actions` | `/quit` 还原终端并退出、发送失败还原草稿 |
+| `rpc` | Host 不回包时超时，不冻界面 |
 | `integration` | session/list、404、follow、事件流、无效 cookie |
 
 写测试的过程里修掉了三个真 bug：
@@ -91,17 +97,17 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 ## 代码结构
 
-3000 行上下 / 40 个文件。每个文件只做一件事；最大的已经不超过 210 行。
+3200 行上下 / 40 个文件。每个文件只做一件事；最大的是 `ui/screen.mjs`（267 行）。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
-| `connect/` | 4 | 224 | RPC、流、cookie 自签、SSH 隧道 |
-| `session/` | 2 | 157 | 事件归约、待应答（审批/提问） |
-| `render/` | 1 | 67 | 纯文本渲染（`tail` 用） |
-| `ui/` | 19 | 1759 | 全屏视图 |
-| `cli/` | 5 | 248 | 四个入口各自一个文件 |
+| `connect/` | 4 | 239 | RPC（超时与 https）、流、cookie 自签、SSH 隧道 |
+| `session/` | 2 | 160 | 事件归约、待应答（审批/提问） |
+| `render/` | 2 | 108 | 纯文本渲染 + 文本小件（`ui`/`cli` 共用） |
+| `ui/` | 23 | 2018 | 全屏视图 |
+| `cli/` | 4 | 238 | 四个入口各自一个文件 |
 | `verify/` | 3 | 194 | J1 判据、流式一致性 |
-| 根 | 2 | 236 | `main.mjs`（组装）、`config.mjs` |
+| 根 | 2 | 289 | `main.mjs`（组装）、`config.mjs` |
 
 `ui/` 里按职责分开：
 
@@ -118,7 +124,8 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 | `session-events.mjs` | 28 | Host 事件流 |
 | `session-completions.mjs` | 44 | `@` 路径与 `/` 命令补全 |
 | `palette.mjs` | 24 | 颜色角色 |
-| `text-utils.mjs` | 23 | firstLine / clip / toolSummary |
+| ~~`text-utils.mjs`~~ | — | 已搬到 `render/text-utils.mjs`，`ui` 与 `cli` 共用一份 |
+| ~~`layout.mjs`~~ | — | 已删：零调用者，`session-view` 用的是自己的布局状态 |
 
 `cli/` 里：`home.mjs`（居中输入框，95）、`picker.mjs`（会话列表，63）、
 `plain.mjs`（list/tail，60）、`shared.mjs`（15）、`commands.mjs`（组装，15）。
@@ -143,3 +150,45 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 
 `approval/asked` / `approval/decided` 原本没有渲染分支，整段历史被静默丢弃。
 现在会显示，且决定带工具名（0b577c5 / a050475）。
+## 修复轮（2026-11-28）
+
+一轮以实测为准的修复，234 个单测全绿、6 个集成测试对着活 Host 全绿。
+
+### P0（都已修，都有回归测试）
+
+| 问题 | 证据 | 现在 |
+|---|---|---|
+| 非 TTY 崩 `list is not defined` | `echo \| node src/main.mjs` | `cli.test.mjs` 四条，起真二进制跑 |
+| 首页 `/sessions` 崩 `picker is not defined` | 真 PTY 输入后即退 | 补 import 与依赖注入 |
+| `/quit` 不退，进程留着 | 真 PTY：pid 前后都在 | `restore(); process.exit(0)` |
+| 坏配置静默回落默认 Host | `base = = 'oops'` 报「连不上 Host」 | 报配置错并退出，`where` 仍可诊断 |
+| `--host` 未知名字抛 Node 栈 | `--host nope` | 一行人话 + 已知 host 列表 |
+| `eventsAbort` 未定义 | 异常退出路径才炸 | 接住 `startEvents` 的返回值 |
+
+### 行为修复
+
+- **键位表接真**：`app:prefix` / `app:quit` / `app:cancel` / `tools:cycle-level` / `scroll:*`
+  全部走 `keymap.resolve`，配置 `[keybindings]` 真正生效（`session-keys.test.mjs` 七条）。
+- **断线续传**：断流后退避重连，并用 `session/follow` 的 `throughSeq` 从最后 `seq` 续传；
+  `pane` 记住自己那次的 AbortController，`retarget` 不会让旧循环接上新 pane（`pane.test.mjs`）。
+- **折行不再丢色、续行保留左缩进**；**弹层换行不裁**（审批理由不再断在半句）；**层与层之间空一行**。
+- **状态栏按字段降级**（不再出现 `deeps`），**代理对不会被切断**。
+- **首页居中**（`align: 'top'`，以前被底部对齐推到底边）。
+- **`📎 tool-call` 噪声去掉**（39/39 重复），**`tool/ptc-dispatch` 内层调用开始显示**，
+  **`job/settled` 带上 label**。
+- **`theme = { role = "" }` 真的关色**（渲染层也认，不只是 `paint()`）。
+- **RPC 超时 15s**、**https 支持**、**未知帧忽略**、**journal 版本不一致时明说一次**。
+- **`/details` 改成面板**，长答案不再挤在状态栏里被截断。
+- **环境变量认新名**：`DSH_TRAIL_BASE` / `DSH_TRAIL_COOKIE_FILE`（旧名仍有效）。
+
+### 结构清理
+
+`ui/layout.mjs`（零调用）删除；`text-utils.mjs` 移到 `render/` 一份共用；
+`loadOlder` 两份合一（`pane` 留一份）；`padTo`/`titleOf`/`shortAge`/`toolSummary` 各留一份；
+9 个无人使用的导出清掉；`keymap` 里 `? spec : spec` 的三元删除。
+
+### 明确没做
+
+- **消息单元**（`history_cell` 那层）：要动 `buildLines` 与 `screen` 的接口，且和「换语言」冲突，单独排期。
+- **前后端分离（daemon）**：断线续传做掉之后，先看还需要不需要「关终端不丢流」。
+- **换语言**：先看类型检查能不能兜住这次的错误类型（三个 P0 全是未定义标识符）。

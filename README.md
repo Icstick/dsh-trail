@@ -140,6 +140,9 @@ dsh-trail init [--force] 写一份配置样例
 审批和提问会直接弹在输入行上方：提问用数字选、Enter 提交；审批按 `y` 允许一次、
 `n` 拒绝、`Esc` 交给别的客户端。
 
+连接断掉不用管：每个格会自己退避重连，并从断开处那个 `seq` 续传——Host 重启一次，
+视图接着用，不丢也不重。
+
 ### 配置
 
 `~/.dsh-trail/config.toml`（`dsh-trail init` 生成样例）：
@@ -169,6 +172,7 @@ ssh_local_port = 13080
 # splitKeys = "tmux"
 
 # 键位覆盖：动作 = 按键规格（写 null 解绑）
+# 前缀、退出、取消、翻页都走这张表，改了就是改了
 # [keybindings]
 # "app:prefix" = "ctrl+t"
 
@@ -195,7 +199,7 @@ src/ui/        screen · view · render-events · session-* · sidepanel · them
 src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ```
 
-约 3000 行 / 42 个文件，最大的不超过 210 行。
+约 3200 行 / 40 个文件，最大的 `ui/screen.mjs` 267 行。
 
 `src/` 不依赖任何 DSH 内部包，只用 `ws` 和 `smol-toml`——协议是自己实现的：
 
@@ -206,12 +210,14 @@ src/verify/    j1（两条连接对拍）· stream2（流式拼接 == 落盘）
 ## 测试
 
 ```
-npm test          206 个单元测试，不需要 Host
+npm test          234 个单元测试，不需要 Host
 npm run test:live 6 个集成测试，需要 DSH_TRAIL_BASE
 ```
 
 单元测试覆盖宽度计算、Markdown、键位表、补全、层栈、事件归约、撤销、渲染分类、主题、
 响应式断点、侧栏，外加边界用例（空会话、5000 字符单行、一列终端、畸形帧）。
+另有四类起真进程的测试：`cli` 起二进制验非 TTY / 坏配置 / 未知 host，`session-keys` 用假
+stdin 验键位真的走键位表，`pane` 验断流重连与续传，`rpc` 验 Host 不回包时超时。
 
 Windows 和 Linux 都跑过，同样全绿。
 

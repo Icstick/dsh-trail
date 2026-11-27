@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Screen } from './screen.mjs'
 import { createPending, pendingLines, isApproval } from '../session/pending.mjs'
-import { createDetails, CATEGORIES, LEVELS } from './detail.mjs'
+import { createDetails } from './detail.mjs'
 import { createTheme } from './theme.mjs'
 import { createLayers } from './layers.mjs'
 import { createKeymap } from './keymap.mjs'
@@ -16,8 +16,6 @@ import { createScreenView } from './session-screen.mjs'
 import { startEvents } from './session-events.mjs'
 import { attachKeys } from './session-keys.mjs'
 import { createActions } from './session-actions.mjs'
-import { runCommand } from './commands-run.mjs'
-import { applyCompletion } from './commands.mjs'
 import { createCompletions } from './session-completions.mjs'
 import { completionLines } from './view.mjs'
 export async function openSession({ sessionId, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream }) {
@@ -170,11 +168,11 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
   process.stdin.setRawMode(true)
   process.stdin.resume()
   process.stdin.setEncoding('utf8')
-  const { loadOlder, scrollBy } = createScrolling({
-    rpc, panes, screen,
+  const { scrollBy } = createScrolling({
+    panes, screen,
     getFocus: () => focus,
     isSplit: () => split,
-    redraw, requestRedraw,
+    redraw,
   })
 
   const toggleOption = index => {

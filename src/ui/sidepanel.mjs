@@ -1,14 +1,8 @@
 // The right-hand panel, shown only at the wide breakpoint. It holds the
 // numbers you want to glance at rather than read: how full the context is,
 // which model is answering, how big the Session is.
-import { visibleWidth, clipTo } from './width.mjs'
+import { visibleWidth } from './width.mjs'
 import { breakpoint, sidePanelWidth } from './responsive.mjs'
-
-/** Pad to a display width, never past it; a wide glyph that would straddle is cut. */
-const padTo = (text, width) => {
-  const clipped = clipTo(String(text ?? ''), width)
-  return clipped + ' '.repeat(Math.max(0, width - visibleWidth(clipped)))
-}
 
 const bar = (percent, cells) => {
   const filled = Math.max(0, Math.min(cells, Math.round((percent / 100) * cells)))
@@ -51,16 +45,6 @@ export function sidePanel(state, extra = {}, columns = 0) {
   if (state.hasMore) field('history', '更多可加载')
 
   return { body: rows, width }
-}
-
-/** Splice the panel onto each body row, separated by a rule. */
-export function withSidePanel(lines, panel, bodyWidth) {
-  if (!panel) return lines
-  return lines.map((line, index) => {
-    const cell = padTo(line, bodyWidth)
-    const side = panel.body[index] ?? ''
-    return cell + '\u2502' + padTo(side, panel.width - 1)
-  })
 }
 
 /** Total columns a pane needs when the panel is showing. */

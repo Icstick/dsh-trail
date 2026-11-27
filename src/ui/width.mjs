@@ -65,6 +65,14 @@ export function wrap(text, columns) {
   return lines
 }
 
+/** Pad to a display width using the same width table, or clip when it is wider. */
+export function padTo(text, width) {
+  const visible = visibleWidth(text)
+  if (visible === width) return text
+  if (visible > width) return clipTo(text, width)
+  return text + ' '.repeat(width - visible)
+}
+
 export function clipTo(text, columns) {
   let width = 0
   let out = ''

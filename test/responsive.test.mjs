@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { breakpoint, isNarrow, isWide, sidePanelWidth, BREAKPOINTS } from '../src/ui/responsive.mjs'
+import { breakpoint, isWide, sidePanelWidth, BREAKPOINTS } from '../src/ui/responsive.mjs'
 import { statusBar } from '../src/ui/view.mjs'
 
 const state = () => ({
@@ -29,10 +29,9 @@ test('a missing or silly width is narrow', () => {
 })
 
 test('the helpers agree with breakpoint', () => {
-  assert.equal(isNarrow(40), true)
-  assert.equal(isWide(40), false)
+  assert.equal(isWide(40), breakpoint(40) === 'wide')
   assert.equal(isWide(160), true)
-  assert.equal(isNarrow(160), false)
+  assert.equal(breakpoint(160), 'wide')
 })
 
 test('the side panel only exists at the wide breakpoint', () => {

@@ -91,11 +91,8 @@ export function createKeymap(overrides = {}) {
       const spec = Object.hasOwn(overrides, action) ? overrides[action] : binding.keys[0]
       if (!spec) { specOf.delete(action); continue }
       specOf.set(action, spec)
-      for (const key of binding.keys) {
-        // first binding for a key wins; later ones are the alternates we still want
-        const parsed = parseKey(action === 'app:quit' ? spec : spec)
-        remember(parsed, { action, context: binding.context })
-      }
+      // first binding for a key wins; later ones are the alternates handled below
+      remember(parseKey(spec), { action, context: binding.context })
     }
     // alternate keys (pgup as a second for scroll:up) keep their default specs
     for (const [action, binding] of Object.entries(DEFAULT_BINDINGS)) {

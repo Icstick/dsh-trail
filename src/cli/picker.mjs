@@ -1,7 +1,7 @@
 // The session picker: a list, arrow keys, Enter to attach.
 import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
-import { titleOf, shortAge } from './shared.mjs'
+import { titleOf, shortAge } from '../render/text.mjs'
 
 export const picker = async ({ rpc, open, BASE, list }) => {
   if (!process.stdout.isTTY) { await list(); return }

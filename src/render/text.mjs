@@ -1,19 +1,26 @@
 // Plain-text rendering: the same shape the full-screen view will draw, before any chrome.
 import { blocksOf } from '../session/store.mjs'
+import { clip, toolSummary } from './text-utils.mjs'
 
-const clip = (text, max) => {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
-  return flat.length > max ? flat.slice(0, max - 1) + '…' : flat
+/** Title of a session list item, whatever shape the projections put it in. */
+export const titleOf = item => {
+  const raw = item.projections?.values?.title
+  const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
+  return text || '(untitled)'
 }
 
-function toolLine(name, args) {
-  let summary = ''
-  try {
-    const parsed = typeof args === 'string' ? JSON.parse(args) : args
-    summary = parsed?.description ?? parsed?.command ?? parsed?.path ?? parsed?.query ?? ''
-  } catch { summary = String(args ?? '').slice(0, 60) }
-  return '  ⚙ ' + name + (summary ? ' · ' + clip(summary, 80) : '')
+/** Compact age: 刚刚 / 12 分钟 / 3 小时 / 2 天. */
+export const shortAge = timestamp => {
+  if (!timestamp) return ''
+  const minutes = Math.floor((Date.now() - timestamp) / 60000)
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return minutes + ' 分钟'
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return hours + ' 小时'
+  return Math.floor(hours / 24) + ' 天'
 }
+
+const toolLine = (name, args) => '  ⚙ ' + toolSummary({ name, arguments: args })
 
 export function renderEvent(event, details = 'summary') {
   const lines = []

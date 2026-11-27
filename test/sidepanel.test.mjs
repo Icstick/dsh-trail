@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sidePanel, withSidePanel, panelOverhead } from '../src/ui/sidepanel.mjs'
+import { sidePanel, panelOverhead } from '../src/ui/sidepanel.mjs'
+import { padTo } from '../src/ui/width.mjs'
 import { visibleWidth } from '../src/ui/width.mjs'
 
 const state = (overrides = {}) => ({
@@ -58,23 +59,17 @@ test('every panel row fits the panel width', () => {
   }
 })
 
-test('withSidePanel splices beside each body row and pads shorter ones', () => {
-  const panel = sidePanel(state(), {}, 160)
-  const lines = ['a', 'b']
-  const spliced = withSidePanel(lines, panel, 40)
-  assert.equal(spliced.length, lines.length)
-  for (const row of spliced) assert.ok(row.includes('\u2502'))
-})
-
-test('withSidePanel without a panel returns the lines untouched', () => {
-  const lines = ['a', 'b']
-  assert.deepEqual(withSidePanel(lines, null, 40), lines)
-})
-
+// The splicing itself happens in screen.draw (covered by the screen suite); what
+// lives here is the width arithmetic it depends on.
 test('body plus panel plus rule is exactly the pane width', () => {
   const panel = sidePanel(state(), {}, 160)
   const body = 60
-  const [row] = withSidePanel(['x'], panel, body)
+  const row = padTo('x', body) + '\u2502' + padTo(panel.body[0] ?? '', panel.width - 1)
   assert.equal(visibleWidth(row), body + 1 + panel.width - 1)
   assert.equal(panelOverhead(panel), panel.width + 1)
+})
+
+test('a panel row is padded to exactly the panel width', () => {
+  const panel = sidePanel(state(), {}, 160)
+  for (const row of panel.body) assert.equal(visibleWidth(padTo(row, panel.width - 1)), panel.width - 1)
 })

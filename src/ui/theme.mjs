@@ -58,8 +58,6 @@ export const PRESETS = {
   },
 }
 
-export const PRESET_NAMES = Object.keys(PRESETS)
-
 const resolveBase = value => {
   if (typeof value === 'string' && Object.hasOwn(PRESETS, value)) return PRESETS[value]
   return DEFAULT_THEME

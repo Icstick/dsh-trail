@@ -1,6 +1,6 @@
 // Alternate-screen owner: full redraw per frame, viewport scrolling, resize aware.
 import process from 'node:process'
-import { wrap, visibleWidth, clipTo } from './width.mjs'
+import { wrap, visibleWidth, clipTo, padTo } from './width.mjs'
 
 const ESC = '\x1b['
 const RESET = ESC + '0m'
@@ -251,13 +251,6 @@ function leadingIndent(text, columns) {
     if (cells >= 8) break
   }
   return Math.min(cells, Math.max(0, columns - 12))
-}
-
-function padTo(text, width) {
-  const visible = visibleWidth(text)
-  if (visible === width) return text
-  if (visible > width) return clipTo(text, width)
-  return text + ' '.repeat(width - visible)
 }
 
 function clipStatus(text, columns) {

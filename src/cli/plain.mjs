@@ -2,7 +2,7 @@
 import process from 'node:process'
 import { createSessionState } from '../session/store.mjs'
 import { renderEvent, renderUserText } from '../render/text.mjs'
-import { titleOf, shortAge } from './shared.mjs'
+import { titleOf } from '../render/text.mjs'
 
 export function createPlain({ rpc, BASE, cookie, followSession }) {
   const list = async () => {
@@ -10,9 +10,7 @@ export function createPlain({ rpc, BASE, cookie, followSession }) {
     const items = value.items ?? []
     console.log(items.length + ' sessions on ' + BASE)
     for (const item of items.slice(0, 40)) {
-      const raw = item.projections?.values?.title
-      const title = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '(untitled)')
-      console.log('  ' + String(item.sessionId).padEnd(46) + (item.running ? '● ' : '  ') + title)
+      console.log('  ' + String(item.sessionId).padEnd(46) + (item.running ? '● ' : '  ') + titleOf(item))
     }
   }
 

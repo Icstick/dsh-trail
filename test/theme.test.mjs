@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createTheme, DEFAULT_THEME, PRESETS, PRESET_NAMES } from '../src/ui/theme.mjs'
+import { createTheme, DEFAULT_THEME, PRESETS } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
 
 const ROLES = Object.keys(DEFAULT_THEME)
+const PRESET_NAMES = Object.keys(PRESETS)
 
 test('every preset defines every role', () => {
   for (const name of PRESET_NAMES) {
@@ -55,4 +57,9 @@ test('paint on a role with no code returns the text unchanged', () => {
 test('the presets are actually different from each other', () => {
   const signatures = PRESET_NAMES.map(name => JSON.stringify(PRESETS[name]))
   assert.equal(new Set(signatures).size, signatures.length, 'two presets are identical')
+})
+test('an empty role turns the colour off in the renderer, not just in paint()', () => {
+  const palette = paletteOf(createTheme({ user: '' }))
+  assert.equal(palette.user, '', 'no escape sequence at all')
+  assert.equal(palette.assistant, '\u001b[37m', 'roles that were not overridden keep their colour')
 })
