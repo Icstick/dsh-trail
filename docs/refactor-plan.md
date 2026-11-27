@@ -51,7 +51,23 @@
 | A6 提示驱动 | 完成 | 状态栏前缀提示来自 keymap.label() |
 | B1 ui/pane.mjs | 完成 | 单元测试：connected / queue / retarget |
 | B2 ui/bottom.mjs | 完成 | 四级路由 + 撤销 |
-| B3 main 瘦身 | **未达标** | 721 → 456 行（目标 250） |
+| B3 main 瘦身 | **达标** | 721 → 122 行（目标 250） |
+
+### B3 怎么落地的
+
+最后一刀是把**整个 `open()` 搬到 `ui/session-view.mjs`**，而不是继续在旧函数上切片。
+main 只剩：参数解析、Host 解析、隧道、分流。
+
+    721  起点
+    668  抽命令分发（commands-run）
+    554  抽 CLI（cli/commands）
+    526  抽 pane（ui/pane）
+    493  抽 actions（session-actions）
+    468  抽滚动（scrolling）
+    455  抽渲染（session-screen）
+    122  整个 open() 搬进 session-view
+
+之前两次翻车都在「在旧函数上切边界」；整块搬运反而一次过。
 
 ### B3 为什么停在 456
 
