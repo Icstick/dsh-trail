@@ -231,8 +231,16 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
         if (key === 'w') setFocus((focus + 1) % panes.length)
         else if (key === 'o') { if (panes.length > 1) split = !split; else { extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() } }
         else if (key === 'z') { split = !split }
-        else if (key === '-' || key === '"') { orientation = 'horizontal'; split = panes.length > 1 }
-        else if (key === '|' || key === '\\' || key === '%') { orientation = 'vertical'; split = panes.length > 1 }
+        else if (key === '-' || key === '"') {
+          orientation = 'horizontal'
+          if (panes.length > 1) split = true
+          else { extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
+        }
+        else if (key === '|' || key === '\\' || key === '%') {
+          orientation = 'vertical'
+          if (panes.length > 1) split = true
+          else { extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
+        }
         else if (key === 'x') {
           if (panes.length <= 1) { extra.note = '只剩一格了'; noteTimer() }
           else {
