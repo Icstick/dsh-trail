@@ -11,7 +11,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node --test test/integration/live.test.mjs",
     "tail": "node src/main.mjs tail",
     "list": "node src/main.mjs list"
   },

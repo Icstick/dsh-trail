@@ -1,10 +1,12 @@
-test: cover completion and the layer stack
+test: integration checks against a live Host, skipped by default
 
-commands: slash-only completion, prefix narrowing, the /details category and
-level levels, and that applyCompletion hands back the replace string.
+test/integration/live.test.mjs runs six checks that need a running Host:
+session/list shape, a 404 for an unknown method, a snapshot for a real session,
+a clientId on the events stream, rejection of an empty cookie, and that
+projections answer.
 
-layers: replace-by-id keeps the stack flat, a replaced layer moves to the top,
-lines concatenate in push order, and the top layer sees a key first — a layer
-that declines lets the one below it handle it.
+They skip unless DSH_TRAIL_BASE is set, so "npm test" stays runnable anywhere.
+"npm run test:live" runs them, pointed at the Host from the env var.
 
-94 tests total.
+"npm test" is now scoped to test/*.test.mjs so the integration file is not
+picked up by default.
