@@ -1,4 +1,14 @@
-docs: add the source layout to state.md
+refactor: split the CLI entry points by interface
 
-2809 lines across 30 files; ui/ holds 1694 of them. Records what each
-directory is for so the next person does not have to infer it from filenames.
+commands.mjs was 237 lines holding four unrelated things. They are now:
+
+  cli/home.mjs     the centred composer (103)
+  cli/picker.mjs   the session list (70)
+  cli/plain.mjs    list and tail, both non-TTY (65)
+  cli/shared.mjs   titleOf, shortAge (18)
+  cli/commands.mjs assembly only (15)
+
+home and picker take their dependencies as parameters instead of closing over
+them, so each module is readable on its own.
+
+Verified: list, help, home (centred composer), resume (session list) all work.
