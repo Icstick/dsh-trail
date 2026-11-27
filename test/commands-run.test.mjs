@@ -329,3 +329,57 @@ test('/workspace <n> creates a Session when the workspace has none left', async 
   assert.equal(calls.find(call => call.method === 'session/create').args.request.workspaceId, 'w1')
   assert.deepEqual(seen.opened, ['session-fresh'])
 })
+
+test('/workspace new creates one and reports which happened', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/create': { created: true, workspace: { workspaceId: 'w9', title: 'nine', path: 'D:/nine' } } })
+  ctx.workspaces = registry()
+  await runCommand('/workspace new D:/nine', ctx)
+  assert.equal(calls[0].method, 'workspace/create')
+  assert.equal(calls[0].args.request.path, 'D:/nine')
+  assert.match(ctx.extra.note, /已建工作区.*nine/)
+})
+
+test('/workspace new says so when the directory is already registered', async () => {
+  const { ctx } = setup({}, {}, { 'workspace/create': { created: false, workspace: { workspaceId: 'w1', title: 'one' } } })
+  ctx.workspaces = registry()
+  await runCommand('/workspace new D:/one', ctx)
+  assert.match(ctx.extra.note, /已经在册/)
+})
+
+test('/workspace new without a path explains the usage', async () => {
+  const { ctx, calls } = setup()
+  ctx.workspaces = registry()
+  await runCommand('/workspace new', ctx)
+  assert.equal(calls.length, 0)
+  assert.match(ctx.extra.note, /用法/)
+})
+
+test('/workspace rename sends the new title', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/rename': { workspace: { workspaceId: 'w1', title: 'renamed' } } })
+  ctx.workspaces = registry([], [{ workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: [] }])
+  await runCommand('/workspace rename 1 renamed', ctx)
+  const call = calls.find(entry => entry.method === 'workspace/rename')
+  assert.deepEqual(call.args.request, { workspaceId: 'w1', title: 'renamed' })
+  assert.match(ctx.extra.note, /已改名/)
+})
+
+test('/workspace delete asks once with what is at stake, then deletes', async () => {
+  const { ctx, calls } = setup({}, {}, { 'workspace/delete': { deleted: true } })
+  ctx.workspaces = registry([], [{ workspaceId: 'w1', path: 'D:/a', title: 'A', sessionIds: ['s1', 's2'] }])
+  await runCommand('/workspace delete 1', ctx)
+  assert.equal(calls.length, 0, 'the first ask does nothing')
+  assert.match(ctx.extra.note, /2 个会话/)
+  assert.match(ctx.extra.note, /delete 1 yes/)
+  await runCommand('/workspace delete 1 yes', ctx)
+  assert.equal(calls[0].method, 'workspace/delete')
+  assert.equal(calls[0].args.request.workspaceId, 'w1')
+  assert.match(ctx.extra.note, /已删除/)
+})
+
+test('/workspace delete on a missing index explains instead of throwing', async () => {
+  const { ctx, calls } = setup()
+  ctx.workspaces = registry()
+  await runCommand('/workspace delete 3 yes', ctx)
+  assert.equal(calls.length, 0)
+  assert.match(ctx.extra.note, /用法/)
+})

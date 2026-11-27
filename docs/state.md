@@ -340,3 +340,18 @@ dsh-trail: Host 已在 http://127.0.0.1:28765 应答（pid 39788）。它不随�
   缺的是队列 UI。
 - 工作区的新建/改名/删除命令：方法都在（`workspace/create|rename|delete`），没做是因为
   这三个在 GUI 里做更顺手，终端里用到的频率低。
+## 第六批（2026-11-29 凌晨）：工作区的新建 / 改名 / 删除
+
+三个都在 TUI 里，都在 tui-test 的活 Host 上按过：
+
+| 命令 | 方法 | 实测 |
+|---|---|---|
+| `/workspace new <目录>` | `workspace/create {path}` | 面板当场多出第 2 行（`tmp`） |
+| `/workspace rename <序号> <标题>` | `workspace/rename {workspaceId,title}` | 重开面板变成「临时工作区」 |
+| `/workspace delete <序号>` | —（只出提示） | 提示「要删的是「临时工作区」（… · 0 个会话）。确认请再敲：/workspace delete 2 yes」 |
+| `/workspace delete <序号> yes` | `workspace/delete {workspaceId}` | 面板那一行消失 |
+
+删工作区不可撤销，所以拆成两步：第一次只报「删的是什么、几个会话」，第二次才动手。
+
+顺手修的一处：面板开着的时候做增删改，原来不会重画（popupOverride 是上一次的文本快照），
+现在三个动词做完都会重建面板，所以新行立刻出现、删掉的行立刻消失。

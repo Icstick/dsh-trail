@@ -148,7 +148,7 @@ dsh-trail init [--force] 写一份配置样例
 | `/fork [atSeq]` | 从当前会话分叉，新会话开在同一格 |
 | `/new [目录]` | 在指定目录新建会话并开在当前格 |
 | `/archive` | 归档当前会话；`/unarchive` 撤销。归档的会话在 `/sessions` 和 resume 里不出现 |
-| `/workspace` | 列出工作区（会话数、归档数）；`/workspace <序号>` 切到那个目录最近的会话 |
+| `/workspace` | 列出工作区（会话数、归档数）；`<序号>` 切过去，`new <目录>` 建，`rename <序号> <标题>` 改名，`delete <序号> yes` 删 |
 | `/trajectory` | 轮次轨迹与耗时 |
 | `/help` `/quit` | 快捷键 / 退出 |
 

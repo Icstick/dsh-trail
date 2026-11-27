@@ -101,23 +101,91 @@ export async function runCommand(text, ctx) {
   if (text === '/workspace' || text.startsWith('/workspace ')) {
     const args = text.slice(10).trim()
     const items = registry?.items ?? []
-    if (items.length === 0) {
-      extra.note = '还没有工作区：先在 GUI 里建，或者用 /new <目录> 直接开会话'
-      noteTimer(); redraw(); return true
+    const pick = value => {
+      const index = Number(value) - 1
+      return Number.isInteger(index) ? items[index] : null
     }
-    if (!args) {
-      const panel = ['工作区（/workspace <序号> 打开）']
-      items.forEach((item, index) => {
+    const buildPanel = () => {
+      const panel = ['工作区（/workspace <序号> 打开 · new / rename / delete）']
+      for (const [index, item] of (registry?.items ?? []).entries()) {
         const archived = (item.sessionIds ?? []).filter(id => registry.isArchived(id)).length
         panel.push('  ' + (index + 1) + '. ' + item.title + '  ' + shortCwd(item.path))
         panel.push('     ' + (item.sessionIds?.length ?? 0) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''))
-      })
-      ui.popupOverride = panel
+      }
+      return panel
+    }
+
+    // new / rename / delete work on the registry itself, so they run before the
+    // "nothing here yet" guard: creating the first workspace has to be possible.
+    if (args === 'new' || args.startsWith('new ')) {
+      const path = args.slice(3).trim()
+      if (!path) {
+        extra.note = '用法：/workspace new <目录>'
+      } else {
+        try {
+          const value = await rpc('workspace/create', { request: { path } })
+          const workspace = value?.workspace
+          extra.note = (value?.created ? '已建工作区：' : '这个目录已经在册：') + (workspace?.title ?? shortCwd(path))
+        } catch (error) {
+          extra.note = '建工作区失败：' + String(error?.message ?? error).slice(0, 60)
+        }
+      }
+      // A panel that is already open must show the change, not the old rows.
+      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      noteTimer(); redraw(); return true
+    }
+
+    if (args === 'rename' || args.startsWith('rename ')) {
+      const match = /^rename\s+(\d+)\s+(.+)$/u.exec(args)
+      const chosen = match ? pick(match[1]) : null
+      if (!chosen) {
+        extra.note = '用法：/workspace rename <序号> <新标题>'
+      } else {
+        try {
+          await rpc('workspace/rename', { request: { workspaceId: chosen.workspaceId, title: match[2].trim() } })
+          extra.note = '已改名：' + match[2].trim()
+        } catch (error) {
+          extra.note = '改名失败：' + String(error?.message ?? error).slice(0, 60)
+        }
+      }
+      // A panel that is already open must show the change, not the old rows.
+      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      noteTimer(); redraw(); return true
+    }
+
+    if (args === 'delete' || args.startsWith('delete ')) {
+      const match = /^delete\s+(\d+)(\s+yes)?$/u.exec(args)
+      const chosen = match ? pick(match[1]) : null
+      if (!chosen) {
+        extra.note = '用法：/workspace delete <序号> yes'
+      } else if (!match[2]) {
+        // Deleting a workspace is not undoable from here, so the first ask only
+        // names what is at stake and does nothing.
+        extra.note = '要删的是「' + chosen.title + '」（' + chosen.path + ' · ' +
+          (chosen.sessionIds?.length ?? 0) + ' 个会话）。确认请再敲：/workspace delete ' + match[1] + ' yes'
+      } else {
+        try {
+          await rpc('workspace/delete', { request: { workspaceId: chosen.workspaceId } })
+          extra.note = '已删除工作区：' + chosen.title + '（会话本身还在）'
+        } catch (error) {
+          extra.note = '删除失败：' + String(error?.message ?? error).slice(0, 60)
+        }
+      }
+      // A panel that is already open must show the change, not the old rows.
+      if (ui.popupOverride) ui.popupOverride = buildPanel()
+      noteTimer(); redraw(); return true
+    }
+
+    if (items.length === 0) {
+      extra.note = '还没有工作区：/workspace new <目录> 建一个，或者用 /new <目录> 直接开会话'
+      noteTimer(); redraw(); return true
+    }
+    if (!args) {
+      ui.popupOverride = buildPanel()
       extra.note = 'Esc 关闭'
       noteTimer(); redraw(); return true
     }
-    const index = Number(args) - 1
-    const chosen = Number.isInteger(index) ? items[index] : null
+    const chosen = pick(args)
     if (!chosen) {
       extra.note = '没有第 ' + args + ' 个工作区'
       noteTimer(); redraw(); return true
