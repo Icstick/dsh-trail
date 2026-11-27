@@ -4,5 +4,5 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export DSH_HOME="${DSH_HOME:-$HOME/.dsh-kokonoe}"
-export DSH_TUI_CONFIG="${DSH_TUI_CONFIG:-$here/config.toml}"
+export DSH_TRAIL_CONFIG="${DSH_TRAIL_CONFIG:-$here/config.toml}"
 exec node "$here/src/main.mjs" "$@"

@@ -1,0 +1,6 @@
+chore: drop one-off probe scripts; fix the deploy launcher env name
+
+spike/ keeps the five M0 scripts, which are evidence for the wire protocol.
+The nineteen archived probes were working notes.
+
+deploy/dsh-trail.sh still exported DSH_TUI_CONFIG.
