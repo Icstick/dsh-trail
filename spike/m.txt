@@ -1,11 +1,17 @@
-docs: README catches up with the code
+feat: /model shows a panel; test both commands and the screen
 
-Four sections were stale:
-  - the config sample still used the pre-preset [theme] table
-  - DSH_TUI_CONFIG was named without its successor
-  - the structure block listed a dozen modules; there are now 40
-  - no mention of the tests
+/model was writing into the status bar, where a long note pushes the identity
+off the left edge. It now shows a panel like /trajectory: provider/model,
+effort, output tokens, context pressure.
 
-Added a 测试 section (152 unit, 6 integration, both platforms green) and pointed
-the doc links at state.md / design-study.md / refactor-plan.md instead of only
-the original design note.
+test/screen.test.mjs (14) drives Screen with a fake stream: size floors,
+scroll clamping, visibleRows anchored at the bottom and wrapping first, the
+cursor being positioned and shown, and every drawn row staying within the
+terminal width.
+
+test/commands-run.test.mjs (16) covers /quit, /model, /trajectory (and the
+/traj alias), /details at all three arities, and /sessions including the
+failure path.
+
+Verified in a PTY: /model renders the four-line panel, /trajectory renders
+"轨迹 · 6 轮 · 12 步 · LLM 13.1s · 工具 168.8s" plus the turn list.

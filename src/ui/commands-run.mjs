@@ -28,10 +28,20 @@ export async function runCommand(text, ctx) {
     const selection = state.projections?.modelSelection
     const current = selection?.next ?? selection?.lastUsed
     const usage = state.projections?.tokenUsage
-    extra.note = current
-      ? current.provider + '/' + current.model + (current.reasoningEffort ? ' · ' + current.reasoningEffort : '')
-        + (usage ? ' · out ' + usage.outputTokens : '')
-      : '这个会话还没有选过模型'
+    const pressure = state.projections?.contextPressure
+    // A panel rather than a status note: the status bar has room for a few
+    // words on the right, and a long note there pushes the identity off the left.
+    const panel = current
+      ? [
+        '模型',
+        '  ' + current.provider + '/' + current.model,
+        '  effort   ' + (current.reasoningEffort ?? '(未设)'),
+        '  输出     ' + (usage?.outputTokens ?? '?') + ' tokens',
+        '  上下文   ' + (pressure?.projectedTokens ?? '?') + ' / ' + (pressure?.contextWindow ?? '?'),
+      ]
+      : ['模型', '  这个会话还没有选过模型']
+    ui.popupOverride = panel
+    extra.note = 'Esc 关闭'
     noteTimer(); redraw(); return true
   }
 
