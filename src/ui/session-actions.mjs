@@ -6,7 +6,7 @@ import { runCommand } from './commands-run.mjs'
 import { applyCompletion } from './commands.mjs'
 
 export function createActions(ctx) {
-  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces } = ctx
+  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap } = ctx
 
   const submit = async () => {
     if (ui.completionsKind === 'session' && ui.completions.length > 0) {
@@ -41,7 +41,7 @@ export function createActions(ctx) {
     if (await runCommand(text, {
       state: ctx.state, details, rpc, ui, extra: ctx.extra, noteTimer, redraw,
       sessionId: panes[ctx.focus].sessionId,
-      workspaces,
+      workspaces, keymap,
       // Commands that produce a Session (fork) open it in the pane they came from.
       openInPane: nextId => openInPane(panes[ctx.focus])(nextId),
       // /quit has to end the process. Restoring the terminal alone left a live

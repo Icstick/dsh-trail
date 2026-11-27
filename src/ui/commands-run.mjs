@@ -2,8 +2,10 @@
 // the text here; anything this returns false for is a plain prompt.
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
-import { titleOf, shortCwd } from '../render/text.mjs'
+import { titleOf, shortCwd, shortAge } from '../render/text.mjs'
 import { openList, closeList } from './list-layer.mjs'
+import { COMMANDS } from './commands.mjs'
+import { DEFAULT_BINDINGS } from './keymap.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
@@ -11,13 +13,23 @@ const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
  * @returns {Promise<boolean>} true when the text was a command this module handled
  */
 export async function runCommand(text, ctx) {
-  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId, workspaces } = ctx
+  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId, workspaces, keymap } = ctx
   const registry = workspaces?.state
 
   if (text === '/quit' || text === '/exit') { exit(); return true }
 
   if (text === '/help') {
-    extra.note = 'Enter 发送 · /steer 插话 · /details 三档 · Ctrl+C 取消 · Ctrl+D 退出'
+    // Read the labels off the keymap instead of repeating them here: a rebound
+    // key (or a platform with different modifier glyphs) then documents itself.
+    const keys = Object.entries(DEFAULT_BINDINGS).map(([action, binding]) => ({
+      label: (keymap?.label(action) || binding.keys[0]).padEnd(12) + action,
+    }))
+    const commands = COMMANDS.map(command => ({ label: command.name.padEnd(12) + command.description }))
+    openList(ui, {
+      title: '帮助',
+      hint: '↑↓ 翻 · Esc 收起',
+      rows: [...keys, { label: '' }, ...commands],
+    })
     noteTimer(); redraw(); return true
   }
 
@@ -426,18 +438,32 @@ export async function runCommand(text, ctx) {
         // which workspace they belong to, not by their ids.
         .sort((left, right) => String(left.cwd ?? '').localeCompare(String(right.cwd ?? ''))
           || (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-        .slice(0, 8)
-      ui.completions = items.map(item => ({
-        text: titleOf(item).slice(0, 34),
-        description: shortCwd(item.cwd) + ' · ' + String(item.sessionId).replace('session-', '').slice(0, 8),
-        replace: '',
-        sessionId: item.sessionId,
-      }))
-      ui.completionsKind = 'session'
-      ui.completionIndex = 0
-      extra.note = items.length > 0
-        ? 'Enter 打开选中的会话' + (hidden > 0 ? '（已隐藏 ' + hidden + ' 条归档）' : '')
-        : '没有匹配的会话'
+        .slice(0, 40)
+      if (items.length === 0) {
+        closeList(ui)
+        extra.note = '没有匹配的会话'
+        noteTimer(); redraw(); return true
+      }
+      // A panel, not a completion list: "switch to that Session" is an action on
+      // a row, not the meaning of whatever happens to be typed in the composer.
+      ui.completions = []
+      ui.completionsKind = 'command'
+      ui.popupOverride = null
+      openList(ui, {
+        title: '会话 ' + items.length + ' 个' + (hidden > 0 ? '（隐藏 ' + hidden + ' 条归档）' : ''),
+        hint: '↑↓ 选 · Enter 切换 · Esc 收起',
+        rows: items.map(item => ({
+          // No column padding: a padded row is wide enough to wrap on a normal
+          // terminal, and a wrapped row costs two lines for one Session.
+          label: titleOf(item).slice(0, 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
+          onEnter: () => {
+            closeList(ui)
+            openInPane(item.sessionId)
+            extra.note = '已切换：' + titleOf(item).slice(0, 24)
+            noteTimer(); redraw()
+          },
+        })),
+      })
     } catch (error) {
       extra.note = '搜索失败：' + String(error?.message ?? error).slice(0, 50)
     }
@@ -446,13 +472,29 @@ export async function runCommand(text, ctx) {
 
   if (text === '/details' || text.startsWith('/details ')) {
     const parts = text.split(/\s+/u).slice(1)
-    // The six-category answer is far longer than the status bar can hold; it goes
-    // in the popup area, where rows wrap, instead of being cut to fit.
+    // The six categories are a panel you can cycle, not a table you read: Enter
+    // walks one category through its levels and the transcript redraws at once.
+    const showDetails = (index = 0) => {
+      ui.popupOverride = null
+      const list = openList(ui, {
+        title: '详细程度',
+        hint: '↑↓ 选 · Enter 切到下一档 · Esc 收起',
+        rows: CATEGORIES.map(category => ({
+          label: category.padEnd(11) + details.get(category).padEnd(10) + '(' + LEVELS[category].join(' / ') + ')',
+          onEnter: () => {
+            const levels = LEVELS[category]
+            const next = levels[(levels.indexOf(details.get(category)) + 1) % levels.length]
+            details.set(category, next)
+            extra.note = category + ' = ' + next
+            showDetails(ui.list?.index ?? 0)
+            noteTimer(); redraw()
+          },
+        })),
+      })
+      list.index = Math.min(index, CATEGORIES.length - 1)
+    }
     if (parts.length === 0) {
-      ui.popupOverride = ['详细程度', ...CATEGORIES.map(category =>
-        '  ' + category.padEnd(11) + details.get(category) + '   (' + LEVELS[category].join(' / ') + ')',
-      )]
-      extra.note = 'Esc 关闭'
+      showDetails()
     } else if (parts.length === 1) {
       const category = parts[0]
       ui.popupOverride = CATEGORIES.includes(category)

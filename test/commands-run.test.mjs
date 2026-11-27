@@ -128,12 +128,12 @@ test('/fork reports a Host refusal without opening anything', async () => {
 
 test('/sessions labels each row with the workspace it belongs to', async () => {
   const { ctx } = setup({}, { items: [
-    { sessionId: 'session-b', cwd: 'D:\\DSH_workspace', title: 'same title', updatedAt: 2 },
-    { sessionId: 'session-a', cwd: 'D:\\codex_workspace\\dsh-trail', title: 'same title', updatedAt: 1 },
+    row('session-b', 'D:\\DSH_workspace', 'same title', 2),
+    row('session-a', 'D:\\codex_workspace\\dsh-trail', 'same title', 1),
   ] })
   await runCommand('/sessions', ctx)
-  assert.match(ctx.ui.completions[0].description, /codex_workspace\/dsh-trail/)
-  assert.match(ctx.ui.completions[1].description, /DSH_workspace/)
+  assert.match(ctx.ui.list.rows[0].label, /codex_workspace\/dsh-trail/)
+  assert.match(ctx.ui.list.rows[1].label, /DSH_workspace/)
 })
 
 test('/trajectory summarises turns, steps and time', async () => {
@@ -166,11 +166,23 @@ test('/trajectory with no outline says so instead of showing an empty panel', as
 test('/details with no argument lists the categories in a panel', async () => {
   const { ctx } = setup()
   await runCommand('/details', ctx)
-  const panel = ctx.ui.popupOverride.join('\n')
+  const panel = ctx.ui.list.rows.map(row => row.label).join('\n')
   for (const category of ['reasoning', 'toolCall', 'toolResult']) {
     assert.ok(panel.includes(category), category)
   }
-  assert.match(ctx.extra.note, /Esc/)
+  assert.match(ctx.ui.list.rows[0].label, /summary/)
+  assert.match(ctx.ui.list.hint, /Enter/)
+})
+
+test('Enter on a detail row cycles that category and leaves the others alone', async () => {
+  const { ctx } = setup()
+  ctx.details.set('reasoning', 'summary')
+  await runCommand('/details', ctx)
+  const before = ctx.details.get('toolCall')
+  await ctx.ui.list.rows[3].onEnter()   // error
+  assert.equal(ctx.details.get('error'), 'full', 'error goes line -> full')
+  assert.equal(ctx.details.get('toolCall'), before, 'untouched')
+  assert.match(ctx.extra.note, /error = full/)
 })
 
 test('/details <category> reports the current level and the alternatives in a panel', async () => {
@@ -196,15 +208,12 @@ test('/details rejects an unknown category with the list', async () => {
 
 test('/sessions filters by title and fills the completion list', async () => {
   const { ctx } = setup({}, {
-    items: [
-      { sessionId: 'session-aa', projections: { values: { title: 'alpha task' } } },
-      { sessionId: 'session-bb', projections: { values: { title: 'beta task' } } },
-    ],
+    items: [row('session-aa', 'D:/a', 'alpha task', 2), row('session-bb', 'D:/a', 'beta task', 1)],
   })
   await runCommand('/sessions beta', ctx)
-  assert.equal(ctx.ui.completionsKind, 'session')
-  assert.equal(ctx.ui.completions.length, 1)
-  assert.equal(ctx.ui.completions[0].sessionId, 'session-bb')
+  assert.equal(ctx.ui.list.rows.length, 1)
+  assert.match(ctx.ui.list.rows[0].label, /beta task/)
+  assert.match(ctx.ui.list.title, /会话 1 个/)
 })
 
 test('/sessions with no match says so', async () => {
@@ -279,15 +288,23 @@ const registry = (archived = [], workspaces = []) => ({
   },
 })
 
+// A session/list row carries its title under projections.values, and updatedAt is
+// epoch milliseconds -- both matter now that the panel prints them.
+const row = (sessionId, cwd, title, minutesAgo = 1) => ({
+  sessionId, cwd, updatedAt: Date.now() - minutesAgo * 60_000,
+  projections: { values: { title } },
+})
+
 test('/sessions hides archived Sessions and says how many', async () => {
   const { ctx } = setup({}, { items: [
-    { sessionId: 'session-a', cwd: 'D:/a', title: 'archived one', updatedAt: 2 },
-    { sessionId: 'session-b', cwd: 'D:/a', title: 'visible one', updatedAt: 1 },
+    row('session-a', 'D:/a', 'archived one', 2),
+    row('session-b', 'D:/a', 'visible one', 1),
   ] })
   ctx.workspaces = registry(['session-a'])
   await runCommand('/sessions', ctx)
-  assert.deepEqual(ctx.ui.completions.map(item => item.sessionId), ['session-b'])
-  assert.match(ctx.extra.note, /已隐藏 1 条归档/)
+  assert.equal(ctx.ui.list.rows.length, 1)
+  assert.match(ctx.ui.list.rows[0].label, /visible one/)
+  assert.match(ctx.ui.list.title, /隐藏 1 条归档/)
 })
 
 test('/workspace lists the registry with session counts', async () => {

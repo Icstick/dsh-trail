@@ -166,7 +166,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     onChange: () => requestRedraw(),
   })
   const actions = createActions({
-    rpc, ui, panes, details, noteTimer, redraw, restore, workspaces,
+    rpc, ui, panes, details, noteTimer, redraw, restore, workspaces, keymap,
     openInPane: pane => sessionId => openInPane(pane)(sessionId),
     get focus() { return focus },
     get state() { return state },

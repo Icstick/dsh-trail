@@ -136,8 +136,9 @@ dsh-trail init [--force] 写一份配置样例
 
 ### 命令
 
-输入 `/` 会弹命令板，带说明，方向键选，Enter 执行。`/queue`、`/workspace`、`/model` 弹的是
-**可操作面板**：`↑↓` 选、`Enter` 执行当前行、`d`/`s`/`g` 这类字母作用于当前行、`Esc` 收起。
+输入 `/` 会弹命令板，带说明，方向键选，Enter 执行。`/sessions`、`/workspace`、`/queue`、
+`/model`、`/details`、`/help` 弹的是**可操作面板**：`↑↓` 选、`Enter` 执行当前行、
+`d`/`s`/`g` 这类字母作用于当前行、`Esc` 收起。
 
 | 命令 | 作用 |
 |---|---|

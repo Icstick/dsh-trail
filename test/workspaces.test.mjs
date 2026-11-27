@@ -62,11 +62,37 @@ test('the follower reports every frame that changed something', async () => {
   let changes = 0
   const handle = startWorkspaces({
     BASE: 'http://x', cookie: 'c=1',
-    openStream: async function* () { for (const frame of frames) yield frame },
+    // Stays open like a live stream: ending would count as a drop and add a
+    // change of its own, which the reconnect test covers separately.
+    openStream: async function* (options) {
+      for (const frame of frames) yield frame
+      await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }))
+    },
     onChange: () => { changes += 1 },
   })
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(changes, 2)
   assert.equal(handle.state.items.length, 3)
   handle.stop()
+})
+
+test('a dropped workspace stream reconnects instead of leaving the registry empty', async () => {
+  const calls = []
+  let attempt = 0
+  const openStream = async function* (options) {
+    calls.push(options)
+    attempt += 1
+    if (attempt === 1) throw new Error('ECONNRESET')
+    yield baseline(['s1'])
+    await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  let changes = 0
+  const handle = startWorkspaces({ BASE: 'http://x', cookie: 'c=1', openStream, wait: async () => {}, onChange: () => { changes += 1 } })
+  for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 2, 'one failed attempt, one retry')
+  assert.equal(handle.state.items.length, 2)
+  assert.ok(changes >= 1, 'the view is told to redraw')
+  handle.stop()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 2, 'stop ends the loop')
 })

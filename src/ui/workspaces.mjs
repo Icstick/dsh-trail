@@ -37,20 +37,49 @@ export function createWorkspaceState() {
   }
 }
 
-/** Follow the registry for the life of the view. */
-export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {} }) {
+/**
+ * Follow the registry for the life of the view, with the same backoff the panes
+ * use. A Host restart used to leave this stream dead, which emptied every
+ * workspace panel until the whole client was restarted.
+ */
+export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {}, wait }) {
   const state = createWorkspaceState()
-  const abort = new AbortController()
+  // unref'd: a pending backoff must never be the reason the process stays alive
+  // after the view is gone.
+  const sleep = wait ?? (ms => new Promise(resolve => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  }))
+  let stopped = false
+  let current = null
   void (async () => {
-    try {
-      for await (const frame of openStream({ base: BASE, cookie, endpoint: 'workspace/follow', args: {}, signal: abort.signal })) {
-        if (state.ingest(frame)) onChange(state)
+    let backoff = 250
+    while (!stopped) {
+      const controller = new AbortController()
+      current = controller
+      let dropped = false
+      try {
+        for await (const frame of openStream({ base: BASE, cookie, endpoint: 'workspace/follow', args: {}, signal: controller.signal })) {
+          if (state.ingest(frame)) onChange(state)
+          backoff = 250
+        }
+        dropped = !stopped
+      } catch {
+        dropped = !stopped
       }
-    } catch (error) {
-      if (error?.name !== 'AbortError') onChange(state)
+      if (stopped) break
+      if (dropped) onChange(state)
+      await sleep(backoff)
+      backoff = Math.min(backoff * 2, 10_000)
     }
   })()
-  return { state, stop: () => { try { abort.abort() } catch {} } }
+  return {
+    state,
+    stop: () => {
+      stopped = true
+      try { current?.abort() } catch {}
+    },
+  }
 }
 
 /**
