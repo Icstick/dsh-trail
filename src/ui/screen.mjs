@@ -144,9 +144,14 @@ export class Screen {
     const inputExtra = Math.max(0, typedLines.length - 1)
     const bodyRows = Math.max(1, rows - 2 - layerLines.length - inputExtra)
     const window = this.visibleRows(lines, columns, bodyRows, this.scrollFromBottom)
+    // Short transcripts sit at the bottom of the viewport, the way a terminal
+    // does. Leaving them at the top makes a new Session look empty: the text is
+    // up there, off the top of what you are looking at.
+    const lead = Math.max(0, bodyRows - window.length)
     let out = HOME
     for (let index = 0; index < bodyRows; index += 1) {
-      out += (window[index] ?? '') + RESET + CLEAR_LINE + '\r\n'
+      const line = index < lead ? '' : (window[index - lead] ?? '')
+      out += line + RESET + CLEAR_LINE + '\r\n'
     }
     for (const line of layerLines) out += clipTo(line, columns) + RESET + CLEAR_LINE + '\r\n'
     const prompt = frame.prompt ?? '❯ '

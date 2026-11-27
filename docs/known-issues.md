@@ -1,20 +1,17 @@
 # 已知问题
 
-## 新会话首屏空白（2026-11-27，未修）
+（暂无）
 
-**现象**：从 home 界面输入内容回车 → 创建会话 → 进入视图，屏幕只有 `❯` 输入行和状态栏，
-正文区空；状态栏显示事件数在涨（如 `23 条`）。
+## 已解决
 
-**已排除**：
+### 新会话首屏"空白" —— 其实是顶部对齐
 
-- `buildLines` 对该会话能正常产出（实测 3 行：`❯ reply with OK` 和 `  OK`）
-- `statusBar` 正常（能读到 23 条事件，说明 `state.events` 有内容）
-- 直接 `dsh-trail open <已有会话>` 内容正常显示
+**排查过程**：把 `redraw` 的中间量写进文件（alt screen 会吞掉 stderr），拿到
 
-**未排除**：
+    panes=1 focus=0 events=55 built=16 layers=0 visible=1 each=156 cols=156 rows=62
 
-- `redraw()` 在 `pane.start()` 后是否真的被 `notify` 触发
-- `drawPanes` 单格分支取到的 `panes[0].state` 是否与 `state` 变量是同一个对象
+`built=16` 说明渲染层一直在正常产出 16 行。问题是这 16 行画在视口**顶部**，
+下面是 46 行空白；而终端读屏看的是末尾，所以看起来像什么都没有。
 
-**下一步**：在 `redraw` 里把 `panes[focus].state.events.length` 和 `layers.lines().length`
-写到文件（不能写 stderr，alt screen 会吞），对比两个数。
+**修复**：`draw` 里短内容改为底部对齐（`lead = bodyRows - window.length`），
+和终端本身的行为一致。
