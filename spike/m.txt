@@ -1,4 +1,18 @@
-docs: record the test suite and what writing it found
+fix: tell the difference between a dead Host and a wrong id
 
-state.md now lists the ten unit suites and the integration file, how to run
-each, and the three real defects the tests exposed.
+"dsh-trail open <id>" swallowed every failure from session/list and reported
+"no such session", so a Host that was simply not running sent the reader
+looking at the id. Connection failures now say so, with a pointer to
+where and a note that the Host may not be up.
+
+The top-level handler does the same for list and tail: ECONNREFUSED,
+ENOTFOUND, EHOSTUNREACH and ETIMEDOUT get the friendly form instead of a raw
+node error string.
+
+Also: the config override was still read from DSH_TUI_CONFIG, the pre-rename
+name, while the file itself lives under ~/.dsh-trail. Both names work now, new
+one first. Covered by test/config.test.mjs.
+
+Boundary suite added (test/edge.test.mjs, 15 cases): empty session, events with
+no data, 5000-char lines, 1000 CJK glyphs at width 80, one-column terminals,
+malformed frames, double render stability.

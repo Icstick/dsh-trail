@@ -108,14 +108,20 @@ function usage() {
  * it, which reads like the tool is broken rather than the id being wrong.
  */
 const open = async (id, secondId, initialPrompt) => {
-  let known = false
+  let listed = null
   try {
     // projections answers for unknown ids too, so ask the list instead.
-    const listed = await rpc('session/list', { _request: {} })
-    known = (listed?.items ?? []).some(item => item.sessionId === id)
-  } catch {
-    known = false
+    listed = await rpc('session/list', { _request: {} })
+  } catch (error) {
+    // A failure to reach the Host is not a wrong id. Saying "no such session"
+    // here sends the reader looking at the id while the Host is simply down.
+    console.error('dsh-trail: 连不上 Host：' + BASE)
+    console.error('  ' + String(error?.message ?? error).slice(0, 120))
+    console.error('  用 dsh-trail where 看当前 Host 设置；Host 没起来的话先把它启起来。')
+    process.exitCode = 1
+    return
   }
+  const known = (listed?.items ?? []).some(item => item.sessionId === id)
   if (!known) {
     console.error('dsh-trail: 没有这个会话：' + id)
     console.error('  用 dsh-trail list 看现有会话，或直接 dsh-trail 新建一个。')
@@ -153,6 +159,16 @@ try {
   }
   else usage()
 } catch (error) {
-  console.error('dsh-trail: ' + (error?.message ?? error))
+  // A dead Host is the most common failure, and its raw form ("ECONNREFUSED")
+  // says nothing about what to do next.
+  const message = String(error?.message ?? error)
+  const refused = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT/i.test(message)
+  if (refused) {
+    console.error('dsh-trail: 连不上 Host：' + BASE)
+    console.error('  ' + message.slice(0, 120))
+    console.error('  Host 没起来的话先把它启起来；地址不对的话用 dsh-trail where 看当前设置。')
+  } else {
+    console.error('dsh-trail: ' + message)
+  }
   process.exitCode = 1
 }

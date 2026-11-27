@@ -5,8 +5,14 @@ import path from 'node:path'
 import { parse } from 'smol-toml'
 
 export const CONFIG_DIR = path.join(os.homedir(), '.dsh-trail')
-/** DSH_TUI_CONFIG overrides the file, for tests and for several setups side by side. */
-export const CONFIG_FILE = process.env.DSH_TUI_CONFIG ?? path.join(CONFIG_DIR, 'config.toml')
+/**
+ * DSH_TRAIL_CONFIG overrides the file, for tests and for several setups side by
+ * side. The old DSH_TUI_CONFIG name is still honoured so existing setups and
+ * scripts keep working.
+ */
+export const CONFIG_FILE = process.env.DSH_TRAIL_CONFIG
+  ?? process.env.DSH_TUI_CONFIG
+  ?? path.join(CONFIG_DIR, 'config.toml')
 
 const DEFAULTS = {
   base: 'http://127.0.0.1:2830',
