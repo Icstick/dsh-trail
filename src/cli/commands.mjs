@@ -115,7 +115,7 @@ export function createCli(deps) {
 
     if (outcome.sessions) { await picker(); return }
     if (outcome.created) {
-      await open(outcome.created.id, outcome.created.text)
+      await open(outcome.created.id, undefined, outcome.created.text)
       return
     }
   }
@@ -196,9 +196,9 @@ export function createCli(deps) {
   }
 
   const tail = async (args) => {
-    const sessionId = rest[0]
+    const sessionId = args[0]
     if (!sessionId) throw new Error('tail needs a sessionId')
-    const maxMessages = Number(rest[1] ?? 40)
+    const maxMessages = Number(args[1] ?? 40)
     const state = createSessionState()
     console.log('attaching to ' + sessionId + ' on ' + BASE)
     const seconds = Number(process.env.DSH_TUI_SECONDS ?? 0)

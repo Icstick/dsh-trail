@@ -100,7 +100,7 @@ function usage() {
  * lands you in a full-screen view that just says "disconnected" with nothing in
  * it, which reads like the tool is broken rather than the id being wrong.
  */
-const open = async (id, initialPrompt) => {
+const open = async (id, secondId, initialPrompt) => {
   let known = false
   try {
     // projections answers for unknown ids too, so ask the list instead.
@@ -115,7 +115,7 @@ const open = async (id, initialPrompt) => {
     process.exitCode = 1
     return
   }
-  await openSession({ sessionId: id, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
+  await openSession({ sessionId: id, secondId, initialPrompt, BASE, cookie, rpc, config, followSession, openStream })
 }
 const cli = createCli({ rpc, BASE, cookie, followSession, open })
 
