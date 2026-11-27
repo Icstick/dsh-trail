@@ -105,6 +105,26 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
     requestRedraw()
   }
 
+  // The six pieces of layout state the key handler reads and writes. They stay
+  // in this closure; the accessors let the handler move to its own module later
+  // without any of this code changing meaning.
+  const layout = {
+    panes,
+    get prefix() { return prefix },
+    set prefix(value) { prefix = value },
+    get split() { return split },
+    set split(value) { split = value },
+    get orientation() { return orientation },
+    set orientation(value) { orientation = value },
+    get focus() { return focus },
+    set focus(value) { focus = value },
+    get state() { return state },
+    set state(value) { state = value },
+    get extra() { return extra },
+    set extra(value) { extra = value },
+    setFocus,
+  }
+
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => requestRedraw() })
 
   const redraw = createScreenView({
@@ -219,39 +239,39 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
         // Everything else goes to the composer so a draft is never swallowed.
         if (!bottom.handleKey(key, {
           onSubmit: () => void answerPending(),
-          onLayerChange: () => { prefix = false },
+          onLayerChange: () => { layout.prefix = false },
         })) continue
         refreshCompletions(); redraw(); continue
       }
       if (config.splitKeys === 'alt' && /\u001b\[1;3[ABCD]/.test(key)) {
-        setFocus((focus + 1) % panes.length); continue
+        layout.setFocus((layout.focus + 1) % layout.panes.length); continue
       }
-      if (key === '\u0002') { prefix = !prefix; requestRedraw(); continue }
-      if (prefix) {
-        prefix = false
-        if (key === 'w') setFocus((focus + 1) % panes.length)
-        else if (key === 'o') { if (panes.length > 1) split = !split; else { extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() } }
-        else if (key === 'z') { split = !split }
+      if (key === '\u0002') { layout.prefix = !layout.prefix; requestRedraw(); continue }
+      if (layout.prefix) {
+        layout.prefix = false
+        if (key === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
+        else if (key === 'o') { if (layout.panes.length > 1) layout.split = !layout.split; else { layout.extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() } }
+        else if (key === 'z') { layout.split = !layout.split }
         else if (key === '-' || key === '"') {
-          orientation = 'horizontal'
-          if (panes.length > 1) split = true
-          else { extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
+          layout.orientation = 'horizontal'
+          if (layout.panes.length > 1) layout.split = true
+          else { layout.extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
         }
         else if (key === '|' || key === '\\' || key === '%') {
-          orientation = 'vertical'
-          if (panes.length > 1) split = true
-          else { extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
+          layout.orientation = 'vertical'
+          if (layout.panes.length > 1) layout.split = true
+          else { layout.extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
         }
         else if (key === 'x') {
-          if (panes.length <= 1) { extra.note = '只剩一格了'; noteTimer() }
+          if (layout.panes.length <= 1) { layout.extra.note = '只剩一格了'; noteTimer() }
           else {
-            const [closed] = panes.splice(focus, 1)
+            const [closed] = layout.panes.splice(layout.focus, 1)
             closed.stop()
-            focus = Math.min(focus, panes.length - 1)
-            state = panes[focus].state
-            extra = panes[focus].extra
+            layout.focus = Math.min(layout.focus, layout.panes.length - 1)
+            layout.state = layout.panes[layout.focus].state
+            layout.extra = layout.panes[layout.focus].extra
             ui.input = ''
-            if (panes.length === 1) split = false
+            if (layout.panes.length === 1) layout.split = false
           }
         }
         requestRedraw()
@@ -261,13 +281,13 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
         const levels = LEVELS.toolCall
         const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
         details.set('toolCall', next)
-        extra.note = 'toolCall=' + next
+        layout.extra.note = 'toolCall=' + next
         noteTimer(); requestRedraw(); continue
       }
       // Composer owns input, undo, paste and plain text from here on.
       if (bottom.handleKey(key, {
         onSubmit: () => void submit(),
-        onLayerChange: () => { prefix = false },
+        onLayerChange: () => { layout.prefix = false },
       })) { refreshCompletions(); redraw(); continue }
       if (key === '\u0003') {
         // A5: clear the draft before cancelling the turn.
@@ -309,7 +329,7 @@ export async function openSession({ sessionId, secondId, initialPrompt, BASE, co
       if (key === '\u001b[6~') { scrollBy(-10); continue }
       if (key === '\u001b[A') { scrollBy(1); continue }
       if (key === '\u001b[B') { scrollBy(-1); continue }
-      if (key === '\u001b[F' || key === '\u001b[4~') { panes[focus].scroll = 0; redraw(); continue }
+      if (key === '\u001b[F' || key === '\u001b[4~') { layout.panes[layout.focus].scroll = 0; redraw(); continue }
       if (key === '\u001b[H' || key === '\u001b[1~') { scrollBy(1e9); continue }
       if (key.charCodeAt(0) < 0x20) continue
       // A slash command already starts with "/"; typing the slash again while the

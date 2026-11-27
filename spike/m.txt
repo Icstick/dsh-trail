@@ -1,11 +1,14 @@
-refactor: move the Host-wide event stream out of session-view
+refactor: reach layout state through one accessor object
 
-session-events.mjs owns the $events subscription: the ready frame hands back a
-clientId, waterfall frames are filtered down to the Sessions this view watches,
-and cancel frames remove the card. It reports through callbacks instead of
-reaching into the view.
+The key handler reads and writes six closure variables (prefix, split,
+orientation, focus, state, extra) plus the panes array and setFocus. They now
+sit behind a layout object with getters and setters, and every reference in the
+handler goes through it. Behaviour is unchanged; the point is that the handler
+can now move to its own module without touching any of this code.
 
-session-view.mjs 340 -> 333.
+The bulk rename produced two silent mistakes -- panes[focus].state and
+panes[focus].extra got prefixed too, becoming panes[focus].layout.state. They
+were found by printing every layout reference and reading each line.
 
-Verified: opening a Session still renders, and the stream still delivers
-(events counted up to 149 while attached).
+Verified in a PTY: open renders, ctrl+b o says there is no second session,
+ctrl+b x says only one pane is left.
