@@ -1,5 +1,6 @@
 // Painting the session view: split panes, status bars and the layer stack.
 import { buildLines, statusBar } from './view.mjs'
+import { visibleWidth } from './width.mjs'
 
 export function createScreenView(ctx) {
   const { screen, keymap, details, theme, panes, layers, ui } = ctx
@@ -12,7 +13,7 @@ export function createScreenView(ctx) {
     const each = Math.max(20, Math.floor((width - (visible.length - 1)) / visible.length))
     const rendered = visible.map(pane => ({
       lines: buildLines(pane.state, { width: each, details: details.values, theme }),
-      status: statusBar(pane.state, pane.extra) + (pane === panes[focus] ? ' \u25c0' : ''),
+      status: statusBar(pane.state, pane.extra, each) + (pane === panes[focus] ? ' \u25c0' : ''),
       scroll: pane.scroll ?? 0,
     }))
     const prefixLabel = keymap.label('app:prefix')
@@ -26,7 +27,11 @@ export function createScreenView(ctx) {
       prompt: ui.steer ? '\u21e2 ' : '\u276f ',
       composing: ui.steer,
       layerLines: layers.lines(),
-      status: statusBar(ctx.state(), ctx.extra()) + (panes.length > 1 ? ' \u25c0' : '') + hint,
+      status: (() => {
+        const suffix = (panes.length > 1 ? ' \u25c0' : '') + hint
+        const budget = Math.max(20, screen.size().columns - visibleWidth(suffix) - 1)
+        return statusBar(ctx.state(), ctx.extra(), budget) + suffix
+      })(),
     })
   }
 }

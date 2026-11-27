@@ -74,7 +74,9 @@ export class Screen {
       return this.draw(only.lines, {
         input: frame.input, prompt: frame.prompt, composing: frame.composing,
         layerLines: frame.layerLines,
-        status: only.status ?? frame.status,
+        // Prefer the assembled status: it carries the key hints and focus marker
+        // that the per-pane string does not know about.
+        status: frame.status ?? only.status,
       })
     }
     if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)

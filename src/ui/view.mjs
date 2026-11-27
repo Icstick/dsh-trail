@@ -2,6 +2,7 @@
 // tail and the full-screen view so both show the same thing.
 import { renderUserText } from '../render/text.mjs'
 import { markdownLines } from './markdown.mjs'
+import { visibleWidth } from './width.mjs'
 
 const DEFAULT_C = {
   reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m',
@@ -180,23 +181,39 @@ export function popupLines(ui) {
   return completionLines(ui)
 }
 
-export function statusBar(state, extra) {
-  const parts = []
-  parts.push(extra.connected ? '● 已连接' : '○ 断开')
-  parts.push(String(state.header?.id ?? '').replace('session-', '').slice(0, 8))
+/**
+ * Three zones, like the TUIs people compare us to: identity on the left, running
+ * state on the right, note appended. With a width the two sides are pushed apart;
+ * without one it degrades to a single joined line.
+ */
+export function statusBar(state, extra, width = 0) {
+  const left = []
+  const right = []
+  left.push(extra.connected ? '\u25cf 已连接' : '\u25cb 断开')
+  left.push(String(state.header?.id ?? '').replace('session-', '').slice(0, 8))
+  left.push(state.events.length + ' 条')
   const selection = state.projections?.modelSelection
   const model = selection?.next ?? selection?.lastUsed
-  if (model?.model) parts.push(model.model)
-  if (state.header?.agentPreset) parts.push(state.header.agentPreset)
-  parts.push(state.events.length + ' 条')
+  if (model?.model) left.push(model.model)
+  if (state.header?.agentPreset) left.push(state.header.agentPreset)
+
   const pressure = state.projections?.contextPressure
   if (pressure?.contextWindow) {
     const percent = Math.round((pressure.projectedTokens / pressure.contextWindow) * 100)
-    parts.push('ctx ' + percent + '%')
+    right.push('ctx ' + percent + '%')
   }
-  if (extra.queueSize > 0) parts.push('队列 ' + extra.queueSize)
-  if (state.hasMore) parts.push('更多历史')
-  if (extra.running) parts.push('运行中')
-  if (extra.note) parts.push(extra.note)
-  return parts.join(' · ')
+  if (extra.queueSize > 0) right.push('队列 ' + extra.queueSize)
+  if (state.hasMore) right.push('更多历史')
+  if (extra.running) right.push('\u27f3 运行中')
+  if (extra.note) right.push(extra.note)
+
+  let leftText = left.join(' · ')
+  const rightText = right.join(' · ')
+  if (!width) return leftText + ' · ' + rightText
+  // The right zone carries running state, so it always survives; the identity on
+  // the left gives way when the terminal is narrow.
+  const room = Math.max(4, width - visibleWidth(rightText) - 2)
+  while (leftText.length > 0 && visibleWidth(leftText) > room) leftText = leftText.slice(0, -1)
+  const gap = Math.max(1, width - visibleWidth(leftText) - visibleWidth(rightText))
+  return leftText + ' '.repeat(gap) + rightText
 }
