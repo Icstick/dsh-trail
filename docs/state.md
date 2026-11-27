@@ -105,15 +105,15 @@ icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
 |---|---|---|
 | `session-view.mjs` | 233 | 会话视图装配 |
 | `screen.mjs` | 198 | 终端输出 |
-| `render-events.mjs` | 145 | 每一类事件长什么样 |
+| `render-events.mjs` | 132 | 每一类事件长什么样 |
 | `session-keys.mjs` | 147 | 键位处理 |
 | `bottom.mjs` | 145 | 输入与层路由 |
 | `keymap.mjs` | 120 | 键位表 |
 | `pane.mjs` | 103 | 单格状态与订阅 |
 | `view.mjs` | 93 | 事件分派与状态栏 |
 | `session-events.mjs` | 28 | Host 事件流 |
-| `palette.mjs` | 33 | 颜色角色 |
-| `text-utils.mjs` | 36 | firstLine / clip / toolSummary |
+| `palette.mjs` | 27 | 颜色角色 |
+| `text-utils.mjs` | 27 | firstLine / clip / toolSummary |
 
 `cli/` 里：`home.mjs`（居中输入框，95）、`picker.mjs`（会话列表，63）、
 `plain.mjs`（list/tail，60）、`shared.mjs`（15）、`commands.mjs`（组装，15）。
