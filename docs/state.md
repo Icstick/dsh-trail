@@ -229,6 +229,6 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 ### 审批历史不渲染
 `approval/asked` / `approval/decided` 原本没有渲染分支，整段历史被静默丢弃。现在会显示，且决定带工具名（0b577c5 / a050475）。
 
-## 施工日志
+## 变更与索引
 
-早期按批次的过程记录（2026-11-26 → 11-27）在 [log-20261126-27.md](log-20261126-27.md)；Phase 1 审计与改造设计文档见 [README.md](README.md)。
+版本变更见 [../CHANGELOG.md](../CHANGELOG.md)，文档总览见 [README.md](README.md)。

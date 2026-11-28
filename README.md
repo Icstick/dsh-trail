@@ -393,11 +393,7 @@ npm run test:live     # 运行 8 个在线集成测试（live.test.mjs 6 + daemo
 | [docs/README.md](docs/README.md) | 文档总索引与生效口径 |
 | [docs/state.md](docs/state.md) | 项目现状、全量能力清单与实测核验台账 |
 | [docs/daemon-plan.md](docs/daemon-plan.md) | 常驻缓存、排他锁与本地控制端点设计 |
-| [docs/项目全景评估与架构审计报告.md](docs/项目全景评估与架构审计报告.md) | 架构全景审计与跨模块契约分析 |
-| [docs/网络安全与内存安全专项审计及补强方案.md](docs/网络安全与内存安全专项审计及补强方案.md) | 安全威胁建模、缺陷审计与防御补强方案 |
-| [docs/TUI视觉重塑与交互美化设计方案.md](docs/TUI视觉重塑与交互美化设计方案.md) | CJK 排版引擎、主题色板、Markdown 与浮层设计 |
-| [docs/独立产品化与跨平台分发改造路线图.md](docs/独立产品化与跨平台分发改造路线图.md) | Bundle / Node 22 SEA / `doctor` / 跨平台部署路线 |
-| [docs/log-20261126-27.md](docs/log-20261126-27.md) | 早期施工日志（历史只读） |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录与发布说明 |
 
 ---
 

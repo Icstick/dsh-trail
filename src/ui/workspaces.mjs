@@ -108,7 +108,6 @@ export async function readWorkspaces({ openStream, BASE, cookie, authority, time
   const state = createWorkspaceState()
   const abort = new AbortController()
   const timer = setTimeout(() => { try { abort.abort() } catch {} }, timeoutMs)
-  timer.unref?.()
   try {
     const streamOpts = {
       base: BASE,

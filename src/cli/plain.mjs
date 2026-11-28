@@ -37,7 +37,6 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
     let timer = null
     if (Number.isFinite(seconds) && seconds > 0) {
       timer = setTimeout(() => controller.abort(), seconds * 1000)
-      timer.unref?.()
     }
     const stripper = createControlStripper({ preserveNewlines: true })
     let streamingOpen = false

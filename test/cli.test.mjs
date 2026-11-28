@@ -141,7 +141,7 @@ test('a machine where dsh never ran gets a setup message, not a stack', () => {
 test('--boot relays why the Host it started did not come up', () => {
   const dir = sandbox()
   const started = Date.now()
-  const result = run(['--cookie-file', cookieFile(dir), '--boot', 'no-such-profile', '--boot-timeout', '5', 'list'], {
+  const result = run(['--cookie-file', cookieFile(dir), '--boot', 'no-such-profile', '--boot-command', process.execPath, '--boot-timeout', '5', 'list'], {
     DSH_TRAIL_BASE: DEAD_HOST,
   })
   assert.equal(result.status, 1)

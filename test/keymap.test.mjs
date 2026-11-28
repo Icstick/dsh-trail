@@ -34,7 +34,10 @@ test('unknown specs return null', () => {
 })
 
 test('labelOf renders the platform modifier name', () => {
-  assert.equal(labelOf('ctrl+b'), MODIFIER_LABELS.ctrl + '+B')
+  const expected = process.platform === 'darwin'
+    ? MODIFIER_LABELS.ctrl + 'B'
+    : MODIFIER_LABELS.ctrl + '+B'
+  assert.equal(labelOf('ctrl+b'), expected)
 })
 
 test('every default binding names a key that parses', () => {
