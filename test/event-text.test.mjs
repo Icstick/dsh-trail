@@ -1,7 +1,7 @@
 // What a reader means by "copy this message": the prose, not the drawing.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { eventText } from '../src/render/text.mjs'
+import { eventText, renderEvent, renderUserText, titleOf, shortCwd, shortAge } from '../src/render/text.mjs'
 
 test('an assistant message yields its text blocks and nothing else', () => {
   const event = { type: 'assistant/message', data: { message: { content: [
@@ -25,4 +25,57 @@ test('events with no prose yield an empty string, not a drawn line', () => {
   assert.equal(eventText({ type: 'turn/end', data: {} }), '')
   assert.equal(eventText({ type: 'job/settled', data: { kind: 'pwsh' } }), '')
   assert.equal(eventText(null), '')
+})
+
+test('eventText and renderUserText strip terminal controls while keeping newlines and CJK/Emoji', () => {
+  const assistant = { type: 'assistant/message', data: { message: { content: [
+    { type: 'text', text: '\x1b[31m你好\x1b[0m\r\n\x1b]0;title\x07第二行 😀' },
+  ] } } }
+  assert.equal(eventText(assistant), '你好\n第二行 😀')
+
+  const user = { type: 'user/message', data: { role: 'user', content: [
+    { type: 'text', text: '\x9b32m第一段\x07' },
+    { type: 'text', text: '第二段\x1bPq\x1b\\' },
+  ] } }
+  assert.equal(renderUserText(user), '第一段\n第二段')
+
+  const spliced = { type: 'agent/inbox/spliced', data: { inserted: [
+    { content: [{ type: 'text', text: '\x1b[1m[work-state]\x1b[0m ok\r' }] },
+  ] } }
+  assert.equal(renderUserText(spliced), '[work-state] ok')
+
+  const call = { type: 'tool/call', data: { name: '\x1b[33mread\x1b[0m', arguments: '{"path":"\x1b[31ma\x1b[0m"}' } }
+  assert.equal(eventText(call), 'read {"path":"a"}')
+})
+
+test('renderEvent sanitizes assistant, tool, job, and user events', () => {
+  const lines = renderEvent({
+    type: 'assistant/message',
+    data: { message: { content: [
+      { type: 'text', text: '\x1b[31mline1\x1b[0m\r\nline2' },
+      { type: 'reasoning', text: '\x1b]0;t\x07think\nhard' },
+    ] } },
+  }, 'full')
+  assert.deepEqual(lines, ['  line1', '  line2', '  \u2726\uFE0E think hard'])
+
+  const jobLines = renderEvent({ type: 'job/registered', data: { kind: '\x1b[35mpwsh\x1b[0m', label: '\x1b]0;x\x07npm test\r\n' } })
+  assert.deepEqual(jobLines, ['  \u29D7 pwsh · npm test'])
+
+  const userLines = renderEvent({ type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '\x1b[31m' }] } })
+  assert.deepEqual(userLines, [])
+})
+
+test('titleOf, shortCwd, and shortAge sanitize controls and handle edge inputs', () => {
+  assert.equal(titleOf(null), '(untitled)')
+  assert.equal(titleOf({ projections: { values: { title: '\x1b[31m标题\x1b[0m\n副标题' } } }), '标题 副标题')
+  assert.equal(titleOf({ projections: { values: { title: '\x1b]0;x\x07' } } }), '(untitled)')
+
+  assert.equal(shortCwd('C:\\Users\\\x1b[31mAlice\x1b[0m\\repo\r\n'), 'Alice/repo')
+  assert.equal(shortCwd('\x1b[31m'), '?')
+
+  assert.equal(shortAge(null), '')
+  assert.equal(shortAge(NaN), '')
+  assert.equal(shortAge(Infinity), '')
+  assert.equal(shortAge('not-a-timestamp'), '')
+  assert.equal(shortAge(Date.now()), '刚刚')
 })

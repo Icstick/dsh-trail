@@ -1,0 +1,28 @@
+[Unit]
+Description=dsh-trail Session Cache Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust ExecStart if dsh-trail is installed globally or via npm prefix
+ExecStart=%h/.local/bin/dsh-trail serve --recent 5
+Restart=on-failure
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# Security & permission hardening
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+# Pass optional overrides via a 0600 env file rather than inline secrets
+Environment=NODE_ENV=production
+# EnvironmentFile=%h/.config/dsh-trail/serve.env
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

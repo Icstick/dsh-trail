@@ -8,8 +8,9 @@
 // mistaken for a Host. Both are noted rather than solved: solving the second needs
 // the Host's cooperation, which this client does not control.
 import { execFileSync } from 'node:child_process'
+import { isLoopbackHost } from './rpc.mjs'
 
-export const DOCUMENTED_PORTS = [2830, 19387, 38080]
+export const DOCUMENTED_PORTS = [3080, 2830, 19387, 38080]
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '0.0.0.0', '::'])
 
@@ -20,6 +21,7 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '0.0.0.0', '::'])
  * body "unauthorized", which made it look exactly like a DSH Host.
  */
 const HOST_PROCESS = /^(node(\.exe)?|dsh|DeepSeek Harness(\.exe)?)/i
+const DARWIN_HOST_PROCESS = /^(node|dsh|DeepSeek)/i
 
 /** Ports listening on loopback owned by a Host-like process, lowest first. */
 export function listenerPorts({ platform = process.platform, run = execFileSync } = {}) {
@@ -31,7 +33,9 @@ export function listenerPorts({ platform = process.platform, run = execFileSync 
         if (!/LISTENING/i.test(line)) continue
         const cols = line.trim().split(/\s+/)
         const match = /([0-9.]+|\[[0-9a-f:]+\]):(\d+)$/i.exec(cols[1] ?? '')
-        if (match && LOOPBACK.has(match[1].replace(/^\[|\]$/g, ''))) owners.set(Number(match[2]), Number(cols[4]))
+        if (!match) continue
+        const host = match[1].replace(/^\[|\]$/g, '')
+        if (LOOPBACK.has(host) || isLoopbackHost(host)) owners.set(Number(match[2]), Number(cols[4]))
       }
       const names = new Map()
       for (const line of String(run('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8' })).split('\n')) {
@@ -39,15 +43,35 @@ export function listenerPorts({ platform = process.platform, run = execFileSync 
         if (match) names.set(Number(match[2]), match[1])
       }
       for (const [port, pid] of owners) {
-        if (port > 1024 && HOST_PROCESS.test(names.get(pid) ?? '')) ports.add(port)
+        if (port > 1024 && port <= 65535 && HOST_PROCESS.test(names.get(pid) ?? '')) ports.add(port)
+      }
+    } else if (platform === 'darwin') {
+      for (const line of String(run('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], { encoding: 'utf8' })).split('\n')) {
+        if (!/\(LISTEN\)\s*$/i.test(line)) continue
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        const cols = trimmed.split(/\s+/)
+        const cmd = (cols[0] ?? '').replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) =>
+          String.fromCharCode(parseInt(hex, 16)),
+        ).trim()
+        if (!DARWIN_HOST_PROCESS.test(cmd)) continue
+        const match = /(?:^|\s)(\*|[0-9.]+|\[[0-9a-f:]+\]):(\d+)\s+\(LISTEN\)\s*$/i.exec(trimmed)
+        if (!match) continue
+        const host = match[1].replace(/^\[|\]$/g, '').toLowerCase()
+        if (host !== '*' && !LOOPBACK.has(host) && !isLoopbackHost(host)) continue
+        const port = Number(match[2])
+        if (port > 1024 && port <= 65535) ports.add(port)
       }
     } else {
       for (const line of String(run('ss', ['-ltnpH'], { encoding: 'utf8' })).split('\n')) {
         const cols = line.trim().split(/\s+/)
         const match = /([0-9.]+|\[[0-9a-f:]+\]):(\d+)$/i.exec(cols[3] ?? '')
         const owner = /users:\(\("([^"]+)"/.exec(line)
-        if (!match || !LOOPBACK.has(match[1].replace(/^\[|\]$/g, ''))) continue
-        if (Number(match[2]) > 1024 && HOST_PROCESS.test(owner?.[1] ?? '')) ports.add(Number(match[2]))
+        if (!match) continue
+        const host = match[1].replace(/^\[|\]$/g, '')
+        if (!LOOPBACK.has(host) && !isLoopbackHost(host)) continue
+        const port = Number(match[2])
+        if (port > 1024 && port <= 65535 && HOST_PROCESS.test(owner?.[1] ?? '')) ports.add(port)
       }
     }
   } catch {
@@ -61,15 +85,56 @@ export function listenerPorts({ platform = process.platform, run = execFileSync 
  * 401 with the body "unauthorized", so this is the least revealing request that
  * still tells a Host from a stranger.
  */
-export async function looksLikeHost(base, { fetchImpl = fetch, timeoutMs = 800 } = {}) {
+export async function looksLikeHost(base, { fetchImpl = fetch, timeoutMs = 800, maxBytes = 1024 } = {}) {
   try {
-    const response = await fetchImpl(new URL('/api/session/list', base), {
+    const url = new URL('/api/session/list', base)
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !isLoopbackHost(url.hostname)) {
+      return false
+    }
+    const response = await fetchImpl(url, {
       method: 'GET',
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     })
-    if (response.status !== 401) return false
-    const body = String(await response.text()).trim()
-    return body === 'unauthorized'
+    if (response?.status !== 401) {
+      await response?.body?.cancel?.().catch(() => {})
+      return false
+    }
+    const contentLength = response.headers?.get?.('content-length')
+    if (contentLength !== null && contentLength !== undefined) {
+      const advertised = Number(contentLength)
+      if (Number.isFinite(advertised) && advertised > maxBytes) {
+        await response.body?.cancel?.().catch(() => {})
+        return false
+      }
+    }
+    if (typeof response.body?.getReader === 'function') {
+      const reader = response.body.getReader()
+      const chunks = []
+      let total = 0
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const bytes = value instanceof Uint8Array ? value : Buffer.from(value)
+          total += bytes.byteLength
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {})
+            return false
+          }
+          chunks.push(bytes)
+        }
+      } finally {
+        reader.releaseLock?.()
+      }
+      return Buffer.concat(chunks, total).toString('utf8').trim() === 'unauthorized'
+    }
+    if (typeof response.text === 'function') {
+      const raw = String(await response.text())
+      if (Buffer.byteLength(raw, 'utf8') > maxBytes) return false
+      return raw.trim() === 'unauthorized'
+    }
+    return false
   } catch {
     return false
   }

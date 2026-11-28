@@ -1,150 +1,184 @@
-# 当前状态（2026-11-27 夜 · v0.1.0）
+# 当前状态（2026-11-28 · v0.2.0）
 
-`D:/Gemini_workspace/dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
+`dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
 
+Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独立产品化与跨平台分发 `M-PROD`）已全部落地并完成离线闭环验证。
 
-## 现在是什么样（2026-11-27 晚汇总）
+---
 
-两天里（11-26 → 11-27）从 MVP 长到这里，以下都对着真 Host / 真 TUI 验过：
+## 现在是什么样（2026-11-28 · v0.2.0 汇总）
 
-**看**
-- 会话视图：流式正文、六类内容各三档（`/details`）、工具调用与结果、审批与提问卡片
-- 消息单元：每条消息有 id，可 **Ctrl+P / Ctrl+N 走**（正文标 `▸`，视口跟随）、`/fold` 折叠、`/copy` 复制
-- `/trajectory` 轮次面板：`Enter` 跳到那一轮
-- 分屏（左右/上下）、每格独立滚动、宽屏侧栏（≥120 列）
-- 行首符号 `⚙ ⚖ ✦ ✖` 带 U+FE0E（文本呈现选择子）：终端想按 emoji 画成双宽时会被这一位按回来，行不会整体错位一格
-- **多端各看各的**：两个客户端同时看一个会话，折叠（`ui.folded`）、光标（`ui.anchor`）、滚动（`pane.scroll`）
-  全在本地，0 次 RPC——不下发，也不读别人的。实测：一端 `/fold` 后那边出现折叠提示，另一端同一位置仍是原文
+### 看与交互（含 Phase 2 `M-TUI`）
+- **多级菜单首页与启动自动挂钩（方案 A）**：默认端口改为 WebUI `127.0.0.1:3080`；无参启动在默认本地端口未应答时自动执行 `probeHost()`（先试 `3080 / 2830 / 19387 / 38080`，再扫本机 Host 进程端口）并重签 `authority` cookie，同时经由 `attach.mjs` 真凭据预检后才渲染首页——顶部状态胶囊诚实标出 `● 已挂钩` / `◐ 待鉴权` / `○ 未挂钩`，杜绝假挂钩错觉。`home.mjs` / `home-menu.mjs` / `home-input.mjs` 实现 3 级圆角卡片菜单（最近会话、新建会话编辑器、会话工作台含双格分屏、Host 切换/重扫/`--boot`、`serve` 控台、主题与详情实时切换、内嵌可滚动 `doctor`/`cache`/`where` 视图）。
+- **后台噪声折叠**：`background.mjs` 识别 `[work-state]` / `[acp:observation]` 等后台系统注入；可通过 `[details] system` 或 `/details system hidden|collapsed|full`（默认 `collapsed`）即时切换，宽屏侧栏受 `sidepanelWorkState`（默认 `true`）控制展示进展摘要。
+- **消息单元与导航**：每条消息有 id，可 `Ctrl+P` / `Ctrl+N` 游走（正文标 `▸`，视口跟随）、`/fold` 折叠、`/copy` 或 `/copy code [序号]` 复制；`/trajectory` 轮次面板 `Enter` 跳到那一轮。
+- **排版与宽度引擎**：`width.mjs` 使用 `Intl.Segmenter` 按 Grapheme 字素簇计算宽度（正确处理 EAW、ZWJ、VS15/VS16、肤色修饰符与 Tab），支持 CJK 避头尾禁则（`NO_START` / `NO_END`）与软折行、ANSI/OSC 8 安全裁剪与对齐（`clipTo` / `padTo`），修复 `00m` SGR 重置匹配；`home-input.mjs` / `picker.mjs` / `bottom.mjs` 编辑光标全面 Grapheme 化，中文输入不撑裂边框。
+- **色彩能力与主题预设**：`palette.mjs` 与 `theme.mjs` 支持 **4 级色彩自动检测**（`truecolor` / `ansi256` / `basic16` / `none`，遵守 `NO_COLOR`、`FORCE_COLOR`、`COLORTERM`、`WT_SESSION` 与 `config.colorMode`），提供 **6 套现代预设**（`midnight`、`nord-mist`、`catppuccin-mocha`、`paper-light`、`violet-frost`、`mono`）及旧预设名兼容（`default` / `dark` / `light` / `mono`），覆盖 37 个语义角色；`screen.mjs` 零硬编码 SGR。
+- **统一 Markdown 与复制友好代码块**：`markdown.mjs` 实现流式与已落盘消息统一渲染（标题、嵌套列表、引用块、水平线、CJK 对齐表格、仅允许 `http:`/`https:` 的安全 OSC 8 链接）；代码着色拆分为独立可选模块 `src/ui/syntax.mjs`（受 `syntaxHighlight` 控制，零改动源码字符）；代码块采用无右/底框的复制友好样式（受 `codeBlockPrefix` 控制，可切换零前缀纯净复制）。
+- **克制卡片与浮层路由**：`layers.mjs` 统一键盘分发；`list-layer.mjs` 支持有界滚动视窗与上下溢出计数；`card.mjs` 与 `pending-layer.mjs` 仅在模态 `pending` 审批/提问卡与 `list-layer` 面板使用圆角卡片框 `╭─ … ─╮`，`completion` 与 `toast.mjs` 保持紧凑轻量；`screen.mjs` 为分屏 `│` 与侧栏增加边距隔离并保持每格独立滚动与度量。
+- **行首符号与多端独立视图**：`symbols.mjs` 为 `⚙ ⚖ ✦ ✖` 固定 U+FE0E；两客户端同看一会话时，折叠（`ui.folded`）、光标（`ui.anchor`）、滚动（`pane.scroll`）全在本地，0 次 RPC。
 
-**改**
-- 会话：`/rename`、`/fork`、`/new [目录]`、`/archive` / `/unarchive`
-- 工作区：面板切换、`new` / `rename` / `up` / `down` / `delete yes`（只取消分组，会话与文件保留）
-- 模型：`/model` 切当前会话、`/model global` 改全局默认
-- 队列：面板 `d` 删 / `s` 转插话 / `e` 借输入框改写。**插话的语义是「排到队尾、这一轮结束后注入」**，
-  不是插到下一个（2026-11-27 实测：`placement` 从 `queued` 变成 `steering`，位置移到队尾）
+### 改与控
+- **会话与工作区**：`/rename`、`/fork`、`/new [工作区序号|目录]`（首页菜单与 `/new` 均支持选择已注册工作区并以 `workspaceId` 创建并挂载会话）、`/archive` / `/unarchive`；`/workspace` 支持 `new` / `rename` / `up` / `down` / `delete yes`（只取消分组，会话与文件保留）；`@路径` / `@"含空格路径"` 文件与目录引用支持 Host `fileReferences/list` 与本地工作区双路补全（目录可下钻或插入 `./` 引用）。
+- **模型与队列**：`/model` 切当前会话、`/model global` 改全局默认；`/queue` 支持面板 `d` 删 / `s` 转插话 / `e` 借输入框改写。**插话的语义是「排到队尾、这一轮结束后注入」**，不是插到下一个。
 
-**连**
-- 本地 / SSH 隧道 / `--boot <profile>`（web 类 profile 用启动令牌换 cookie）
-- 断流自动重连并从 `seq` 续传（会话与工作区两路）
-- **常驻缓存**：`dsh-trail serve --session <id>` 跟会话并把帧写进 `~/.dsh-trail/cache/`，
-  `open` 时先回放再续传（离开期间的事还在）；同一错误连续 5 次就停下来报，不刷屏；
-  `dsh-trail cache` 看每份多大、多少帧、最后写于何时；`serve --recent 5` 不用逐个列会话；
-  重开时状态栏给一行「离开 2 小时：4 个回合 · 37 次工具调用 · 3 次失败」（没有内容就不说）
+### 连、安全与资源护栏（含 Phase 2 `M-SEC`）
+- **终端控制序列净化**：`src/render/sanitize.mjs`（以及 `src/ui/sanitize.mjs` 3 行兼容重导出）提供流式 `createControlStripper` 与 `stripTerminalControls`，在渲染、纯文本 CLI、待答卡、缓存摘要与 `doctor` 路径统一剥离 ECMA-48 CSI / OSC / DCS / PM / SOS / APC 与危险 C0/C1 序列，防分片逃逸与终端注入。
+- **严格传输策略**：`assertTransportPolicy` 默认**严禁向非回环地址的明文 `http:`/`ws:` 发送 Cookie**（含局域网与 Tailscale/WireGuard IP；仅 `127.0.0.1`、`127.0.0.0/8`、`::1`、`localhost` 视为回环），阻断时给出可执行修复指引（`ssh` 隧道、`https:` 或在 `[[hosts]]` 显式配置 `allow_insecure = true`）。
+- **RPC / WS 流 / 启动 / 隧道 / 探针护栏**：
+  - `rpc.mjs`：超时限制（`15_000ms`）、响应上限（`16 MiB`）、`authority` 透传。
+  - `stream.mjs`：`authority` 与 `allowInsecure` 透传、`maxPayload = 16 MiB`、`maxInbox = 4096` 高低水位背压（`socket.pause/resume`）、`20_000ms` `ping/pong` 心跳；`session-events.mjs` 补齐 `$events` `250ms..10s` 指数退避重连及 `eventsAbort` 清理。
+  - `boot.mjs`：`cookieFromLaunch` 校验 `http:`/`https:`、回环、同源 `expectedBase`、`redirect: 'manual'`、主动取消响应体与 `5000ms` 超时；`bootHost` 校验 profile 名、`--no-open`、可执行文件元字符及 `cmd.exe /d /s /c` 安全引号。
+  - `tunnel.mjs`：校验 `ssh` 非 `-` 开头且无控制符、端口范围 `1..65535`、`--` 防参数注入、端口占用预检与异常子进程清理。
+  - `probe.mjs`：`redirect: 'manual'`、响应体 `1024 B` 截断、仅 loopback，并补齐 macOS（`darwin`）`lsof` 分支。
+  - `credentials.mjs`：严格解析 `browser-session` 段、拒绝 `\r`/`\n` 头注入、`Buffer.fill(0)` 清零密钥缓冲、POSIX `0o600` 权限提示。
+- **守护缓存、锁与本地控制端点**：`daemon/service.mjs` 使用 `0o700`/`0o600` 权限、`serve.lock` OS 排他锁（进程异常退出由内核释放）、Windows Named Pipe（`\\.\pipe\dsh-trail-serve-<sha256_16>`）或 POSIX UDS（`serve.sock`）+ `serve.pid` 随机 `nonce` 握手，彻底取消慢速 PowerShell 查询与 Windows `node.exe` PID 复用误杀；`darwin` 补齐 `ps -p <pid> -o command=`；`cache.mjs` 使用 `64 KiB` 流式扫描、`16 MiB` 单行上限、延迟打开写者与 `O(1)` 内存 `compactAsync`；`main.mjs` 对 `--detach` 日志做 `5 MiB` 轮转（`serve.log.1`），并修复 `running.done` `anyGaveUp` 退出码 `1`。
+- **会话内存滑窗与生命周期**：`store.mjs` 在 `events.length > 3000 && scroll === 0` 时裁剪头部旧事件、同步清理 `seen` 并将 `hasMore` 置回 `true`，确保上滚 `loadOlder()` 无缝衔接；实时 `event` 帧同步推进 `cursor`；限制 `streaming` 条目（20）与字符上限（`512 KiB`）；`home.mjs` 退出路径清理 50ms 定时器，`session-view.mjs` 清理 `noteTimer` 与信号监听。
 
-**验过的平台**：Windows（本机，真 PTY）与 Linux（cloud-server，`script(1)` 造 pty 驱动）；
-macOS 只在代码里推断过，没实测。常驻缓存两端都跑过：Windows 与 Linux 各一轮
-`serve --detach` → `--status` → `cache` → `--stop`，390 单测 + 8 集成在 C 机上同样全绿。
+### 产品化与分发（含 Phase 2 `M-PROD`）
+- **配置校验与运行期探测**：`src/config.mjs` 校验全部配置字段（含 `256 KiB` 体积上限与安全的 `~` 展开）；`src/runtime.mjs` 统一探测 `sea` / `bundle` / `source` 模式、读取编译期版本/commit/构建时间与 SEA 资产。
+- **只读诊断命令**：`src/cli/doctor.mjs` 实现 `dsh-trail doctor [--host <name>] [--all-hosts] [--json] [--verbose]`，覆盖 `runtime`、`config`、`auth`、`tools`、`host` 五个域，严格只读且通过 `redactSecrets` + `stripTerminalControls` 杜绝秘密与转义符泄露，退出码遵循 `0`（健康）/ `1`（失败）/ `2`（仅警告）。
+- **单文件 Bundle、SEA 与部署模板**：`scripts/build-bundle.mjs` 产出零运行时外部依赖的 `dist/dsh-trail.mjs`（ESM）与 `dist/dsh-trail.cjs`（CJS）；`sea-config.json` 与 `scripts/build-sea.mjs` 生成脱离 Node 运行环境的独立 SEA 可执行文件；`.github/workflows/release.yml` 定义 6 平台矩阵（`win32-x64`、`win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` + `SHA256SUMS.txt`）；`deploy/` 提供通用 `dsh-trail.sh`、`config.example.toml`、`systemd` / `launchd` / Windows Task Scheduler 前台模板（个人配置完整迁至 `.gitignore` 与 `"files"` 双重隔离的 `deploy/local/` 保留）。
 
-**还没做**
-- 没有：能想到的都做完了。下面「已知缺口」里的是外部限制或设计取舍，不是待办
+**验过的平台与边界**：
+- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测 **709/709 全绿（0 失败 / 0 跳过）**、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
+- **待 CI 实跑项**：物理 `win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` 实机 `lsof`/`ps`/UDS/`launchd`/`systemd` 与 SEA 打包运行由 `.github/workflows/release.yml` 跨平台 runner 实跑验收（当前在源码与离线单测中已完整覆盖分支与边界逻辑）。
 
-## 能做什么（都验过）
+---
+
+## 核心能力与历史验证
 
 | 能力 | 证据 |
 |---|---|
-| 装出来能跑 | `npm pack` → 干净目录 `npm install`（3 个包）→ `list` / `help` 正常 |
-| 无参数进新建界面 | 真 PTY：居中输入框 + 提示行 |
+| 打包与脱离 Node 运行 | `npm pack --dry-run` 严格 5 文件；`dist/dsh-trail.exe`（SEA）脱离 `node` 路径离线冒烟通过 |
+| 无参数进新建界面 | 真 PTY：居中输入框 + 提示行（Grapheme 编辑器修复中文撑裂） |
 | 回车建会话并发首条消息 | 真 PTY：`▎ ❯ accept probe` + 回复 |
 | 流式输出 | `verify/stream2.mjs`：流式文本与落盘消息逐字节一致 |
 | 工具调用渲染 | 真 PTY：`⚙ run_code · …` |
 | **审批卡片 + y/n** | 真 PTY：3 条 `approval/asked`，按 `y` → journal 三条 `allowed-once` |
 | **问题卡片 + 数字选择** | 真 PTY：卡片弹出，按 `1` → Enter → agent 收到 `selected:["出发"]` |
-| 两格分屏 | 真 PTY：`│` 分隔 + `[ctrl+B 前缀]` |
-| `/sessions` / `resume` | 真 PTY：列出 84 个，选中后打开 |
+| 两格分屏 | 真 PTY：`│` 分隔（带边距隔离）+ `[ctrl+B 前缀]` |
+| `/sessions` / `resume` | 真 PTY：列出已有会话，选中后打开 |
 | 无效会话 id | `dsh-trail: 没有这个会话：…` + 退出码非零 |
 | journal 与 Web 一致 | J1：两条独立连接 1595 条事件 seq/hash/cursor 全同 |
 | 撤销 / Ctrl+C / `/quit` / 补全回车 | 真 PTY 逐项验过 |
 
-## `--probe` 的安全边界（2026-11-27）
+## `--probe` 与启动自动探测的安全边界
 
-`--probe` 现在先试 2830 / 19387 / 38080，再枚举本机 loopback 上**由 Host 类进程持有**的监听端口
-（`node` / `dsh` / `DeepSeek Harness`），逐个发一次 `GET /api/session/list`，判据是「401 且 body 恰好是
-`unauthorized`」。桌面版用随机端口（实测 63977），这是唯一的发现方式。
+`--probe`（及默认本地启动时的自动探测）现在先试 `3080` / `2830` / `19387` / `38080`，再枚举本机 loopback 上**由 Host 类进程持有**的监听端口
+（`node` / `dsh` / `DeepSeek Harness`；Windows 用 `netstat`/`tasklist`，macOS 用 `lsof`，Linux 用 `ss`），逐个发一次 `GET /api/session/list`，判据是「401 且 body 恰好是
+`unauthorized`」。桌面版用随机端口（例如某次实测随机端口），这是唯一的发现方式。
 
-**三条硬约束**（写在 `src/connect/probe.mjs` 顶部）：探针不带任何 cookie、只发 GET、只连 loopback。
+**三条硬约束**（写在 `src/connect/probe.mjs` 顶部）：探针不带任何 cookie、只发 GET（`redirect: 'manual'`、响应体上限 `1024 B`）、只连 loopback。
 
 存在的风险，**已注明、暂不解决**：
 
 | 风险 | 现状 | 为什么先不解决 |
 |---|---|---|
-| 误判：陌生服务也返回 401 + `unauthorized` | 加进程过滤前，本机 65 个监听端口里有 Antigravity 的 `language_server` 正是这样，会抢在真 Host 之前命中 | 已用进程过滤 + 严格判据压到很低，但理论上仍非零；彻底解决要 Host 提供一个可鉴别的握手，客户端单方面做不到 |
-| 探测行为本身像端口扫描 | 过滤后本机只剩 3 个候选；每波 8 个并发、每个 800ms 超时 | 属于「发现 Host」这件事的固有成本；企业 EDR 可能报告，本机 loopback 上通常不拦 |
+| 误判：陌生服务也返回 401 + `unauthorized` | 已用进程过滤 + 严格判据压到很低，但理论上仍非零 | 彻底解决要 Host 提供可鉴别的握手，客户端单方面做不到 |
+| 探测行为本身像端口扫描 | 过滤后候选极少；每波 8 个并发、每个 800ms 超时 | 属于「发现 Host」这件事的固有成本；本机 loopback 上通常不拦 |
 | TOCTOU：探测通过到真正连接之间端口易主 | 窗口在毫秒级 | 要消除得靠连接时的双向校验，代价大于收益 |
 
 凭据本身不在这条链路上：cookie 只在确定 Host 之后、连那个地址时才签，探针阶段一个字节都不发。
 
-## 已知缺口
+## 已知缺口与外部边界
 
 | 项 | 影响 | 备注 |
 |---|---|---|
-| 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，单测仍可跑 |
+| 跨平台非 `win32-x64` 实机运行 | `darwin`/`linux`/`win32-arm64` 实机未在本地执行 | 依赖 `.github/workflows/release.yml` 矩阵跑通；逻辑已覆单测 |
+| 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，离线单测仍可跑 |
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
-
 | 复制依赖终端支持 OSC52 | 不支持的终端里 `/copy` 静默失败 | 兜底是 `dsh-trail copy <id> [seq]` 打到 stdout，接 `clip` / `pbcopy` / `xclip` |
 
 ## 测试
 
+```bash
+npm run check     # 入口语法检查（node --check src/main.mjs）
+npm test          # 709 个离线单元测试（60 个文件，隔离 DSH_HOME 下 0 失败 / 0 跳过）
+npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
-npm test          394 个单元测试，不需要 Host
-npm run test:live 8 个集成测试，需要 DSH_TRAIL_BASE
-```
+
+### 单元测试套件清单（60 个文件 / 709 个用例）
 
 | 套件 | 覆盖 |
 |---|---|
-| `width` | 字符/显示宽度、换行、裁剪 |
-| `markdown` | 围栏、标题、列表 |
-| `detail` | 六个类别与档位、拒绝消息 |
-| `keymap` | 规格解析、标签、每个默认绑定 |
-| `pending` | 问题卡与审批卡、去重、选中标记 |
-| `store` | snapshot/event/stream 归约、去重、前插 |
-| `bottom` | 撤销分组、退格、清空、层优先、粘贴 |
-| `view` | 用户消息、助手文本、工具行、折叠提示、状态栏 |
-| `commands` | 补全、参数级补全、applyCompletion |
-| `commands-run` | `/model` `/trajectory` `/details` `/sessions` `/quit` |
-| `screen` | 尺寸下限、滚动钳制、可见行、宽度不溢出、侧栏拼接 |
-| `responsive` | 断点、侧栏宽度、窄屏状态栏 |
-| `sidepanel` | 面板内容、宽度、与正文拼接 |
-| `layers` | 替换、顺序、键的分发顺序 |
-| `render-events` | 13 类事件各自的渲染、三档详细度 |
-| `session-completions` | `@` 路径、`/` 命令、索引复位 |
+| `attach` | 自动探测触发规则、随机端口发现后重签 `authority` cookie、真实 `connected`/`auth_failed`/`disconnected` 预检、热切节点与 `--boot` |
+| `boot` | `cookieFromLaunch` 源/回环/跳转/超时与 body 取消、`bootHost` profile 校验与 `cmd.exe` 引号防注入 |
+| `bottom` | Grapheme 光标移动、撤销分组、退格、清空、层优先、粘贴节流 |
+| `cache` | 64 KiB 流式扫描、16 MiB 单行上限、半截尾行、压缩到最后一个 snapshot、`O(1)` `compactAsync` 原子替换 |
+| `cache-cli` | 缓存目录不存在 / 空 / 有内容 / 半截行 / 过滤 |
+| `cli` | 非 TTY 回落、坏配置下 `cache`/`serve --status/--stop` 仍可用、未知 host、`--help`/`--version`、参数解析边界 |
+| `clipboard` | OSC52 写法、长度上限与空文本拒绝 |
+| `commands` | `/` 补全、9 类 `/details` 参数补全、`applyCompletion` |
+| `commands-run` | `/model` `/trajectory` `/details` `/sessions` `/copy code` `/quit` 与 Toast 提示 |
+| `config` | 配置路径、环境变量、`MAX_CONFIG_BYTES`、TOML 校验（`allow_insecure`/`theme`/`colorMode`/`details`/`~` 展开） |
+| `credentials` | `.credentials.yaml` `browser-session` 严格解析、CRLF 拒绝、密钥清零与 POSIX `0600` 警告 |
+| `detail` | 9 个类别（含 `system`/`job`/`approval`）与档位、拒绝非法档位 |
+| `digest` | `cacheDigest` O(1) 扫描与 `digestLine` 离开摘要格式 |
+| `doctor` | `--host`/`--all-hosts`/`--json`/`--verbose`、5 域只读诊断、`0/1/2` 退出码、零密文与控制符泄露 |
 | `edge` | 空会话、超长行、一列终端、畸形帧 |
-| `config` | 配置路径、两个环境变量名 |
-| `theme` | 四个预设、覆盖、空值关色（含渲染层） |
-| `cli` | 非 TTY 回落、坏配置、未知 host、`--help`、`where` 仍可诊断 |
-| `session-keys` | 前缀键与滚动键走键位表、配置覆盖生效、Ctrl+C 三级 |
-| `pane` | 断流重连与 `throughSeq` 续传、stop、retarget |
-| `session-events` | ready 取 clientId、只有提问与审批进待答栈 |
-| `session-actions` | `/quit` 还原终端并退出、发送失败还原草稿 |
-| `rpc` | Host 不回包时超时，不冻界面 |
-| `view-units` | 单元层与扁平层逐字节一致（golden）、每条单元有 id |
-| `symbols` | 行首符号带 U+FE0E、宽度不变、源码里没有裸符号（反例守卫） |
-| `clipboard` | OSC52 写法、空文本拒绝 |
-| `event-text` | 复制出去的是文字，不是画面 |
-| `list-layer` | 可操作面板的移动、执行、Esc |
-| `cache` | 一行一帧、半截尾行、压缩到最后一个 snapshot、原子替换 |
-| `relay` | 续传点、退避封顶、放弃阈值、写者被杀后首帧不丢、snapshot 不堆叠 |
+| `event-text` | 复制出去的是文字（含去控制符），不是画面 |
+| `golden-frames` | `145/100/66` 列典型场景与浮层黄金帧快照回归 |
+| `home` | 新会话居中输入框、Grapheme 编辑与退出时 50ms 定时器清理 |
+| `keymap` | 规格解析、平台修饰键标签、每个默认绑定 |
+| `layers` | 浮层替换、优先级顺序、`handleKey` 顶层优先分发 |
+| `list-layer` | 可操作面板的移动、滚动窗口溢出提示、执行、`Esc` |
+| `markdown` | 流式与落盘统一、标题/嵌套列表/引用/水平线/CJK 表格、安全 OSC 8、无右框代码块 |
+| `pane` | 断流重连与 `throughSeq` 续传、stop、retarget、`>3000` 滑窗后 `loadOlder` |
+| `pending` | 问题卡与审批卡、去重、上限、`stripTerminalControls` 净化 |
+| `picker` | 会话选择器宽度计算、CJK 不错位与 bracketed paste 净化 |
+| `plain` | `list`/`tail`/`copy` 非 TTY 输出、`createControlStripper` 分片净化与后台事件格式 |
+| `probe` | 仅保留 Host 类进程端口、特权端口与非 loopback 丢弃、401+`unauthorized`、1 KiB 截断与 `darwin` `lsof` |
+| `prod-dist` | `package.json` 白名单、`.gitignore`、`deploy/local/` 隔离、`deploy/*` 模板（XML/`ps1` 引号）、Bundle 与 `sea-config.json` |
+| `relay` | 续传点、退避封顶、5 次同错放弃、瞬态磁盘错误重试、可中断 `sleep` |
+| `render-events` | 13+ 类事件各自渲染、3 档详细度与后台消息折叠 |
 | `replay` | 回放顺序、窗口从最后 snapshot 起、missing 时纯透传、不破坏 seq 去重 |
-| `serve` | 一会话一 relay、启动时压缩、同错误不刷屏、stop 干净 |
-| `cache-cli` | 目录不存在 / 空 / 有内容 / 半截行 / 过滤 |
-| `probe` | 只留 Host 类进程的端口、特权端口与非 loopback 丢弃、401+`unauthorized` 才算 Host、按波次探测 |
-| `service` | pid 文件读写、裸数字兼容、只认 node 进程、Linux 命令行更严 |
-| `integration` | session/list、404、follow、事件流、无效 cookie、serve 真写缓存、回放+续传无重复 |
+| `responsive` | 断点、侧栏宽度、窄屏状态栏 |
+| `rpc` | `isLoopbackHost`、`assertTransportPolicy` 非回环明文阻断、`authority`、16 MiB 上限与超时 |
+| `runtime` | `isSea` / `isBundle` / `runtimeMode`、编译期版本注入与 SEA 资产回退 |
+| `sanitize` | ECMA-48 CSI/OSC/DCS/PM/SOS/APC/C0/C1 剥离与流式跨 chunk 截断状态机 |
+| `screen` | 尺寸下限、每格独立滚动钳制、`│` 边距、无硬编码 SGR、侧栏拼接 |
+| `scrolling` | 上下滚动偏移边界与重置 |
+| `serve` | 一会话一 relay、启动时压缩、同错误不刷屏、`anyGaveUp`/stop 干净 |
+| `service` | `0o700`/`0o600` 权限、`serve.lock` 排他锁、Named Pipe/UDS + `nonce` 握手、Windows 零盲杀与 `darwin` `ps` |
+| `session-actions` | `/quit` 还原终端并退出、发送失败还原草稿 |
+| `session-completions` | `@` 路径、`/` 命令、索引复位 |
+| `session-events` | `ready` 取 `clientId`、提问/审批进待答栈、`$events` 退避重连与中止清理 |
+| `session-keys` | 前缀键与滚动键走键位表、配置覆盖生效、Ctrl+C 三级 |
+| `session-screen` | 全屏渲染管线、浮层合成与分屏行隔离 |
+| `session-view` | 装配 `syntaxHighlight`/`codeBlockPrefix`/`sidepanelWorkState`/`onTrim` 与 `noteTimer`/信号清理 |
+| `sidepanel` | 面板内容、宽度、`sidepanelWorkState` 摘要与正文拼接 |
+| `store` | snapshot/event/stream 归约、去重、前插、`>3000 && scroll===0` 裁剪重置 `hasMore=true`、实时推进 `cursor` |
+| `stream` | `openStream` `authority`/非回环阻断/`maxPayload`/`maxInbox` 背压暂停恢复与 ping 心跳 |
+| `symbols` | 行首符号带 U+FE0E、宽度不变、源码里没有裸符号（反例守卫） |
+| `syntax` | `highlightCodeLine` 多语言着色、零改动源码字符与未知语言安全回退 |
+| `theme` | 6 套现代预设 + 旧别名兼容、4 级 `detectColorCapability`（含 `NO_COLOR`/`COLORTERM`）、自定义覆盖 |
+| `tui-background` | `[work-state]`/`[acp:observation]` 识别与 `/details system` 三档折叠展开 |
+| `tui-overlays` | `card` 圆角框、`toast` 胶囊、紧凑 `completion` 与 `pending-layer`/`list-layer` 交互 |
+| `tunnel` | SSH `--` 防注入、前导 `-` 拒绝、端口校验、占用检查与异常子进程回收 |
+| `typography` | CJK 避头尾禁则、软折行、连续 `▎` 竖轨与悬挂缩进 |
+| `verify` | `verify/{j1,stream,stream2}` 配置解析、`DSH_TRAIL_CWD`、timer/abort 清理 |
+| `view` | 用户消息、助手文本、工具行、折叠提示、状态栏（`●`/`○ 重连中`、仅以图标指示在线态） |
+| `view-units` | `createUnitCache`/`evictUnitCacheSeqs`、单元层与扁平层一致、每条单元有 id |
+| `width` | `Intl.Segmenter` Grapheme/ZWJ/VS16/Tab 宽度、CJK 换行、`clipTo`/`padTo` |
+| `workspaces` | 工作区排序/重命名/删除与多格切换 |
 
-写测试的过程里修掉了三个真 bug：
+### 集成测试清单（2 个文件 / 8 个用例，需 `DSH_TRAIL_BASE`）
 
-1. 闭合围栏显示 `── code ──` 而开头是 `── js ──`
-2. `renderUserText` 只认 `data.message.role`，`user/message` 事件的 `data.role` 不认
-3. `blocksOf` 只认 `data.message.content`，`data.content` 不认
+| 套件 | 用例数 | 覆盖 |
+|---|---|---|
+| `integration/live.test.mjs` | 6 | `session/list`、404、follow snapshot、`$events` ready、无效 cookie 拒绝等 |
+| `integration/daemon.test.mjs` | 2 | `serve` 真写缓存、缓存回放+续传无重复 |
 
-第 2、3 条合起来意味着 **`user/message` 事件从来没有被渲染过**——
-平时能看到用户消息，是靠 `agent/inbox/spliced` 那条分支兜住的。
+---
+
 ## 环境依赖
 
-- **Node ≥ 22.19**
+- **Node ≥ 22.19.0**（或直接使用针对目标平台编译好的原生 SEA 可执行文件，无需目标机安装 Node）
 - Host 地址：`~/.dsh-trail/config.toml`，或 `--host`，或 `--probe` 自动探测
-- 凭据：`<DSH_HOME>/.credentials.yaml` 的 `client-connection/browser-session` 密钥**离线自签** cookie
+- 凭据：`<DSH_HOME>/.credentials.yaml` 的 `client-connection/browser-session` 密钥**离线自签** cookie，或通过 `--cookie-file` 传入对端签发的会话 cookie 文件
 
 ### `workspace-write` 机器的前置条件
 
@@ -158,63 +192,43 @@ sandbox-local: windows-acl workspace grant failed:
 
 修法（管理员 PowerShell）：
 
+```powershell
+icacls "<WORKSPACE_PATH>" /setowner "<USERNAME>"
+icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 ```
-icacls "D:\DSH_workspace" /setowner "NeoVox"
-icacls "D:\DSH_workspace" /grant "NeoVox:(OI)(CI)F"
-```
+
+---
 
 ## 代码结构
 
-5512 行 / 55 个文件（`git ls-files src/**/*.mjs` 实测）。每个文件只做一件事；
-最大的是 `ui/commands-run.mjs`（359 行）——它已经拆过两回（`cmd-workspace`、`cmd-queue`），
-再长就该拆第三回。
+共 **68 个 `.mjs` 文件**（含 67 个主模块 + 1 个 3 行兼容重导出 `src/ui/sanitize.mjs` → `src/render/sanitize.mjs`），
+总计 **18,773 原始行**（按 `.split('\n')` 计 **18,841 行**）。
 
-| 目录 | 文件 | 行数 | 管什么 |
-|---|---|---|---|
-| `connect/` | 6 | 463 | RPC（超时与 https）、流、cookie 自签、SSH 隧道、`--boot`、`--probe` 找 Host |
-| `daemon/` | 6 | 420 | 帧缓存、中继、回放、常驻服务、pid 文件、离开期间摘要 |
-| `session/` | 2 | 174 | 事件归约、待应答（审批/提问） |
-| `render/` | 3 | 164 | 纯文本渲染、文本小件（`ui`/`cli` 共用）、行首符号 |
-| `ui/` | 28 | 3163 | 全屏视图 |
-| `cli/` | 5 | 354 | 各入口各自一个文件 |
-| `verify/` | 3 | 215 | J1 判据、流式一致性 |
-| 根 | 2 | 559 | `main.mjs`（组装）、`config.mjs` |
+| 目录 | 文件 | 原始行 | Split 行 | 管什么 |
+|---|---|---|---|---|
+| 根 (`src/`) | 3 | 1,458 | 1,461 | `main.mjs`（CLI 装配与连接编排）、`config.mjs`（TOML 校验）、`runtime.mjs`（SEA/Bundle 运行期探测） |
+| `src/cli/` | 8 | 4,144 | 4,152 | `doctor.mjs`（5 域只读自检）、`home.mjs` / `home-menu.mjs` / `home-input.mjs`（方案 A 多级工作台）、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs` |
+| `src/connect/` | 7 | 1,763 | 1,770 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs` |
+| `src/daemon/` | 6 | 1,765 | 1,771 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`（流式读写/异步压缩）、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs` |
+| `src/render/` | 4 | 499 | 503 | `sanitize.mjs`（ECMA-48 净化状态机）、`text.mjs`、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
+| `src/session/` | 2 | 280 | 282 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问） |
+| `src/ui/` | 35 | 8,463 | 8,498 | 全屏视图、排版、主题、Markdown、`syntax.mjs`、`file-reference.mjs`、浮层与交互（含 `ui/sanitize.mjs` 3 行重导出） |
+| `src/verify/` | 3 | 401 | 404 | `stream2.mjs`、`stream.mjs`、`j1.mjs` |
 
-`ui/` 里按职责分开，前十个都在 130 行以上：`commands-run` 359（命令调度）、`screen` 296
-（终端输出）、`session-view` 252（装配）、`view` 198（事件分派与状态栏）、`session-keys` 176、
-`cmd-workspace` 167、`bottom` 160（输入与层路由）、`render-events` 158（每类事件长什么样）、
-`pane` 140（单格状态与订阅）、`session-screen` 139、`keymap` 131。
+---
 
-其余：`workspaces` 107、`session-actions` 99、`cmd-queue` 96、`width` 92、`theme` 84、
-`commands` 65、`layers` 63、`list-layer` 63、`sidepanel` 53、`session-completions` 52、
-`detail` 40、`markdown` 37、`palette` 34、`session-events` 33、`clipboard` 25、
-`responsive` 24、`scrolling` 20。
-
-`cli/`：`home`（居中输入框）、`picker`（会话列表）、`plain`（list/tail/copy）、`cache`（缓存清单）、
-`commands`（组装）。
-## 排查记录
+## 排查记录（早期基线）
 
 ### 问题卡片：一度误判为「接不了」
-
-**最终结论**：`ask_user_question` 通过 `$events` 流的 waterfall 广播
-（`frame.event === 'user-questions/request'`），dsh-trail 能收、能显示、能应答。
-
-**误判过程**：两次测试都设计错了——第一次事后查历史没监听流，第二次开了流但只等 4 秒，
-提问根本没在窗口内发生。两个「证据」拼成一个看起来很扎实的错误结论。
-
-**教训**：验证「某个事件会不会广播」时，必须**同时**监听流和触发条件，
-窗口要覆盖触发之后的完整过程。
+**最终结论**：`ask_user_question` 通过 `$events` 流的 waterfall 广播（`frame.event === 'user-questions/request'`），dsh-trail 能收、能显示、能应答。
+**教训**：验证「某个事件会不会广播」时，必须**同时**监听流和触发条件，窗口要覆盖触发之后的完整过程。
 
 ### 新会话首屏「空白」：其实是顶部对齐
-
 短内容画在视口顶部，下面几十行空白，而读屏读的是末尾。改成底部对齐（81892d2）。
 
 ### 审批历史不渲染
-
-`approval/asked` / `approval/decided` 原本没有渲染分支，整段历史被静默丢弃。
-现在会显示，且决定带工具名（0b577c5 / a050475）。
+`approval/asked` / `approval/decided` 原本没有渲染分支，整段历史被静默丢弃。现在会显示，且决定带工具名（0b577c5 / a050475）。
 
 ## 施工日志
 
-按批次的过程记录（修了什么、怎么验的、踩了什么坑）搬到了 [log-20261126-27.md](log-20261126-27.md)。
-上面这些才是现状；日志只回答「当时为什么那么改」。
+早期按批次的过程记录（2026-11-26 → 11-27）在 [log-20261126-27.md](log-20261126-27.md)；Phase 1 审计与改造设计文档见 [README.md](README.md)。

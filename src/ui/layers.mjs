@@ -9,15 +9,27 @@ export function createLayers() {
   const stack = []
 
   const indexOf = id => stack.findIndex(layer => layer.id === id)
+  const priorityOf = layer => (Number.isFinite(layer?.priority) ? layer.priority : 0)
+
+  const entries = (context = {}) => {
+    const out = []
+    for (const layer of stack) {
+      const produced = layer.lines?.(context) ?? []
+      if (!Array.isArray(produced) || produced.length === 0) continue
+      out.push({ id: layer.id, priority: priorityOf(layer), lines: produced })
+    }
+    return out
+  }
 
   return {
     get all() { return stack },
 
-    /** Put a layer on top; an existing layer with the same id is replaced. */
+    /** Put a layer into the priority-ordered stack; an existing id is replaced. */
     push(layer) {
       const existing = indexOf(layer.id)
       if (existing >= 0) stack.splice(existing, 1)
       stack.push(layer)
+      stack.sort((a, b) => priorityOf(a) - priorityOf(b))
       return layer
     },
 
@@ -32,16 +44,16 @@ export function createLayers() {
 
     top() { return stack[stack.length - 1] },
 
+    entries,
+
     /** Rows every layer wants, top layer last (drawn closest to the input line). */
-    lines() {
+    lines(context = {}) {
       const out = []
-      for (const layer of stack) {
-        const produced = layer.lines?.() ?? []
-        if (produced.length === 0) continue
+      for (const entry of entries(context)) {
         // A blank row between panels: three stacked popups running together read
         // as one block, and the approval card stops looking like a command hint.
         if (out.length > 0) out.push('')
-        for (const line of produced) out.push(line)
+        for (const line of entry.lines) out.push(line)
       }
       return out
     },

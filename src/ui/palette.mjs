@@ -1,5 +1,6 @@
 // Colour roles. A theme only lights up the roles it names; anything else keeps
 // the default, so an incomplete theme cannot render half the screen invisible.
+import { PRESET_TOKENS, SEMANTIC_ROLES, normalizeCapability } from './theme.mjs'
 
 export const DEFAULT_C = {
   reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m',
@@ -9,25 +10,52 @@ export const DEFAULT_C = {
 
 const ansi = value => (value ? '\x1b[' + value + 'm' : '')
 
-export function paletteOf(theme) {
-  if (!theme?.values) return DEFAULT_C
-  // An empty string is a deliberate "off", not a missing value: `|| DEFAULT_C`
-  // here used to turn the documented off-switch back into the default colour.
-  const pick = key => {
-    const value = theme.values[key]
-    if (typeof value !== 'string') return DEFAULT_C[key]
-    return value === '' ? '' : ansi(value)
+const DEFAULT_BASIC16_TOKENS = PRESET_TOKENS.default.basic16
+
+const DEFAULT_PALETTE = Object.fromEntries(
+  SEMANTIC_ROLES.map(role => [
+    role,
+    Object.hasOwn(DEFAULT_C, role) ? DEFAULT_C[role] : ansi(DEFAULT_BASIC16_TOKENS[role] ?? ''),
+  ]),
+)
+
+const EMPTY_PALETTE = Object.fromEntries(SEMANTIC_ROLES.map(role => [role, '']))
+
+export function paletteOf(theme, capability) {
+  const cap = normalizeCapability(capability ?? theme?.capability) ?? 'basic16'
+  if (cap === 'none') return { ...EMPTY_PALETTE }
+  if (!theme?.values) return { ...DEFAULT_PALETTE }
+
+  const hasTokens = Boolean(theme.tokens && typeof theme.tokens === 'object')
+  const hasPreset = typeof theme.name === 'string' && Object.hasOwn(PRESET_TOKENS, theme.name)
+  const baseTokens = (hasTokens ? theme.tokens[cap] : null)
+    ?? (hasPreset ? PRESET_TOKENS[theme.name][cap] : null)
+    ?? DEFAULT_BASIC16_TOKENS
+  const overrides = theme.overrides && typeof theme.overrides === 'object' ? theme.overrides : null
+
+  const out = {}
+  for (const role of SEMANTIC_ROLES) {
+    if (overrides && Object.hasOwn(overrides, role)) {
+      out[role] = ansi(overrides[role])
+      continue
+    }
+    if (!hasTokens && typeof theme.values[role] === 'string') {
+      out[role] = theme.values[role] === '' ? '' : ansi(theme.values[role])
+      continue
+    }
+    if (
+      hasTokens &&
+      Object.hasOwn(theme.values, role) &&
+      typeof theme.values[role] === 'string' &&
+      theme.capability === cap &&
+      theme.values[role] !== baseTokens[role]
+    ) {
+      out[role] = theme.values[role] === '' ? '' : ansi(theme.values[role])
+      continue
+    }
+    out[role] = Object.hasOwn(DEFAULT_C, role) && !hasTokens && !hasPreset
+      ? DEFAULT_C[role]
+      : ansi(baseTokens[role] ?? '')
   }
-  return {
-    reset: DEFAULT_C.reset,
-    bold: DEFAULT_C.bold,
-    status: DEFAULT_C.status,
-    dim: pick('dim'),
-    user: pick('user'),
-    assistant: pick('assistant'),
-    tool: pick('tool'),
-    job: pick('job'),
-    error: pick('error'),
-    reasoning: pick('reasoning'),
-  }
+  return out
 }

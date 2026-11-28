@@ -1,6 +1,7 @@
 // One Session being watched. A pane owns its state, its stream and its scroll
 // position; it knows nothing about layout, keys or the screen.
 import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
+import { clipFlat } from './width.mjs'
 
 /**
  * @param options.sessionId  Session to follow
@@ -8,9 +9,30 @@ import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
  * @param options.rpc        rpc function, for session/state queue depth
  * @param options.onUpdate   called whenever this pane changed something visible
  */
-export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }) {
+export function createPane({
+  sessionId,
+  follow,
+  rpc,
+  onUpdate = () => {},
+  wait,
+  onTrim = null,
+  maxEvents,
+  measureAddedRows: defaultMeasureAddedRows = null,
+}) {
   // Injected so tests can run the reconnect loop without real timers.
-  const sleep = wait ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+  const defaultSleep = (ms, signal) => new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return }
+    let timer = null
+    const done = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null }
+      signal?.removeEventListener?.('abort', done)
+      resolve()
+    }
+    timer = setTimeout(done, ms)
+    timer.unref?.()
+    signal?.addEventListener?.('abort', done, { once: true })
+  })
+  const sleep = wait ?? defaultSleep
   const pane = {
     sessionId,
     state: createSessionState(),
@@ -20,6 +42,8 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
   }
 
   const touch = () => onUpdate(pane)
+
+  const trimOptions = () => (maxEvents === undefined ? {} : { maxEvents })
 
   const refreshQueue = async () => {
     try {
@@ -32,7 +56,11 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
   }
 
   const ingest = frame => {
-    const outcome = pane.state.ingest(frame)
+    const outcome = pane.state.ingest(frame, {
+      canTrim: pane.scroll === 0,
+      ...trimOptions(),
+    })
+    if (outcome.trimmed?.length > 0) onTrim?.(outcome.trimmed, pane)
     if (outcome.kind === 'snapshot') {
       pane.extra.connected = true
       if (pane.extra.note === '重连中…') pane.extra.note = ''
@@ -53,7 +81,7 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
     return outcome
   }
 
-  const loadOlder = async () => {
+  const loadOlder = async ({ measureAddedRows } = {}) => {
     if (pane.loadingOlder || !pane.state.hasMore) return
     pane.loadingOlder = true
     try {
@@ -66,10 +94,17 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
       const records = (page?.records ?? []).map(record => record.event ?? record)
       const added = pane.state.prepend(records)
       pane.state.setHasMore(page?.hasMore ?? false)
-      pane.scroll += added
+      if (added > 0) {
+        const measure = measureAddedRows ?? defaultMeasureAddedRows
+        const measured = typeof measure === 'function'
+          ? measure({ added, records, state: pane.state, pane })
+          : added
+        const addedRows = Number.isFinite(measured) && measured >= 0 ? measured : added
+        pane.scroll += addedRows
+      }
       pane.extra.note = added > 0 ? '载入 ' + added + ' 条更早' : '没有更早的记录了'
     } catch (error) {
-      pane.extra.note = '载入失败：' + String(error?.message ?? error).slice(0, 40)
+      pane.extra.note = '载入失败：' + clipFlat(String(error?.message ?? error), 40)
     } finally {
       pane.loadingOlder = false
       touch()
@@ -105,7 +140,7 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
         pane.extra.connected = false
         pane.extra.note = '重连中…'
         touch()
-        await sleep(backoff)
+        await sleep(backoff, controller.signal)
         backoff = Math.min(backoff * 2, 10_000)
       }
     })()
@@ -133,7 +168,13 @@ export function createPane({ sessionId, follow, rpc, onUpdate = () => {}, wait }
     get state() { return pane.state },
     get extra() { return pane.extra },
     get scroll() { return pane.scroll },
-    set scroll(value) { pane.scroll = value },
+    set scroll(value) {
+      pane.scroll = value
+      if (pane.scroll === 0) {
+        const trimmed = pane.state.trimIfNeeded?.({ scroll: 0, ...trimOptions() })
+        if (trimmed?.length > 0) onTrim?.(trimmed, pane)
+      }
+    },
     start, stop, retarget, ingest, loadOlder, refreshQueue,
   }
 }

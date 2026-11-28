@@ -99,3 +99,122 @@ test('bracketed paste text goes into the input verbatim', () => {
   press('\u001b[201~')
   assert.equal(ui.input, 'a\nb')
 })
+
+test('grapheme-boundary cursor navigation and deletion on ZWJ emoji and CJK', () => {
+  const { ui, bottom, press } = setup()
+  const family = '👨\u200d👩\u200d👧'
+  for (const ch of ['a', family, '中', 'b']) press(ch)
+  assert.equal(ui.input, 'a' + family + '中b')
+
+  // Move left past 'b' and '中', then delete the ZWJ cluster as one grapheme
+  press('\u001b[D')
+  press('\u001bOD') // SS3 Left
+  press('\u007f')
+  assert.equal(ui.input, 'a中b')
+  assert.equal(bottom.cursor, 1)
+
+  // Move right past '中' and forward-delete 'b'
+  press('\u001b[C')
+  press('\u001b[3~')
+  assert.equal(ui.input, 'a中')
+})
+
+test('Home/End yield to view scroll when input is empty and move cursor when non-empty', () => {
+  const { ui, bottom, press } = setup()
+  assert.equal(press('\u001b[H'), false)
+  assert.equal(press('\u001b[F'), false)
+  assert.equal(press('\u001bOH'), false)
+  assert.equal(press('\u001bOF'), false)
+
+  press('a'); press('b'); press('c')
+  assert.equal(press('\u001b[H'), true)
+  assert.equal(bottom.cursor, 0)
+  assert.equal(press('\u001b[F'), true)
+  assert.equal(bottom.cursor, 3)
+})
+
+test('Ctrl+A/E/K/W/U perform readline editing across lines', () => {
+  const { ui, bottom, press } = setup()
+  bottom.input = 'hello world\nsecond line'
+  press('\u0001') // Ctrl+A -> start of line 2
+  assert.equal(bottom.cursor, 12)
+  press('\u0005') // Ctrl+E -> end of line 2
+  assert.equal(bottom.cursor, 23)
+  press('\u0017') // Ctrl+W -> delete 'line'
+  assert.equal(ui.input, 'hello world\nsecond ')
+  press('\u0015') // Ctrl+U -> kill to start of line 2
+  assert.equal(ui.input, 'hello world\n')
+  press('\u0001') // at start of line 2, already col 0 on line 2
+  press('\u001b[D') // move to end of line 1
+  press('\u001b[D'); press('\u001b[D'); press('\u001b[D'); press('\u001b[D'); press('\u001b[D') // before 'world'
+  press('\u000b') // Ctrl+K -> kill 'world'
+  assert.equal(ui.input, 'hello \n')
+})
+
+test('undo and redo restore both text and cursor position', () => {
+  const { ui, bottom, press } = setup()
+  press('a'); press('b'); press('c')
+  press('\u001b[D') // cursor = 2
+  press('\u007f') // 'ac', cursor = 1
+  assert.equal(ui.input, 'ac')
+  assert.equal(bottom.cursor, 1)
+
+  assert.equal(bottom.undo(), true)
+  assert.equal(ui.input, 'abc')
+  assert.equal(bottom.cursor, 2)
+
+  assert.equal(bottom.redo(), true)
+  assert.equal(ui.input, 'ac')
+  assert.equal(bottom.cursor, 1)
+
+  assert.equal(bottom.undo(), true)
+  assert.equal(bottom.undo(), true)
+  assert.equal(ui.input, '')
+  assert.equal(bottom.cursor, 0)
+})
+
+test('bracketed paste sanitizes control sequences and undoes as a single step', () => {
+  const { ui, bottom, press } = setup()
+  press('x')
+  bottom.breakTypingGroup()
+  press('\u001b[200~')
+  assert.equal(ui.pasting, true)
+  press('pasted\x1b]0;evil\x07\rline2')
+  press('\u001b[201~')
+  assert.equal(ui.pasting, false)
+  assert.equal(ui.input, 'xpasted\nline2')
+
+  assert.equal(press('\u001a'), true)
+  assert.equal(ui.input, 'x')
+  assert.equal(bottom.cursor, 1)
+})
+
+test('pastingBurst activates on rapid burst and auto-resets after 40ms', async () => {
+  const { ui, press } = setup()
+  for (const ch of 'abcdef') press(ch)
+  assert.equal(ui.pastingBurst, true)
+  await new Promise(resolve => setTimeout(resolve, 65))
+  assert.equal(ui.pastingBurst, false)
+})
+
+test('direct ui.input assignment synchronizes cursor automatically', () => {
+  const { ui, bottom, press } = setup()
+  ui.input = '你好世界'
+  assert.equal(bottom.cursor, 4)
+  press('\u007f')
+  assert.equal(ui.input, '你好世')
+  assert.equal(bottom.cursor, 3)
+})
+
+test('external ui.input mutation breaks active typing group so undo restores external value', () => {
+  const { ui, bottom, press } = setup()
+  press('a')
+  ui.input = 'xyz'
+  press('b')
+  assert.equal(ui.input, 'xyzb')
+  assert.equal(bottom.undo(), true)
+  assert.equal(ui.input, 'xyz')
+  assert.equal(bottom.cursor, 3)
+  assert.equal(bottom.undo(), true)
+  assert.equal(ui.input, '')
+})

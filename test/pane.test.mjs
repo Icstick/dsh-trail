@@ -82,3 +82,105 @@ test('retarget drops the old stream and starts a new one', async () => {
   pane.stop()
   await flush()
 })
+
+test('loadOlder adjusts scroll by measured wrapped rows instead of raw event count', async () => {
+  const pane = createPane({
+    sessionId: 's-page',
+    follow: async function* () {},
+    rpc: async () => ({
+      records: [
+        { event: { seq: 1, type: 'assistant/message' } },
+        { event: { seq: 2, type: 'assistant/message' } },
+      ],
+      hasMore: false,
+    }),
+  })
+  pane.ingest({
+    type: 'snapshot',
+    header: { id: 's-page' },
+    cursor: 3,
+    hasMore: true,
+    records: [{ event: { seq: 3, type: 'user/message' } }],
+  })
+  pane.scroll = 4
+  await pane.loadOlder({ measureAddedRows: ({ added }) => added * 5 })
+  assert.equal(pane.scroll, 14)
+
+  // Default fallback still uses added count when measureAddedRows is omitted
+  pane.state.setHasMore(true)
+  await pane.loadOlder()
+  assert.equal(pane.scroll, 14, 'duplicate seqs add 0 rows')
+})
+
+test('ingest trims head only when scroll === 0, invokes onTrim, and trims on return to scroll 0', () => {
+  const trimmedBatches = []
+  const pane = createPane({
+    sessionId: 's-trim',
+    follow: async function* () {},
+    rpc: async () => ({}),
+    maxEvents: 3,
+    onTrim: seqs => trimmedBatches.push(seqs),
+  })
+  pane.ingest({
+    type: 'snapshot',
+    header: { id: 's-trim' },
+    cursor: 3,
+    hasMore: false,
+    records: [1, 2, 3].map(seq => ({ event: { seq, type: 'user/message' } })),
+  })
+  assert.equal(trimmedBatches.length, 0)
+
+  // Scrolled up: pause trimming
+  pane.scroll = 5
+  pane.ingest({ type: 'event', event: { seq: 4, type: 'user/message' } })
+  pane.ingest({ type: 'event', event: { seq: 5, type: 'user/message' } })
+  assert.equal(pane.state.events.length, 5)
+  assert.equal(trimmedBatches.length, 0)
+
+  // Returning to bottom (scroll = 0) triggers immediate trim and sets hasMore=true
+  pane.scroll = 0
+  assert.equal(pane.state.events.length, 3)
+  assert.deepEqual(trimmedBatches, [[1, 2]])
+  assert.equal(pane.state.hasMore, true)
+
+  // Subsequent ingest at scroll === 0 trims immediately
+  pane.ingest({ type: 'event', event: { seq: 6, type: 'user/message' } })
+  assert.equal(pane.state.events.length, 3)
+  assert.deepEqual(trimmedBatches, [[1, 2], [3]])
+})
+
+test('default sleep aborts immediately on stop() without waiting for backoff timer', async () => {
+  let attempts = 0
+  const pane = createPane({
+    sessionId: 's-abort',
+    follow: async function* () {
+      attempts += 1
+      throw new Error('ECONNRESET')
+    },
+    rpc: async () => ({}),
+  })
+  pane.start()
+  await flush()
+  assert.equal(attempts, 1)
+  const t0 = Date.now()
+  pane.stop()
+  await flush()
+  assert.ok(Date.now() - t0 < 150)
+  assert.equal(attempts, 1)
+})
+
+test('loadOlder error note sanitizes control chars and clips safely with clipFlat without splitting emoji', async () => {
+  const emojiError = '连接错误\x1b]2;evil\x07\n' + '👨\u200d👩\u200d👧'.repeat(20)
+  const pane = createPane({
+    sessionId: 's-err',
+    follow: async function* () {},
+    rpc: async () => { throw new Error(emojiError) },
+  })
+  pane.state.setHasMore(true)
+  await pane.loadOlder()
+  assert.equal(pane.extra.note.includes('\x1b'), false)
+  assert.equal(pane.extra.note.includes('\n'), false)
+  assert.ok(pane.extra.note.startsWith('载入失败：连接错误'))
+  // Ensure no broken lone high/low UTF-16 surrogates
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(pane.extra.note), false)
+})

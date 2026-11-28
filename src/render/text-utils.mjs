@@ -1,25 +1,65 @@
 // Small text helpers shared by the renderers.
+import { stripTerminalControls } from './sanitize.mjs'
 
-/** First line of a possibly multi-line string, trimmed. */
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** First line of a possibly multi-line string, stripped of terminal controls and trimmed. */
 export function firstLine(text) {
-  return String(text ?? '').split('\n')[0].trim()
+  return stripTerminalControls(text, { preserveNewlines: true }).split('\n')[0].trim()
 }
 
-/** Collapse whitespace and cut to a maximum length with an ellipsis. */
+/** Strip controls, collapse whitespace and cut to a maximum grapheme length with an ellipsis. */
 export function clip(text, max) {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
-  return flat.length > max ? flat.slice(0, max - 1) + '\u2026' : flat
+  const clean = stripTerminalControls(text, { preserveNewlines: false }).replace(/\s+/g, ' ').trim()
+  if (!(max > 0)) return ''
+  if (max === Infinity) return clean
+  const limit = Math.floor(max)
+  if (!(limit > 0)) return ''
+
+  let head = ''
+  let count = 0
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(clean)) {
+    count += 1
+    if (count <= limit - 1) {
+      head += segment
+    } else if (count > limit) {
+      return head + '\u2026'
+    }
+  }
+  return clean
 }
 
 /** Compact duration: 42ms, 1.2s, 3m04s, 1h12m. */
 export function formatDuration(ms) {
-  const value = Math.max(0, Math.round(ms ?? 0))
+  if (ms === null || ms === undefined || typeof ms === 'boolean') return '0ms'
+  const n = Number(ms)
+  if (!Number.isFinite(n)) return '0ms'
+  const value = Math.max(0, Math.round(n))
   if (value < 1000) return value + 'ms'
-  if (value < 60000) return (Math.round(value / 100) / 10).toFixed(1) + 's'
+  if (value < 59950) return (Math.round(value / 100) / 10).toFixed(1) + 's'
   const seconds = Math.round(value / 1000)
   if (seconds < 3600) return Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'
   const minutes = Math.floor(seconds / 60)
   return Math.floor(minutes / 60) + 'h' + String(minutes % 60).padStart(2, '0') + 'm'
+}
+
+const firstCleanInline = (candidates, fallback = '') => {
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined) continue
+    const clean = stripTerminalControls(candidate, { preserveNewlines: false })
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (clean) return clean
+  }
+  return fallback
+}
+
+const firstClipped = (candidates, max) => {
+  for (const candidate of candidates) {
+    const clipped = clip(candidate, max)
+    if (clipped) return clipped
+  }
+  return ''
 }
 
 /** One-line description of a tool call: its name plus the most human field. */
@@ -29,9 +69,9 @@ export function toolSummary(data) {
   if (typeof raw === 'string') {
     try { args = JSON.parse(raw) } catch { args = null }
   }
-  const name = data?.name ?? data?.toolName ?? 'tool'
+  const name = firstCleanInline([data?.name, data?.toolName], 'tool')
   const hint = args && typeof args === 'object'
-    ? (args.description ?? args.command ?? args.path ?? args.query ?? '')
+    ? firstClipped([args.description, args.command, args.path, args.query], 80)
     : (typeof raw === 'string' ? clip(raw, 60) : '')
-  return name + (hint ? ' · ' + clip(hint, 80) : '')
+  return name + (hint ? ' · ' + hint : '')
 }

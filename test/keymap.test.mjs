@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseKey, labelOf, createKeymap, DEFAULT_BINDINGS, MODIFIER_LABELS } from '../src/ui/keymap.mjs'
+import {
+  parseKey,
+  labelOf,
+  createKeymap,
+  tokenizeKeys,
+  normalizeKey,
+  DEFAULT_BINDINGS,
+  MODIFIER_LABELS,
+} from '../src/ui/keymap.mjs'
 
 test('named keys parse to their byte sequences', () => {
   assert.equal(parseKey('enter'), '\r')
@@ -61,4 +69,76 @@ test('resolve finds the action bound to a key', () => {
 test('resolve returns null for an unbound key', () => {
   const keymap = createKeymap()
   assert.equal(keymap.resolve('\u0007', 'app'), null)
+})
+
+test('left and delete parse cleanly and parseKey/labelOf are prototype- and null-safe', () => {
+  assert.equal(parseKey('left'), '\u001b[D')
+  assert.equal(parseKey('delete'), '\u001b[3~')
+  assert.equal(parseKey('Ctrl+B'), '\u0002')
+  assert.equal(parseKey('LEFT'), '\u001b[D')
+  assert.equal(parseKey('Q'), 'Q')
+  assert.equal(parseKey('😀'), '😀')
+  assert.equal(parseKey('toString'), null)
+  assert.equal(parseKey('constructor'), null)
+  assert.equal(parseKey('__proto__'), null)
+  assert.equal(parseKey(null), null)
+  assert.equal(parseKey(''), null)
+  assert.equal(labelOf(null), '')
+  assert.equal(labelOf(''), '')
+  assert.equal(labelOf('Ctrl+B'), labelOf('ctrl+b'))
+})
+
+test('explicit overrides take precedence over un-overridden defaults and null overrides are safe', () => {
+  const keymap = createKeymap({ 'app:prefix': 'ctrl+p', 'app:quit': null, 'app:cancel': 'not-valid' })
+  assert.equal(keymap.resolve('\u0010', 'global')?.action, 'app:prefix')
+  assert.equal(keymap.resolve('\u0004', 'global'), null)
+  assert.equal(keymap.spec('app:quit'), null)
+  assert.equal(keymap.label('app:quit'), '')
+  assert.equal(keymap.spec('app:cancel'), null)
+
+  const safeNull = createKeymap(null)
+  assert.equal(safeNull.resolve(null, 'global'), null)
+  assert.equal(safeNull.resolve(parseKey('ctrl+b'), 'global')?.action, 'app:prefix')
+
+  // Truthy invalid override must not leave alternate keys (e.g. pgup) bound
+  const badScroll = createKeymap({ 'scroll:up': 'toString', 'scroll:down': 'not-a-key' })
+  assert.equal(badScroll.spec('scroll:up'), null)
+  assert.equal(badScroll.label('scroll:up'), '')
+  assert.equal(badScroll.resolve('\u001b[A', 'view'), null)
+  assert.equal(badScroll.resolve('\u001b[5~', 'view'), null)
+  assert.equal(badScroll.resolve('\u001b[6~', 'view'), null)
+})
+
+test('tokenizeKeys handles escapes, bracketed paste, SGR mouse, SS3, CRLF, and grapheme clusters', () => {
+  assert.deepEqual(tokenizeKeys(null), [])
+  assert.deepEqual(tokenizeKeys(''), [])
+  assert.deepEqual(tokenizeKeys(Buffer.from('hi\x1bOA', 'utf8')), ['h', 'i', '\x1bOA'])
+  assert.deepEqual(tokenizeKeys('\x1b[200~a\r\nb\x1b[201~'), ['\x1b[200~', 'a', '\r', 'b', '\x1b[201~'])
+  assert.deepEqual(tokenizeKeys('\x1b[<64;12;3M\x1b[1;3D'), ['\x1b[<64;12;3M', '\x1b[1;3D'])
+  assert.deepEqual(tokenizeKeys('\x1b[13;2:3u\x1b[>4;2m'), ['\x1b[13;2:3u', '\x1b[>4;2m'])
+  assert.deepEqual(tokenizeKeys('\x1b\r\x1b\x7f\x1b\x1b[A'), ['\x1b\r', '\x1b\x7f', '\x1b', '\x1b[A'])
+  assert.deepEqual(
+    tokenizeKeys('a👨‍👩‍👧‍👦e\u0301👋🏽🇨🇳\u2699\uFE0Eb'),
+    ['a', '👨‍👩‍👧‍👦', 'e\u0301', '👋🏽', '🇨🇳', '\u2699\uFE0E', 'b'],
+  )
+})
+
+test('normalizeKey maps SS3 and VT variants to CSI while preserving ctrl+j/ctrl+h', () => {
+  assert.equal(normalizeKey('\u001bOA'), '\u001b[A')
+  assert.equal(normalizeKey('\u001bOB'), '\u001b[B')
+  assert.equal(normalizeKey('\u001bOC'), '\u001b[C')
+  assert.equal(normalizeKey('\u001bOD'), '\u001b[D')
+  assert.equal(normalizeKey('\u001bOH'), '\u001b[H')
+  assert.equal(normalizeKey('\u001b[1~'), '\u001b[H')
+  assert.equal(normalizeKey('\u001b[7~'), '\u001b[H')
+  assert.equal(normalizeKey('\u001bOF'), '\u001b[F')
+  assert.equal(normalizeKey('\u001b[4~'), '\u001b[F')
+  assert.equal(normalizeKey('\u001b[8~'), '\u001b[F')
+  assert.equal(normalizeKey('\n'), '\n')
+  assert.equal(normalizeKey('\b'), '\b')
+  assert.equal(normalizeKey(null), '')
+
+  const keymap = createKeymap()
+  assert.equal(keymap.resolve('\u001bOA', 'view')?.action, 'scroll:up')
+  assert.equal(keymap.resolve('\u001b[4~', 'view')?.action, 'scroll:bottom')
 })

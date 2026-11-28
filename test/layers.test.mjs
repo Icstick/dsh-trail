@@ -75,3 +75,27 @@ test('a layer that declines lets the one below handle it', () => {
 test('an empty stack consumes nothing', () => {
   assert.equal(createLayers().handleKey('x', {}), false)
 })
+
+test('priority orders layers bottom-to-top regardless of push order and dispatches keys in reverse', () => {
+  const layers = createLayers()
+  const seen = []
+  layers.push({ id: 'completion', priority: 40, lines: () => ['c1'], handleKey: k => { seen.push('completion:' + k); return false } })
+  layers.push({ id: 'trajectory', priority: 10, lines: () => ['t1'], handleKey: k => { seen.push('trajectory:' + k); return false } })
+  layers.push({ id: 'pending', priority: 30, lines: () => ['p1'], handleKey: k => { seen.push('pending:' + k); return k === 'y' } })
+  layers.push({ id: 'list', priority: 20, lines: () => ['l1'], handleKey: k => { seen.push('list:' + k); return false } })
+
+  assert.deepEqual(layers.entries().map(e => e.id), ['trajectory', 'list', 'pending', 'completion'])
+  assert.deepEqual(layers.lines(), ['t1', '', 'l1', '', 'p1', '', 'c1'])
+
+  assert.equal(layers.handleKey('y', {}), true)
+  assert.deepEqual(seen, ['completion:y', 'pending:y'])
+})
+
+test('equal-priority layers preserve push order and entries() skips empty layers', () => {
+  const layers = createLayers()
+  layers.push({ id: 'empty', priority: 20, lines: () => [] })
+  layers.push({ id: 'first', priority: 20, lines: () => ['a'] })
+  layers.push({ id: 'second', priority: 20, lines: () => ['b'] })
+  assert.deepEqual(layers.entries().map(e => e.id), ['first', 'second'])
+  assert.deepEqual(layers.lines(), ['a', '', 'b'])
+})

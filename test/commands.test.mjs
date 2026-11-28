@@ -30,7 +30,7 @@ test('every command has a description', () => {
   }
 })
 
-test('/details with a trailing space lists the six categories', () => {
+test('/details with a trailing space lists the nine categories', () => {
   assert.deepEqual(texts(completionFor('/details ')), CATEGORIES)
 })
 
@@ -55,4 +55,43 @@ test('a completion carries a replace string that applyCompletion returns', () =>
 test('a level completion replaces the whole line', () => {
   const [level] = completionFor('/details toolResult ')
   assert.equal(applyCompletion('/details toolResult ', level), '/details toolResult collapsed')
+})
+
+test('/details description reflects nine categories and all 9 categories have non-empty hints', () => {
+  const detailsCmd = COMMANDS.find(c => c.name === '/details')
+  assert.ok(detailsCmd.description.includes('九类'))
+  assert.ok(!detailsCmd.description.includes('六类'))
+
+  const items = completionFor('/details ')
+  assert.equal(items.length, 9)
+  for (const item of items) {
+    assert.ok(item.description.length > 0, item.text + ' hint missing')
+    assert.equal(item.replace, '/details ' + item.text + ' ')
+  }
+})
+
+test('/details completes system, job, and approval prefixes and levels', () => {
+  const [sysItem] = completionFor('/details sys')
+  assert.equal(sysItem.text, 'system')
+  assert.equal(applyCompletion('/details sys', sysItem), '/details system ')
+
+  assert.deepEqual(texts(completionFor('/details a')), ['attachment', 'approval'])
+  assert.deepEqual(texts(completionFor('/details ap')), ['approval'])
+  assert.deepEqual(texts(completionFor('/details j')), ['job'])
+
+  assert.deepEqual(texts(completionFor('/details system ')), ['hidden', 'collapsed', 'full'])
+  const [sysCollapsed] = completionFor('/details system co')
+  assert.equal(sysCollapsed.text, 'collapsed')
+  assert.equal(applyCompletion('/details system co', sysCollapsed), '/details system collapsed')
+
+  assert.deepEqual(texts(completionFor('/details job ')), ['hidden', 'line', 'full'])
+  assert.deepEqual(texts(completionFor('/details approval ')), ['hidden', 'line', 'full'])
+  assert.deepEqual(texts(completionFor('/details approval f')), ['full'])
+})
+
+test('/details handles unknown, prototype-name, and extra-arg inputs safely', () => {
+  assert.deepEqual(completionFor('/details unknown '), [])
+  assert.deepEqual(completionFor('/details constructor '), [])
+  assert.deepEqual(completionFor('/details toString '), [])
+  assert.deepEqual(completionFor('/details system full extra'), [])
 })

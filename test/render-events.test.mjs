@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { renderEvent } from '../src/ui/render-events.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
+import { visibleWidth } from '../src/ui/width.mjs'
 
 // A context whose colours are empty strings, so assertions compare plain text.
 const makeCtx = (levels = {}, width = 80) => {
@@ -105,7 +108,7 @@ test('toolCall=hidden shows nothing', () => {
 })
 
 test('a collapsed result sets the shared hint flag once', () => {
-  const event = seq => ({ type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'a\nb' }] } } })
+  const event = () => ({ type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'a\nb' }] } } })
   const { ctx, lines } = makeCtx({ toolResult: 'collapsed' })
   renderEvent(event(1), ctx)
   renderEvent(event(2), ctx)
@@ -183,6 +186,7 @@ test('a collapsed result carries the duration too', () => {
 test('an unknown event type is a no-op', () => {
   assert.deepEqual(render({ type: 'not/real', data: {} }).lines, [])
 })
+
 test('a tool-call block does not print an attachment line of its own', () => {
   const { lines } = render({ type: 'assistant/message', data: { message: { content: [
     { type: 'text', text: 'checking' },
@@ -221,4 +225,80 @@ test('a settled job names the job it finished', () => {
   const { lines } = render({ type: 'job/settled', data: { kind: 'pwsh', label: 'npm test' } })
   assert.equal(lines.length, 1)
   assert.ok(lines[0].includes('npm test'), lines[0])
+})
+
+test('renderEvent sanitizes OSC/CSI/C0 terminal control sequences across all external fields', () => {
+  const events = [
+    { type: 'approval/asked', data: { id: 'a1', toolName: 'run\x1b]2;title\x07_code', reason: 'bad\x1b[2J\rline' } },
+    { type: 'approval/decided', data: { id: 'a1', outcome: 'rejected\x1b[31m' } },
+    { type: 'tool/call', data: { name: 'bash\x07', arguments: '{"cmd":"echo\x1bP123\x1b\\\\"}' } },
+    { type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'out\x1b[31mred\x9b2J' }] } } },
+    { type: 'job/registered', data: { kind: 'pwsh\x1b[1m', label: 'task\x1b]8;;bad\x07' } },
+    { type: 'turn/error', data: { message: 'err\x08\x1b[K' } },
+    { type: 'subagent/start', data: { name: 'sub\x1b[2J' } },
+  ]
+  for (const ev of events) {
+    const { lines } = render(ev, { toolCall: 'full', toolResult: 'full', subagent: 'inline' }, 60)
+    for (const l of lines) {
+      assert.equal(l.includes('\x1b'), false, 'raw ESC leaked in ' + ev.type + ': ' + JSON.stringify(l))
+      assert.equal(l.includes('\x9b'), false)
+      assert.equal(l.includes('\x07'), false)
+    }
+  }
+})
+
+test('renderEvent respects details.job, details.approval, and details.system', () => {
+  assert.deepEqual(render({ type: 'job/registered', data: { kind: 'pwsh', label: 'x' } }, { job: 'hidden' }).lines, [])
+  assert.deepEqual(render({ type: 'approval/asked', data: { id: 'a1', toolName: 't', reason: 'r' } }, { approval: 'hidden' }).lines, [])
+  assert.deepEqual(render({
+    type: 'agent/inbox/spliced',
+    data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: g' }] }] },
+  }, { system: 'hidden' }).lines, [])
+  const sysFull = render({
+    type: 'agent/inbox/spliced',
+    data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: g\nnext: n' }] }] },
+  }, { system: 'full' }).lines
+  assert.ok(sysFull.some(l => l.includes('goal: g')))
+})
+
+test('renderEvent clips CJK fields by display width without breaking surrogate pairs', () => {
+  const emojiText = '中文测试👨‍👩‍👧‍👦'.repeat(10)
+  const { lines } = render({ type: 'tool/result', data: { message: { content: [{ type: 'text', text: emojiText }] } } }, { toolResult: 'full' }, 30)
+  assert.equal(lines.length, 1)
+  assert.equal(lines[0].includes('\uFFFD'), false)
+  assert.ok(lines[0].length < emojiText.length)
+})
+
+test('renderEvent bounds markdown table width at width=20 and closes themed blockquote SGR cleanly', () => {
+  const { lines: tblLines } = render(
+    {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'text', text: '| A | B | C |\n|---|---|---|\n| 11111111 | 22222222 | 33333333 |' }] } },
+    },
+    {},
+    20,
+  )
+  assert.ok(tblLines.length >= 3)
+  for (const l of tblLines) {
+    assert.ok(visibleWidth(l) <= 20, `table line exceeded 20 cols (${visibleWidth(l)}): ${l}`)
+  }
+
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const pushed = []
+  renderEvent(
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '> hello quote\n>> nested `code`' }] } } },
+    {
+      push: (t, c) => pushed.push(c ? c + t + pal.reset : t),
+      C: pal,
+      palette: pal,
+      level: () => 'summary',
+      width: 60,
+      state: { collapsedHintShown: false, toolStarted: new Map() },
+      approvalTools: new Map(),
+    },
+  )
+  assert.equal(pushed.length, 2)
+  assert.ok(pushed[0].endsWith(pal.reset), JSON.stringify(pushed[0]))
+  assert.ok(pushed[1].endsWith(pal.reset), JSON.stringify(pushed[1]))
+  assert.equal(pushed[0].endsWith(pal.reset + pal.reset), false)
 })

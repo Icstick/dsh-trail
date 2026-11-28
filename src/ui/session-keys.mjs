@@ -5,7 +5,10 @@
 // then plain text. A key must be offered to the most specific consumer first.
 import process from 'node:process'
 import { LEVELS } from './detail.mjs'
-import { applyCompletion } from './commands.mjs'
+import { tokenizeKeys, normalizeKey } from './keymap.mjs'
+
+const INCOMPLETE_CSI_OR_SS3_RE = /(?:\x1b\[[0-9:;<=>?]*[ -/]*|\x1bO)$/u
+const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
 
 /**
  * @param ctx the view's state and callbacks
@@ -14,162 +17,321 @@ import { applyCompletion } from './commands.mjs'
  */
 export function attachKeys(ctx, input = process.stdin) {
   const {
-    layout, ui, pending, layers, details, bottom, config, isApproval, keymap,
-    answerApproval, answerPending, settlePending, toggleOption,
+    layout, ui, details, bottom, config = {}, keymap,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
-    submit, cancel, scrollBy, moveAnchor,
+    submit, cancel, scrollBy, moveAnchor, toast, onExit,
   } = ctx
-let pasting = false
-input.on('data', chunk => {
-  for (const key of chunk.match(/\x1b\[200~|\x1b\[201~|\x1b\[<[0-9;]+[Mm]|\x1b\[[0-9;~]*[A-Za-z~]|[\s\S]/gu) ?? []) {
-    if (key === '\u001b[200~') { pasting = true; continue }
-    if (key === '\u001b[201~') { pasting = false; continue }
-    if (pasting) {
-      if (key === '\r' || key === '\n') ui.input += '\n'
-      else if (key.charCodeAt(0) >= 0x20) ui.input += key
-      refreshCompletions(); redraw(); continue
+
+  const scheduleRedraw = () => {
+    if (typeof requestRedraw === 'function') requestRedraw()
+    else redraw?.()
+  }
+
+  const showNote = (text, level = 'info') => {
+    if (toast?.show) {
+      toast.show(text, { level, paneIndex: layout.focus })
+    } else {
+      layout.extra.note = text
+      noteTimer?.()
     }
-    // Global bindings come from the keymap table, so [keybindings] in the config
-    // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
-    const global = keymap.resolve(key, 'global')
-    if (global?.action === 'app:quit') { restore(); process.exit(0) }
-    if (pending.first) {
-      const composerEmpty = ui.input.length === 0
-      if (isApproval(pending.first.event)) {
-        if ((key === 'y' || key === 'Y') && composerEmpty) { void answerApproval('allowed-once'); continue }
-        if ((key === 'n' || key === 'N') && composerEmpty) { void answerApproval('rejected'); continue }
-      } else {
-        // A4: digits are shortcuts only while the composer is empty; otherwise
-        // the user is typing and a digit is just a digit.
-        if (/^[1-9]$/u.test(key) && composerEmpty) { toggleOption(Number(key)); continue }
-        if (key === '\r' || key === '\n') { void answerPending(); continue }
-      }
-      if (key === '\u001b' || key === '\u0003') { void settlePending({ kind: 'next' }); continue }
-      // Everything else goes to the composer so a draft is never swallowed.
-      if (!bottom.handleKey(key, {
-        onSubmit: () => void answerPending(),
-        onLayerChange: () => { layout.prefix = false },
-      })) continue
-      refreshCompletions(); redraw(); continue
+  }
+
+  const syncUiFlags = () => {
+    if (ui !== bottom.state) {
+      ui.pasting = bottom.state.pasting
+      ui.pastingBurst = bottom.state.pastingBurst
     }
-    if (config.splitKeys === 'alt' && /\u001b\[1;3[ABCD]/.test(key)) {
-      layout.setFocus((layout.focus + 1) % layout.panes.length); continue
-    }
-    if (global?.action === 'app:prefix') { layout.prefix = !layout.prefix; requestRedraw(); continue }
-    if (layout.prefix) {
-      layout.prefix = false
-      if (key === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
-      else if (key === 'o') { if (layout.panes.length > 1) layout.split = !layout.split; else { layout.extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() } }
-      else if (key === 'z') { layout.split = !layout.split }
-      else if (key === '-' || key === '"') {
-        layout.orientation = 'horizontal'
-        if (layout.panes.length > 1) layout.split = true
-        else { layout.extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
+  }
+
+  let escBuffer = ''
+  let escTimer = null
+  let burstRefreshTimer = null
+
+  const clearEscTimer = () => {
+    if (escTimer !== null) { clearTimeout(escTimer); escTimer = null }
+  }
+
+  const clearBurstRefreshTimer = () => {
+    if (burstRefreshTimer !== null) { clearTimeout(burstRefreshTimer); burstRefreshTimer = null }
+  }
+
+  const scheduleBurstRefresh = () => {
+    clearBurstRefreshTimer()
+    burstRefreshTimer = setTimeout(() => {
+      burstRefreshTimer = null
+      refreshCompletions?.()
+      scheduleRedraw()
+    }, 40)
+    burstRefreshTimer.unref?.()
+  }
+
+  const bottomCtx = {
+    onSubmit: () => { clearBurstRefreshTimer(); void submit() },
+    onLayerChange: () => { layout.prefix = false },
+  }
+
+  const dispatchTokens = (tokens, stateFlags) => {
+    for (const key of tokens) {
+      if (key === '\u001b[200~') {
+        bottom.handleKey(key, bottomCtx)
+        syncUiFlags()
+        return 'enter-paste'
       }
-      else if (key === '|' || key === '\\' || key === '%') {
-        layout.orientation = 'vertical'
-        if (layout.panes.length > 1) layout.split = true
-        else { layout.extra.note = '没有第二个会话：open <会话1> <会话2>'; noteTimer() }
+
+      // Global bindings come from the keymap table, so [keybindings] in the config
+      // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
+      const global = keymap.resolve(key, 'global')
+      if (global?.action === 'app:quit') {
+        if (typeof onExit === 'function') onExit()
+        else { restore?.(); process.exit(0) }
+        return 'quit'
       }
-      else if (key === 'x') {
-        if (layout.panes.length <= 1) { layout.extra.note = '只剩一格了'; noteTimer() }
-        else {
-          const [closed] = layout.panes.splice(layout.focus, 1)
-          closed.stop()
-          layout.focus = Math.min(layout.focus, layout.panes.length - 1)
-          layout.state = layout.panes[layout.focus].state
-          layout.extra = layout.panes[layout.focus].extra
+      if (config.splitKeys === 'alt' && /\u001b\[1;3[ABCD]/.test(key)) {
+        layout.setFocus((layout.focus + 1) % layout.panes.length)
+        scheduleRedraw()
+        continue
+      }
+      if (global?.action === 'app:prefix') {
+        layout.prefix = !layout.prefix
+        scheduleRedraw()
+        continue
+      }
+      if (layout.prefix) {
+        layout.prefix = false
+        if (key === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
+        else if (key === 'o') {
+          if (layout.panes.length > 1) layout.split = !layout.split
+          else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+        } else if (key === 'z') {
+          layout.split = !layout.split
+        } else if (key === '-' || key === '"') {
+          layout.orientation = 'horizontal'
+          if (layout.panes.length > 1) layout.split = true
+          else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+        } else if (key === '|' || key === '\\' || key === '%') {
+          layout.orientation = 'vertical'
+          if (layout.panes.length > 1) layout.split = true
+          else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+        } else if (key === 'x') {
+          if (layout.panes.length <= 1) {
+            showNote('只剩一格了', 'warn')
+          } else {
+            const [closed] = layout.panes.splice(layout.focus, 1)
+            closed.stop?.()
+            layout.focus = Math.min(layout.focus, layout.panes.length - 1)
+            layout.state = layout.panes[layout.focus].state
+            layout.extra = layout.panes[layout.focus].extra
+            ui.input = ''
+            ui.cursor = 0
+            stateFlags.needsCompletionRefresh = true
+            if (layout.panes.length === 1) layout.split = false
+          }
+        }
+        scheduleRedraw()
+        continue
+      }
+      if (global?.action === 'tools:cycle-level') {
+        const levels = LEVELS.toolCall
+        const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
+        details.set('toolCall', next)
+        showNote('toolCall=' + next, 'info')
+        scheduleRedraw()
+        continue
+      }
+
+      const norm = normalizeKey(key)
+      if ((burstRefreshTimer !== null || stateFlags.needsCompletionRefresh) && (norm === '\t' || norm === '\r' || norm === '\n')) {
+        clearBurstRefreshTimer()
+        refreshCompletions?.()
+        stateFlags.needsCompletionRefresh = false
+      }
+
+      // Composer + layer stack own input, undo, paste, layers and plain text.
+      const beforeInput = ui.input
+      if (bottom.handleKey(key, bottomCtx)) {
+        syncUiFlags()
+        if (ui.input !== beforeInput) stateFlags.needsCompletionRefresh = true
+        scheduleRedraw()
+        continue
+      }
+
+      if (global?.action === 'app:cancel') {
+        // A5: clear the draft before cancelling the turn.
+        if (ui.input.length > 0) {
           ui.input = ''
-          if (layout.panes.length === 1) layout.split = false
+          ui.cursor = 0
+          stateFlags.needsCompletionRefresh = true
+          scheduleRedraw()
+          continue
+        }
+        void cancel()
+        continue
+      }
+      if (key === '\r' || key === '\n') {
+        clearBurstRefreshTimer()
+        void submit()
+        continue
+      }
+      if (key === '\u001b') {
+        if (ui.editing) {
+          ui.editing = null
+          ui.input = ''
+          ui.cursor = 0
+          stateFlags.needsCompletionRefresh = true
+          scheduleRedraw()
+          continue
+        }
+        if (ui.popupOverride) { ui.popupOverride = null; scheduleRedraw(); continue }
+        if (ui.completions?.length > 0) { ui.completions = []; ui.completionIndex = 0; scheduleRedraw(); continue }
+        // The anchor is the last thing Esc gives up: a panel or a completion list
+        // on top of it should close first.
+        if (ui.anchor) { ui.anchor = null; scheduleRedraw(); continue }
+        if (ui.steer) { ui.steer = false; scheduleRedraw() }
+        continue
+      }
+      const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
+      if (mouse) {
+        const button = Number(mouse[1])
+        if (button === 64) scrollBy(3)
+        else if (button === 65) scrollBy(-3)
+        continue
+      }
+
+      // Ctrl+P / Ctrl+N and viewport bindings (including normalized SS3/VT keys).
+      const view = keymap.resolve(key, 'view') ?? keymap.resolve(norm, 'view')
+      if (view?.action === 'unit:prev' || view?.action === 'unit:next') {
+        const moved = moveAnchor?.(view.action === 'unit:prev' ? -1 : 1)
+        if (moved) showNote('选中 ' + moved + '（/fold 收起来 · Esc 取消）', 'info')
+        else showNote('这条会话还没有可选的内容', 'info')
+        scheduleRedraw()
+        continue
+      }
+      if (view) {
+        const page = norm === '\u001b[5~' || norm === '\u001b[6~'
+        if (view.action === 'scroll:up') { scrollBy(page ? 10 : 1); continue }
+        if (view.action === 'scroll:down') { scrollBy(page ? -10 : -1); continue }
+        if (view.action === 'scroll:top') { scrollBy(1e9); continue }
+        if (view.action === 'scroll:bottom') { layout.panes[layout.focus].scroll = 0; scheduleRedraw(); continue }
+      }
+      if (norm === '\u001b[F') { layout.panes[layout.focus].scroll = 0; scheduleRedraw(); continue }
+      if (norm === '\u001b[H') { scrollBy(1e9); continue }
+    }
+    return 'done'
+  }
+
+  const scheduleEscFlush = () => {
+    clearEscTimer()
+    escTimer = setTimeout(() => {
+      escTimer = null
+      const pending = escBuffer
+      escBuffer = ''
+      if (!pending) return
+      const stateFlags = { needsCompletionRefresh: false }
+      if (bottom.state.pasting) {
+        bottom.handleKey(pending, bottomCtx)
+        syncUiFlags()
+        scheduleRedraw()
+      } else {
+        const status = dispatchTokens(tokenizeKeys(pending), stateFlags)
+        if (status !== 'quit' && stateFlags.needsCompletionRefresh && !bottom.state.pasting) {
+          if (bottom.state.pastingBurst) scheduleBurstRefresh()
+          else { clearBurstRefreshTimer(); refreshCompletions?.(); scheduleRedraw() }
         }
       }
-      requestRedraw()
-      continue
-    }
-    if (global?.action === 'tools:cycle-level') {
-      const levels = LEVELS.toolCall
-      const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
-      details.set('toolCall', next)
-      layout.extra.note = 'toolCall=' + next
-      noteTimer(); requestRedraw(); continue
-    }
-    // Composer owns input, undo, paste and plain text from here on.
-    if (bottom.handleKey(key, {
-      onSubmit: () => void submit(),
-      onLayerChange: () => { layout.prefix = false },
-    })) { refreshCompletions(); redraw(); continue }
-    if (global?.action === 'app:cancel') {
-      // A5: clear the draft before cancelling the turn.
-      if (ui.input.length > 0) { ui.input = ''; refreshCompletions(); redraw(); continue }
-      void cancel(); continue
-    }
-    // Shift+Enter: kitty CSI-u, xterm modifyOtherKeys, and the legacy ESC-CR form.
-    if (key === '\u001b[13;2u' || key === '\u001b[27;2;13~' || key === '\u001b\r') {
-      ui.input += '\n'; refreshCompletions(); redraw(); continue
-    }
-    if (key === '\r' || key === '\n') { void submit(); continue }
-    if (key === '\u007f' || key === '\b') { ui.input = ui.input.slice(0, -1); refreshCompletions(); redraw(); continue }
-    if (key === '\u0015') { ui.input = ''; refreshCompletions(); redraw(); continue }
-    if (key === '\t' && ui.completions.length > 0) {
-      ui.input = applyCompletion(ui.input, ui.completions[ui.completionIndex])
-      refreshCompletions()
-      redraw(); continue
-    }
-    if ((key === '\u001b[A' || key === '\u001b[B') && ui.completions.length > 0) {
-      const step = key === '\u001b[A' ? -1 : 1
-      const size = ui.completions.length
-      ui.completionIndex = (ui.completionIndex + step + size) % size
-      redraw(); continue
-    }
-    if (key === '\u001b') {
-      if (ui.editing) { ui.editing = null; ui.input = ''; refreshCompletions(); redraw(); continue }
-      if (ui.popupOverride) { ui.popupOverride = null; redraw(); continue }
-      if (ui.completions.length > 0) { ui.completions = []; redraw(); continue }
-      // The anchor is the last thing Esc gives up: a panel or a completion list
-      // on top of it should close first.
-      if (ui.anchor) { ui.anchor = null; redraw(); continue }
-      if (ui.steer) { ui.steer = false; redraw() }
-      continue
-    }
-    const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
-    if (mouse) {
-      const button = Number(mouse[1])
-      if (button === 64) scrollBy(3)
-      else if (button === 65) scrollBy(-3)
-      continue
-    }
-    // Ctrl+P / Ctrl+N walk the messages that drew something, and the viewport
-    // follows the anchor so the reader never loses it. The keys come from the
-    // table, so /help lists them and a config can rebind them.
-    const unitHit = keymap.resolve(key, 'view')
-    if (unitHit?.action === 'unit:prev' || unitHit?.action === 'unit:next') {
-      const moved = moveAnchor?.(unitHit.action === 'unit:prev' ? -1 : 1)
-      if (moved) { layout.extra.note = '选中 ' + moved + '（/fold 收起来 · Esc 取消）'; noteTimer() }
-      else layout.extra.note = '这条会话还没有可选的内容'
-      requestRedraw(); continue
-    }
-
-    // Viewport bindings, also from the table: a page key moves ten rows, a line
-    // key moves one, and a config override keeps its own key without losing that.
-    const view = keymap.resolve(key, 'view')
-    if (view) {
-      const page = key === '\u001b[5~' || key === '\u001b[6~'
-      if (view.action === 'scroll:up') { scrollBy(page ? 10 : 1); continue }
-      if (view.action === 'scroll:down') { scrollBy(page ? -10 : -1); continue }
-      if (view.action === 'scroll:top') { scrollBy(1e9); continue }
-      if (view.action === 'scroll:bottom') { layout.panes[layout.focus].scroll = 0; redraw(); continue }
-    }
-    if (key === '\u001b[4~') { layout.panes[layout.focus].scroll = 0; redraw(); continue }
-    if (key === '\u001b[1~') { scrollBy(1e9); continue }
-    if (key.charCodeAt(0) < 0x20) continue
-    // A slash command already starts with "/"; typing the slash again while the
-    // command name is still being typed must not produce "//trajectory".
-    if (key === '/' && ui.input.startsWith('/') && !ui.input.includes(' ')) continue
-    ui.input += key
-    refreshCompletions()
-    redraw()
+    }, 20)
+    escTimer.unref?.()
   }
-})
 
-  return () => input.removeAllListeners('data')
+  const onData = chunk => {
+    clearEscTimer()
+    const decoded = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
+    let rest = escBuffer + decoded
+    escBuffer = ''
+    if (!rest) return
+
+    const stateFlags = { needsCompletionRefresh: false }
+
+    while (rest.length > 0) {
+      if (bottom.state.pasting) {
+        const endAt = rest.indexOf('\u001b[201~')
+        if (endAt !== -1) {
+          const body = rest.slice(0, endAt)
+          const before = ui.input
+          if (body.length > 0) bottom.handleKey(body, bottomCtx)
+          bottom.handleKey('\u001b[201~', bottomCtx)
+          syncUiFlags()
+          if (ui.input !== before) stateFlags.needsCompletionRefresh = true
+          stateFlags.endedPaste = true
+          rest = rest.slice(endAt + 6)
+          continue
+        }
+        const partial = PARTIAL_PASTE_END_RE.exec(rest)
+        if (partial) {
+          const body = rest.slice(0, partial.index)
+          if (body.length > 0) bottom.handleKey(body, bottomCtx)
+          syncUiFlags()
+          escBuffer = partial[0]
+          scheduleEscFlush()
+          rest = ''
+          break
+        }
+        bottom.handleKey(rest, bottomCtx)
+        syncUiFlags()
+        rest = ''
+        break
+      }
+
+      const pasteStart = rest.indexOf('\u001b[200~')
+      let segment = pasteStart !== -1 ? rest.slice(0, pasteStart) : rest
+      let trailingIncomplete = ''
+      if (pasteStart === -1) {
+        const incomplete = INCOMPLETE_CSI_OR_SS3_RE.exec(segment)
+        if (incomplete) {
+          trailingIncomplete = incomplete[0]
+          segment = segment.slice(0, incomplete.index)
+        }
+      }
+
+      if (segment.length > 0) {
+        const status = dispatchTokens(tokenizeKeys(segment), stateFlags)
+        if (status === 'quit') return
+      }
+
+      if (pasteStart !== -1) {
+        bottom.handleKey('\u001b[200~', bottomCtx)
+        syncUiFlags()
+        rest = rest.slice(pasteStart + 6)
+        continue
+      }
+
+      if (trailingIncomplete) {
+        escBuffer = trailingIncomplete
+        scheduleEscFlush()
+      }
+      rest = ''
+    }
+
+    if (stateFlags.endedPaste && !bottom.state.pasting && !bottom.state.pastingBurst) {
+      clearBurstRefreshTimer()
+      refreshCompletions?.()
+      scheduleRedraw()
+    } else if (stateFlags.needsCompletionRefresh && !bottom.state.pasting) {
+      if (bottom.state.pastingBurst) {
+        scheduleBurstRefresh()
+      } else {
+        clearBurstRefreshTimer()
+        refreshCompletions?.()
+        scheduleRedraw()
+      }
+    }
+  }
+
+  input.on('data', onData)
+
+  return () => {
+    clearBurstRefreshTimer()
+    clearEscTimer()
+    if (typeof input.off === 'function') input.off('data', onData)
+    else input.removeListener?.('data', onData)
+  }
 }

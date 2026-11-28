@@ -3,7 +3,7 @@
 // The point is orientation, not a report: when a Session reopens after three
 // hours, one line that says "4 turns, 37 tool calls, 3 failures" is worth more
 // than three hours of raw events nobody wants to scroll.
-import { readCache } from './cache.mjs'
+import { scanCacheSync } from './cache.mjs'
 
 // A duration, not a timestamp: shortAge() answers "how long ago was this moment",
 // and handing it a span made every summary read as twenty thousand days.
@@ -23,25 +23,25 @@ const COUNTED = {
   'agent/error': 'failures',
 }
 
-/** Counts from one cache file, or null when there is nothing to summarise. */
+/** Counts from one cache file in O(1) memory, or null when there is nothing to summarise. */
 export function cacheDigest(file, now = Date.now()) {
-  const { frames, missing } = readCache(file)
-  if (missing || frames.length === 0) return null
   let first = null
   let last = null
+  let frameCount = 0
   const counts = { turns: 0, tools: 0, failures: 0 }
-  for (const entry of frames) {
-    const at = Number(entry.at ?? 0)
-    if (at > 0) {
+  const { missing } = scanCacheSync(file, entry => {
+    frameCount += 1
+    const at = Number(entry.at)
+    if (Number.isFinite(at) && at > 0) {
       if (first === null || at < first) first = at
       if (last === null || at > last) last = at
     }
-    if (entry.type !== 'event') continue
+    if (entry.type !== 'event') return
     const bucket = COUNTED[entry.frame?.event?.type]
     if (bucket) counts[bucket] += 1
-  }
-  if (first === null) return null
-  return { first, last, age: Math.max(0, now - last), frames: frames.length, ...counts }
+  })
+  if (missing || frameCount === 0 || first === null) return null
+  return { first, last, age: Math.max(0, now - last), frames: frameCount, ...counts }
 }
 
 /**

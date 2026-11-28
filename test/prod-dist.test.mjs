@@ -1,0 +1,457 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parse as parseToml } from 'smol-toml'
+import { WebSocketServer } from 'ws'
+import { parseConfigText, sampleConfig } from '../src/config.mjs'
+import { buildBundles } from '../scripts/build-bundle.mjs'
+import {
+  SEA_FUSE,
+  binaryNameFor,
+  findWindowsSigntool,
+  parseSeaCliArgs,
+  postjectArgsFor,
+  resolvePostjectCli,
+} from '../scripts/build-sea.mjs'
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+
+function listFilesExceptLocal(dir) {
+  const results = []
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    const rel = path.relative(ROOT, full).replace(/\\/g, '/')
+    if (rel === 'deploy/local' || rel.startsWith('deploy/local/')) continue
+    if (entry.isDirectory()) {
+      results.push(...listFilesExceptLocal(full))
+    } else if (entry.isFile()) {
+      results.push(full)
+    }
+  }
+  return results
+}
+
+test('package.json satisfies standalone product distribution manifest contract', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.version, '0.2.0')
+  assert.equal(Object.hasOwn(pkg, 'private'), false)
+  assert.equal(pkg.license, 'MIT')
+  assert.deepEqual(pkg.bin, { 'dsh-trail': './dist/dsh-trail.mjs' })
+  assert.deepEqual(pkg.files, [
+    'dist/dsh-trail.mjs',
+    'deploy/config.example.toml',
+    'README.md',
+    'LICENSE',
+  ])
+  assert.equal(Object.keys(pkg.dependencies ?? {}).length, 0)
+  for (const dep of ['smol-toml', 'ws', 'esbuild', 'postject']) {
+    assert.ok(pkg.devDependencies?.[dep], `missing devDependency: ${dep}`)
+  }
+  assert.equal(pkg.scripts?.build, 'node scripts/build-bundle.mjs')
+  assert.equal(pkg.scripts?.['build:sea'], 'node scripts/build-sea.mjs')
+  assert.equal(pkg.scripts?.prepack, 'npm run build')
+  assert.equal(pkg.scripts?.test, 'node --test test/*.test.mjs')
+  assert.equal(pkg.scripts?.['test:live'], 'node --test test/integration/*.test.mjs')
+  assert.ok(fs.existsSync(path.join(ROOT, 'LICENSE')))
+})
+
+test('.gitignore ignores local backups, bundle outputs, executables, and SEA blobs', () => {
+  const lines = fs
+    .readFileSync(path.join(ROOT, '.gitignore'), 'utf8')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  for (const pattern of ['node_modules/', '*.tgz', '*.bak-*', 'deploy/local/', 'dist/', '*.exe', '*.blob']) {
+    assert.ok(lines.includes(pattern), `missing .gitignore rule: ${pattern}`)
+  }
+})
+
+test('deploy/ is de-personalized and preserves deploy/local/ backups when present', () => {
+  assert.equal(fs.existsSync(path.join(ROOT, 'deploy', 'cloud-server.toml')), false)
+
+  const trackedDeployFiles = listFilesExceptLocal(path.join(ROOT, 'deploy'))
+  assert.ok(trackedDeployFiles.length >= 6)
+  for (const file of trackedDeployFiles) {
+    const content = fs.readFileSync(file, 'utf8')
+    assert.equal(/dsh-kokonoe|cloud-server|DSH_workspace/i.test(content), false, `personal trace in ${file}`)
+  }
+
+  const localDir = path.join(ROOT, 'deploy', 'local')
+  if (fs.existsSync(localDir)) {
+    const backupToml = path.join(localDir, 'cloud-server.toml')
+    const backupSh = path.join(localDir, 'dsh-trail.sh')
+    assert.ok(fs.existsSync(backupToml), 'deploy/local/cloud-server.toml backup exists')
+    assert.ok(fs.existsSync(backupSh), 'deploy/local/dsh-trail.sh backup exists')
+    if (fs.existsSync(path.join(ROOT, '.git'))) {
+      execFileSync('git', ['check-ignore', '-q', 'deploy/local/cloud-server.toml'], { cwd: ROOT })
+      execFileSync('git', ['check-ignore', '-q', 'deploy/local/dsh-trail.sh'], { cwd: ROOT })
+    }
+  }
+})
+
+test('deploy/config.example.toml matches sampleConfig() and parses cleanly', () => {
+  const examplePath = path.join(ROOT, 'deploy', 'config.example.toml')
+  const raw = fs.readFileSync(examplePath, 'utf8')
+  assert.equal(raw.includes('\r\n'), false, 'config.example.toml must use LF line endings')
+  assert.equal(raw, sampleConfig())
+  const parsed = parseToml(raw)
+  assert.equal(parsed.base, 'http://127.0.0.1:3080')
+  const validated = parseConfigText(raw, examplePath)
+  assert.equal(validated.base, 'http://127.0.0.1:3080')
+})
+
+test('deploy launcher and cross-platform foreground service templates match contract', () => {
+  const sh = fs.readFileSync(path.join(ROOT, 'deploy', 'dsh-trail.sh'), 'utf8')
+  assert.equal(sh.includes('\r\n'), false, 'dsh-trail.sh must use LF')
+  assert.match(sh, /^#!\/usr\/bin\/env bash\n/)
+  assert.match(sh, /DSH_HOME="\$\{DSH_HOME:-\$HOME\/\.dsh\}"/)
+  assert.equal(/DSH_TRAIL_CONFIG=/.test(sh), false)
+  for (const probe of ['dist/dsh-trail', 'dist/dsh-trail.mjs', 'src/main.mjs', 'command -v dsh-trail']) {
+    assert.ok(sh.includes(probe), `dsh-trail.sh missing ${probe}`)
+  }
+
+  const systemd = fs.readFileSync(path.join(ROOT, 'deploy', 'systemd', 'dsh-trail-serve.service'), 'utf8')
+  assert.match(systemd, /Type=simple/)
+  assert.match(systemd, /serve --recent 5/)
+  assert.equal(/--detach/.test(systemd), false)
+  assert.match(systemd, /UMask=0077/)
+
+  const launchd = fs.readFileSync(path.join(ROOT, 'deploy', 'launchd', 'com.dsh-trail.serve.plist'), 'utf8')
+  assert.match(launchd, /com\.dsh-trail\.serve/)
+  assert.match(launchd, /<string>serve<\/string>/)
+  assert.match(launchd, /<string>--recent<\/string>/)
+  assert.match(launchd, /<string>5<\/string>/)
+  assert.equal(/--detach/.test(launchd), false)
+  assert.match(launchd, /\/Users\/__USER__\/Library\/Logs\/dsh-trail\//)
+
+  const psReg = fs.readFileSync(path.join(ROOT, 'deploy', 'windows', 'register-serve-task.ps1'), 'utf8')
+  assert.match(psReg, /'serve', '--recent'/)
+  assert.match(psReg, /-RunLevel Limited/)
+  assert.equal(/--detach/.test(psReg), false)
+
+  const psUnreg = fs.readFileSync(path.join(ROOT, 'deploy', 'windows', 'unregister-serve-task.ps1'), 'utf8')
+  assert.match(psUnreg, /Unregister-ScheduledTask/)
+})
+
+test('deploy/launchd/com.dsh-trail.serve.plist satisfies XML 1.0 comment and plist structure rules', () => {
+  const plistPath = path.join(ROOT, 'deploy', 'launchd', 'com.dsh-trail.serve.plist')
+  const raw = fs.readFileSync(plistPath, 'utf8')
+  assert.equal(raw.includes('\r\n'), false, 'plist must use LF line endings')
+  assert.match(raw, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n/)
+  assert.match(raw, /<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1\.0\/\/EN"/)
+  assert.match(raw, /<plist version="1\.0">[\s\S]*<\/plist>\s*$/)
+
+  const comments = [...raw.matchAll(/<!--([\s\S]*?)-->/g)]
+  assert.ok(comments.length >= 2, 'expected explanatory XML comments in plist')
+  for (const [, body] of comments) {
+    assert.equal(body.includes('--'), false, `XML comment must not contain "--": ${body}`)
+    assert.equal(body.endsWith('-'), false, `XML comment must not end with "-" before "-->": ${body}`)
+  }
+
+  for (const tag of ['dict', 'array', 'key', 'string', 'integer']) {
+    const opens = raw.match(new RegExp(`<${tag}>`, 'g'))?.length ?? 0
+    const closes = raw.match(new RegExp(`</${tag}>`, 'g'))?.length ?? 0
+    assert.equal(opens, closes, `unbalanced <${tag}> tags in plist (${opens} vs ${closes})`)
+  }
+
+  if (process.platform === 'win32') {
+    const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const parsed = spawnSync(
+      psExe,
+      ['-NoProfile', '-Command', '$doc = [xml](Get-Content -LiteralPath $env:PLIST_PATH -Raw); Write-Output $doc.DocumentElement.Name'],
+      { encoding: 'utf8', env: { ...process.env, PLIST_PATH: plistPath }, timeout: 15000 },
+    )
+    assert.equal(parsed.status, 0, parsed.stderr)
+    assert.equal(parsed.stdout.trim(), 'plist')
+  }
+})
+
+test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embedded quotes or newlines', () => {
+  const psPath = path.join(ROOT, 'deploy', 'windows', 'register-serve-task.ps1')
+  const raw = fs.readFileSync(psPath, 'utf8')
+  assert.equal(raw.includes('\r\n'), false, 'register-serve-task.ps1 must use LF line endings')
+  assert.match(raw, /Format-TaskArgument/)
+  assert.match(raw, /'ExecutablePath'[\s\S]*'HostName'[\s\S]*'CacheDir'/)
+  assert.match(raw, /\[\\"\\r\\n\]|\["\\r\\n\]/)
+
+  if (process.platform === 'win32') {
+    const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const mockPrelude = [
+      '$ErrorActionPreference = "Stop"',
+      'function New-ScheduledTaskAction { param($Execute, $Argument, $WorkingDirectory) [pscustomobject]@{ Execute = $Execute; Argument = $Argument; WorkingDirectory = $WorkingDirectory } }',
+      'function New-ScheduledTaskTrigger { param([switch]$AtLogOn, $User) @{} }',
+      'function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) @{} }',
+      'function New-ScheduledTaskSettingsSet { param([switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, $RestartCount, $RestartInterval, $ExecutionTimeLimit, $MultipleInstances) @{} }',
+      'function Register-ScheduledTask { param($TaskName, $Action, $Trigger, $Principal, $Settings, [switch]$Force) $global:capturedAction = $Action }',
+    ].join('; ')
+
+    const quoteRes = spawnSync(
+      psExe,
+      [
+        '-NoProfile',
+        '-Command',
+        `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -HostName $env:TEST_HOST -CacheDir $env:TEST_CACHE | Out-Null; $global:capturedAction | ConvertTo-Json -Compress`,
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PS_PATH: psPath,
+          TEST_EXEC: 'C:\\Program Files\\dsh-trail\\dsh-trail.exe',
+          TEST_HOST: 'my host',
+          TEST_CACHE: 'C:\\Users\\Jane Doe\\my cache dir',
+        },
+        timeout: 15000,
+      },
+    )
+    assert.equal(quoteRes.status, 0, quoteRes.stderr)
+    const captured = JSON.parse(quoteRes.stdout.trim())
+    assert.equal(captured.Execute, 'C:\\Program Files\\dsh-trail\\dsh-trail.exe')
+    assert.equal(captured.Argument, 'serve --recent 5 --host "my host" --cache-dir "C:\\Users\\Jane Doe\\my cache dir"')
+
+    const trailingSlashRes = spawnSync(
+      psExe,
+      [
+        '-NoProfile',
+        '-Command',
+        `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -CacheDir $env:TEST_CACHE | Out-Null; Write-Output $global:capturedAction.Argument`,
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PS_PATH: psPath,
+          TEST_EXEC: 'C:\\Tools\\dsh-trail.exe',
+          TEST_CACHE: 'C:\\Users\\Jane Doe\\my cache dir\\',
+        },
+        timeout: 15000,
+      },
+    )
+    assert.equal(trailingSlashRes.status, 0, trailingSlashRes.stderr)
+    assert.equal(trailingSlashRes.stdout.trim(), 'serve --recent 5 --cache-dir "C:\\Users\\Jane Doe\\my cache dir\\\\"')
+
+    for (const [field, badVal] of [
+      ['TEST_HOST', 'bad"host'],
+      ['TEST_CACHE', 'C:\\bad\ndir'],
+      ['TEST_EXEC', 'C:\\bad\rpath.exe'],
+    ]) {
+      const badEnv = {
+        ...process.env,
+        PS_PATH: psPath,
+        TEST_EXEC: 'C:\\Tools\\dsh-trail.exe',
+        TEST_HOST: 'safe-host',
+        TEST_CACHE: 'C:\\Tools\\cache',
+        [field]: badVal,
+      }
+      const badRes = spawnSync(
+        psExe,
+        [
+          '-NoProfile',
+          '-Command',
+          `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -HostName $env:TEST_HOST -CacheDir $env:TEST_CACHE | Out-Null`,
+        ],
+        { encoding: 'utf8', env: badEnv, timeout: 15000 },
+      )
+      assert.notEqual(badRes.status, 0, `expected failure for ${field}`)
+      assert.match(badRes.stderr, /must not contain double quotes or CR\/LF/)
+    }
+  }
+})
+
+test('sea-config.json, build-sea helpers, and 6-platform release workflow are valid', () => {
+  const seaCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'sea-config.json'), 'utf8'))
+  assert.equal(seaCfg.main, 'dist/dsh-trail.cjs')
+  assert.equal(seaCfg.output, 'dist/sea-prep.blob')
+  assert.equal(seaCfg.disableExperimentalSEAWarning, true)
+  assert.equal(seaCfg.useSnapshot, false)
+  assert.equal(seaCfg.useCodeCache, true)
+  assert.equal(seaCfg.assets?.['config.example.toml'], 'deploy/config.example.toml')
+
+  assert.equal(binaryNameFor('win32'), 'dsh-trail.exe')
+  assert.equal(binaryNameFor('linux'), 'dsh-trail')
+  assert.equal(binaryNameFor('darwin', 'darwin-arm64'), 'dsh-trail-darwin-arm64')
+  assert.equal(binaryNameFor('win32', 'win32-arm64'), 'dsh-trail-win32-arm64.exe')
+
+  const macArgs = postjectArgsFor({ outPath: 'dist/dsh-trail', platform: 'darwin' })
+  assert.ok(macArgs.includes(SEA_FUSE))
+  assert.ok(macArgs.includes('--macho-segment-name'))
+  assert.ok(macArgs.includes('NODE_SEA'))
+
+  const linuxArgs = postjectArgsFor({ outPath: 'dist/dsh-trail', platform: 'linux' })
+  assert.equal(linuxArgs.includes('--macho-segment-name'), false)
+
+  assert.deepEqual(parseSeaCliArgs(['--out', 'dist/custom', '--rebuild']), { out: 'dist/custom', rebuild: true })
+  assert.ok(fs.existsSync(resolvePostjectCli(ROOT)))
+
+  const mockKits = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-kits-'))
+  try {
+    for (const rel of [
+      '10/bin/10.0.19041.0/arm/signtool.exe',
+      '10/bin/10.0.19041.0/x64/signtool.exe',
+      '10/bin/10.0.22621.0/arm/signtool.exe',
+      '10/bin/10.0.22621.0/arm64/signtool.exe',
+      '10/bin/10.0.22621.0/x64/signtool.exe',
+    ]) {
+      const target = path.join(mockKits, rel)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, 'stub')
+    }
+    assert.equal(
+      findWindowsSigntool(mockKits, 'x64', { skipWhere: true }),
+      path.join(mockKits, '10/bin/10.0.22621.0/x64/signtool.exe'),
+    )
+    assert.equal(
+      findWindowsSigntool(mockKits, 'arm64', { skipWhere: true }),
+      path.join(mockKits, '10/bin/10.0.22621.0/arm64/signtool.exe'),
+    )
+  } finally {
+    fs.rmSync(mockKits, { recursive: true, force: true })
+  }
+
+  const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8')
+  for (const target of ['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64']) {
+    assert.ok(workflow.includes(target), `workflow missing target ${target}`)
+  }
+  assert.ok(workflow.includes('macos-15'))
+  assert.ok(workflow.includes('macos-15-intel'))
+  assert.equal(/macos-13|macos-14/.test(workflow), false)
+  assert.ok(workflow.includes('SHA256SUMS.txt'))
+  assert.ok(workflow.includes('dist/dsh-trail.mjs'))
+})
+
+test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in isolated sandbox', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-bundle-test-'))
+  try {
+    const outdir = path.join(tmpRoot, 'out')
+    const built = await buildBundles({ root: ROOT, outdir, quiet: true })
+    assert.ok(fs.existsSync(built.esmPath))
+    assert.ok(fs.existsSync(built.cjsPath))
+    assert.ok(built.esmBytes > 100_000)
+    assert.ok(built.cjsBytes > 100_000)
+
+    const esmText = fs.readFileSync(built.esmPath, 'utf8')
+    const cjsText = fs.readFileSync(built.cjsPath, 'utf8')
+    const [line1 = '', line2 = ''] = esmText.split(/\r?\n/, 2)
+    assert.ok(line1.startsWith('#!/usr/bin/env node'))
+    assert.equal(line2.startsWith('#!'), false)
+
+    for (const [label, content] of [['esm', esmText], ['cjs', cjsText]]) {
+      assert.match(content, /Squirrel Chat|BSD-3-Clause/, `${label} missing smol-toml license`)
+      assert.match(content, /Einar Otto Stangvik|MIT License/, `${label} missing ws license`)
+    }
+
+    // Copy ESM bundle alone into an empty sandbox directory (no src/, no node_modules/, no package.json)
+    const sandboxBin = path.join(tmpRoot, 'sandbox', 'dsh-trail.mjs')
+    fs.mkdirSync(path.dirname(sandboxBin), { recursive: true })
+    fs.copyFileSync(built.esmPath, sandboxBin)
+
+    const env = {
+      ...process.env,
+      DSH_HOME: path.join(tmpRoot, 'dsh-home'),
+      DSH_TRAIL_CONFIG: path.join(tmpRoot, 'cfg', 'config.toml'),
+      DSH_TRAIL_CACHE: path.join(tmpRoot, 'cache'),
+    }
+    const runBundle = args => spawnSync(process.execPath, [sandboxBin, ...args], {
+      cwd: path.dirname(sandboxBin),
+      encoding: 'utf8',
+      timeout: 20000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+    })
+
+    const ver = runBundle(['--version'])
+    assert.equal(ver.status, 0, ver.stderr)
+    assert.match(ver.stdout, /0\.2\.0/)
+    assert.match(ver.stdout, /bundle/)
+
+    const help = runBundle(['--help'])
+    assert.equal(help.status, 0, help.stderr)
+    assert.match(help.stdout, /dsh-trail 0\.2\.0/)
+
+    const where = runBundle(['where'])
+    assert.equal(where.status, 0, where.stderr)
+    const whereJson = JSON.parse(where.stdout)
+    assert.equal(whereJson.runtime, 'bundle')
+    assert.equal(whereJson.version, '0.2.0')
+
+    const init = runBundle(['init'])
+    assert.equal(init.status, 0, init.stderr)
+    const cfgRaw = fs.readFileSync(env.DSH_TRAIL_CONFIG, 'utf8')
+    assert.equal(parseToml(cfgRaw).base, 'http://127.0.0.1:3080')
+
+    const doc = runBundle(['doctor', '--json'])
+    assert.equal(doc.status, 1, doc.stderr)
+    const docJson = JSON.parse(doc.stdout)
+    assert.equal(docJson.runtime?.mode, 'bundle')
+    assert.ok(Array.isArray(docJson.checks) && docJson.checks.length >= 8)
+
+    // Verify bundled ws masks >48-byte WebSocket frames without hitting broken bufferutil stub
+    const cFile = path.join(tmpRoot, 'cookie')
+    fs.writeFileSync(cFile, 'dsh-auth-dGVzdA==.v1.e30.c2ln')
+    const server = http.createServer((req, res) => {
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ server, path: '/api/remote.mux' })
+    wss.on('connection', ws => {
+      ws.on('message', raw => {
+        try {
+          const msg = JSON.parse(String(raw))
+          if (msg.type === 'open') {
+            ws.send(JSON.stringify({
+              type: 'item',
+              streamId: msg.streamId,
+              value: {
+                type: 'snapshot',
+                sessionId: 's-ws-bundle',
+                cursor: 1,
+                records: [{ seq: 1, type: 'assistant/message', data: { content: [{ type: 'text', text: 'hello bundle ws' }] } }],
+              },
+            }))
+            ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+          }
+        } catch {}
+      })
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    try {
+      const wsRes = await new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [sandboxBin, '--cookie-file', cFile, 'tail', 's-ws-bundle', '1'],
+          {
+            cwd: path.dirname(sandboxBin),
+            env: { ...env, DSH_TRAIL_BASE: `http://127.0.0.1:${port}` },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        )
+        let stdout = ''
+        let stderr = ''
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', d => { stdout += d })
+        child.stderr.on('data', d => { stderr += d })
+        const timer = setTimeout(() => {
+          try { child.kill() } catch {}
+          reject(new Error('bundle ws tail timed out'))
+        }, 15000)
+        child.once('error', err => { clearTimeout(timer); reject(err) })
+        child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr }) })
+      })
+      assert.equal(wsRes.status, 0, wsRes.stderr)
+      assert.match(wsRes.stdout, /hello bundle ws/)
+    } finally {
+      for (const client of wss.clients) { try { client.terminate() } catch {} }
+      wss.close()
+      await new Promise(resolve => server.close(resolve))
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})

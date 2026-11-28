@@ -4,8 +4,10 @@
 // outlives the client that started it.
 import process from 'node:process'
 import { spawn } from 'node:child_process'
+import { isLoopbackHost } from './rpc.mjs'
 
 const PROFILE = /^[A-Za-z0-9._-]+$/
+const BAD_EXECUTABLE = /[\x00-\x1f\x7f"'&|><^%!();]/
 
 /**
  * Trade the launch token for the session cookie the web app issues. A plain GET
@@ -13,38 +15,85 @@ const PROFILE = /^[A-Za-z0-9._-]+$/
  * credential and is never logged or written anywhere.
  * @returns the `name=value` cookie, or null when the Host set none
  */
-export async function cookieFromLaunch(launchUrl) {
-  const response = await fetch(launchUrl, { redirect: 'manual' })
-  const raw = response.headers.getSetCookie?.() ?? []
-  const auth = raw.find(entry => entry.startsWith('dsh-auth-'))
-  return auth ? auth.split(';')[0] : null
+export async function cookieFromLaunch(
+  launchUrl,
+  { expectedBase, timeoutMs = 5000, fetchImpl = fetch } = {},
+) {
+  if (typeof launchUrl !== 'string' || !launchUrl) {
+    throw new Error('launchUrl must be a non-empty string')
+  }
+  const url = new URL(launchUrl)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('launchUrl protocol must be http or https: ' + url.protocol)
+  }
+  if (!isLoopbackHost(url.hostname)) {
+    throw new Error('launchUrl must point to a loopback host: ' + url.hostname)
+  }
+  if (expectedBase !== undefined && expectedBase !== null) {
+    const expected = new URL(expectedBase)
+    if (url.protocol !== expected.protocol || url.host !== expected.host) {
+      throw new Error('launchUrl origin mismatch: expected ' + expected.origin + ', got ' + url.origin)
+    }
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError('timeoutMs must be a positive finite number: ' + timeoutMs)
+  }
+  let response = null
+  try {
+    response = await fetchImpl(url.href, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const raw = response.headers?.getSetCookie?.() ?? []
+    const auth = raw.find(entry => entry.startsWith('dsh-auth-'))
+    return auth ? auth.split(';')[0] : null
+  } finally {
+    await response?.body?.cancel?.().catch(() => {})
+  }
 }
 
 /**
  * @param spec { profile, port }
  * @returns { pid, stderr(), describe() }
  */
-export function bootHost({ profile, port, command }) {
+export function bootHost({
+  profile,
+  port,
+  command,
+  noOpen = true,
+  spawnImpl = spawn,
+  platform = process.platform,
+} = {}) {
   // Which executable to boot is not obvious: a machine can have a dev checkout's
   // dsh on PATH in front of the installed one, and they are not the same program.
   const executable = command ?? process.env.DSH_TRAIL_DSH ?? 'dsh'
-  if (!PROFILE.test(profile)) throw new Error('profile 名字只能是字母数字和 . _ -：' + profile)
+  if (typeof profile !== 'string' || !PROFILE.test(profile)) {
+    throw new Error('profile 名字只能是字母数字和 . _ -：' + profile)
+  }
+  if (typeof executable !== 'string' || executable.trim().length === 0 || BAD_EXECUTABLE.test(executable)) {
+    throw new Error('无效的启动命令：' + String(executable))
+  }
   const args = ['--profile', profile]
   if (port !== undefined && port !== null) {
+    if (typeof port === 'boolean' || String(port).trim() === '') {
+      throw new Error('--boot-port 要是 1-65535 的整数：' + port)
+    }
     const number = Number(port)
     if (!Number.isInteger(number) || number < 1 || number > 65535) {
       throw new Error('--boot-port 要是 1-65535 的整数：' + port)
     }
-    // A Host started for a terminal client must not pop a browser window, and a
-    // fixed port is the only way this side can find it afterwards.
-    args.push('--port', String(number), '--no-open')
+    // A fixed port is the only way this side can find it afterwards.
+    args.push('--port', String(number))
   }
+  // A Host started for a terminal client must not pop a browser window.
+  if (noOpen !== false) args.push('--no-open')
   // On Windows the launcher is a .cmd, which spawn cannot execute directly; go
   // through the command processor the same way a shell would.
-  // Every argument here is validated ASCII (profile name, port, two fixed flags),
-  // so the one-string form cmd needs cannot be broken out of. cmd also strips the
-  // outermost pair of quotes on /c, so the whole line gets one more pair around
-  // it -- without that, a quoted path is reported as "not a command".
+  // Every argument here is validated ASCII (profile name, port, fixed flags),
+  // and executable is checked against cmd.exe metacharacters, so the one-string
+  // form cmd needs cannot be broken out of. cmd also strips the outermost pair
+  // of quotes on /c, so the whole line gets one more pair around it -- without
+  // that, a quoted path is reported as "not a command".
   const quoted = /\s/.test(executable) ? '"' + executable + '"' : executable
   const line = [quoted, ...args].join(' ')
   // stdout is kept: a web profile prints its launch URL there, and that URL
@@ -52,32 +101,32 @@ export function bootHost({ profile, port, command }) {
   const stdio = ['ignore', 'pipe', 'pipe']
   // .exe can be spawned directly; a .cmd (or a bare name cmd has to resolve on
   // PATH) has to go through the command processor.
-  const direct = process.platform !== 'win32' || /\.exe$/i.test(executable)
+  const direct = platform !== 'win32' || /\.exe$/i.test(executable)
   const child = direct
-    ? spawn(executable, args, { stdio, windowsHide: true })
-    : spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], {
+    ? spawnImpl(executable, args, { stdio, windowsHide: true })
+    : spawnImpl(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], {
       stdio, windowsHide: true,
       // Without this Node re-quotes each argument and the path ends up double-quoted.
       windowsVerbatimArguments: true,
     })
   let stderr = ''
   let stdout = ''
-  child.stderr?.setEncoding('utf8')
-  child.stderr?.on('data', chunk => { stderr += chunk; if (stderr.length > 4000) stderr = stderr.slice(-4000) })
-  child.stdout?.setEncoding('utf8')
-  child.stdout?.on('data', chunk => { stdout += chunk; if (stdout.length > 8000) stdout = stdout.slice(-8000) })
+  child.stderr?.setEncoding?.('utf8')
+  child.stderr?.on?.('data', chunk => { stderr += chunk; if (stderr.length > 4000) stderr = stderr.slice(-4000) })
+  child.stdout?.setEncoding?.('utf8')
+  child.stdout?.on?.('data', chunk => { stdout += chunk; if (stdout.length > 8000) stdout = stdout.slice(-8000) })
   // The Host is meant to outlive this client, so it must not hold the process
   // open: without unref a `--boot ... list` prints its rows and then hangs.
-  child.unref()
+  child.unref?.()
   child.stderr?.unref?.()
   child.stdout?.unref?.()
   let failure = null
-  child.on('error', error => {
+  child.on?.('error', error => {
     failure = error?.code === 'ENOENT'
       ? '本机找不到要启动的命令：' + executable + '（用 --boot-command 指定 dsh 的完整路径）'
       : 'cannot start ' + executable + ': ' + (error?.message ?? error)
   })
-  child.on('exit', code => {
+  child.on?.('exit', code => {
     if (code !== 0 && !failure) failure = 'dsh 退出了（' + code + '）：' + (stderr.trim().slice(0, 200) || 'no stderr')
   })
   return {

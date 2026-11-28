@@ -2,7 +2,7 @@
 // archived set rides on the same frames, which is the only place it exists.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createWorkspaceState, startWorkspaces } from '../src/ui/workspaces.mjs'
+import { createWorkspaceState, startWorkspaces, readWorkspaces } from '../src/ui/workspaces.mjs'
 
 const baseline = (archived = []) => ({
   type: 'baseline',
@@ -95,4 +95,70 @@ test('a dropped workspace stream reconnects instead of leaving the registry empt
   handle.stop()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(calls.length, 2, 'stop ends the loop')
+})
+
+test('startWorkspaces forwards authority and wakes sleep immediately on stop()', async () => {
+  const seen = []
+  let attempts = 0
+  const handle = startWorkspaces({
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    authority: '127.0.0.1:3080',
+    openStream: async function* (options) {
+      seen.push(options)
+      attempts += 1
+      throw new Error('ECONNRESET')
+    },
+  })
+  for (let i = 0; i < 6; i += 1) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(attempts, 1)
+  assert.equal(seen[0].authority, '127.0.0.1:3080')
+  assert.equal(seen[0].base, 'http://127.0.0.1:2830')
+
+  const t0 = Date.now()
+  handle.stop()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(Date.now() - t0 < 150)
+  assert.equal(attempts, 1)
+})
+
+test('readWorkspaces forwards authority, returns baseline state, and handles timeout/errors', async () => {
+  const seen = []
+  const state = await readWorkspaces({
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    authority: '127.0.0.1:3080',
+    openStream: async function* (options) {
+      seen.push(options)
+      yield baseline(['s1'])
+    },
+  })
+  assert.equal(seen[0].authority, '127.0.0.1:3080')
+  assert.equal(state.items.length, 2)
+  assert.equal(state.isArchived('s1'), true)
+
+  const timedOut = await readWorkspaces({
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    timeoutMs: 15,
+    openStream: async function* (options) {
+      await new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => {
+          const err = new Error('aborted')
+          err.name = 'AbortError'
+          reject(err)
+        }, { once: true })
+      })
+    },
+  })
+  assert.deepEqual(timedOut.items, [])
+
+  await assert.rejects(
+    () => readWorkspaces({
+      BASE: 'http://127.0.0.1:2830',
+      cookie: 'c=1',
+      openStream: async function* () { throw new Error('boom') },
+    }),
+    /boom/,
+  )
 })

@@ -1,0 +1,433 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { openSession } from '../src/ui/session-view.mjs'
+import { stripAnsi } from '../src/ui/width.mjs'
+
+const flush = async (rounds = 8) => {
+  for (let i = 0; i < rounds; i += 1) await new Promise(resolve => setImmediate(resolve))
+}
+
+const createFakeTty = (columns = 100, rows = 30) => {
+  const chunks = []
+  const stream = {
+    isTTY: true,
+    columns,
+    rows,
+    chunks,
+    write(chunk) { chunks.push(String(chunk)); return true },
+    get text() { return chunks.join('') },
+    clear() { chunks.length = 0 },
+  }
+  const input = new EventEmitter()
+  input.isTTY = true
+  input.rawModes = []
+  input.paused = 0
+  input.resumed = 0
+  input.encodings = []
+  input.setRawMode = v => { input.rawModes.push(Boolean(v)) }
+  input.resume = () => { input.resumed += 1 }
+  input.pause = () => { input.paused += 1 }
+  input.setEncoding = enc => { input.encodings.push(enc) }
+  return { stream, input }
+}
+
+const baseMocks = ({
+  eventsFrames = [{ type: 'ready', clientId: 'client-1' }],
+  snapshotRecords = [],
+  hasMore = false,
+  rpcHandler = async () => ({}),
+} = {}) => {
+  const calls = { follow: [], openStream: [], rpc: [] }
+  const followSession = async function* (opts) {
+    calls.follow.push(opts)
+    yield {
+      type: 'snapshot',
+      header: { id: opts.sessionId, title: '测试会话' },
+      cursor: snapshotRecords.length,
+      hasMore,
+      records: snapshotRecords.map(e => ({ event: e })),
+    }
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const openStream = async function* (opts) {
+    calls.openStream.push(opts)
+    if (opts.endpoint === '$events') {
+      for (const f of eventsFrames) yield f
+    } else if (opts.endpoint === 'workspace/follow') {
+      yield { type: 'baseline', value: { items: [], archivedSessionIds: [], pinnedSessionIds: [] } }
+    }
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const rpc = async (method, args) => {
+    calls.rpc.push({ method, args })
+    return rpcHandler(method, args)
+  }
+  return { calls, followSession, openStream, rpc }
+}
+
+test('openSession rejects missing sessionId or non-TTY stream', async () => {
+  await assert.rejects(
+    () => openSession({ sessionId: '', stream: { isTTY: true } }),
+    /sessionId/,
+  )
+  await assert.rejects(
+    () => openSession({ sessionId: 's1', stream: { isTTY: false } }),
+    /real terminal/,
+  )
+})
+
+test('openSession forwards authority, colorMode=none, sidepanelWorkState=false, and cleans up on Ctrl+D / SIGINT / SIGTERM / /quit', async () => {
+  const sigintBefore = process.listenerCount('SIGINT')
+  const sigtermBefore = process.listenerCount('SIGTERM')
+
+  for (const exitMode of ['ctrl+d', '/quit', 'SIGINT', 'SIGTERM']) {
+    const { stream, input } = createFakeTty(140, 36)
+    const mocks = baseMocks({
+      snapshotRecords: [
+        {
+          seq: 1,
+          type: 'agent/inbox/spliced',
+          data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: ship m-tui-5b' }] }] },
+        },
+        {
+          seq: 2,
+          type: 'user/message',
+          data: { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+        },
+      ],
+    })
+    const done = openSession({
+      sessionId: 'session-1',
+      BASE: 'http://127.0.0.1:2830',
+      cookie: 'c=1',
+      authority: '127.0.0.1:3080',
+      rpc: mocks.rpc,
+      config: { theme: 'midnight', colorMode: 'none', sidepanelWorkState: false, details: {} },
+      followSession: mocks.followSession,
+      openStream: mocks.openStream,
+      digest: '离线期间有 2 条新事件',
+      stream,
+      input,
+    })
+
+    await flush()
+    // Authority forwarded to followSession, startWorkspaces, startEvents
+    assert.equal(mocks.calls.follow[0].authority, '127.0.0.1:3080')
+    assert.equal(mocks.calls.openStream.length, 2)
+    for (const opt of mocks.calls.openStream) assert.equal(opt.authority, '127.0.0.1:3080')
+
+    // colorMode: 'none' -> zero SGR m sequences
+    assert.equal(/\x1b\[[0-9;]*m/.test(stream.text), false, `${exitMode}: colorMode none emits zero SGR`)
+    // sidepanelWorkState: false -> hides 当前进展 section
+    const plain = stripAnsi(stream.text)
+    assert.equal(plain.includes('当前进展'), false)
+    assert.ok(plain.includes('离线期间有 2 条新事件'), 'digest shown via toast')
+
+    if (exitMode === 'ctrl+d') {
+      input.emit('data', '\u0004')
+    } else if (exitMode === '/quit') {
+      input.emit('data', '/quit\r')
+    } else {
+      process.emit(exitMode)
+    }
+
+    await done
+    assert.equal(process.listenerCount('SIGINT'), sigintBefore, `${exitMode}: SIGINT cleaned up`)
+    assert.equal(process.listenerCount('SIGTERM'), sigtermBefore, `${exitMode}: SIGTERM cleaned up`)
+    assert.equal(input.listenerCount('data'), 0, `${exitMode}: stdin data listener cleaned up`)
+    assert.equal(input.rawModes[0], true)
+    assert.equal(input.rawModes[input.rawModes.length - 1], false)
+    assert.ok(input.paused >= 1)
+    assert.ok(stream.text.includes('\x1b[?1049l'), `${exitMode}: exited alternate screen`)
+  }
+})
+
+test('openSession clears initialPromptTimer on early exit without sending RPC', async () => {
+  const { stream, input } = createFakeTty(80, 24)
+  const mocks = baseMocks()
+  const done = openSession({
+    sessionId: 'session-init',
+    initialPrompt: 'do not send after quit',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+  input.emit('data', '\u0004')
+  await done
+  await new Promise(resolve => setTimeout(resolve, 650))
+  assert.equal(mocks.calls.rpc.some(c => c.method === 'session/prompt'), false)
+})
+
+test('layer stack integration: completion Esc does not re-open completions or close list/pending, and Esc cascades cleanly', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-99' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-ask',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm' },
+      },
+    ],
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Open list via /details, then type /mod to open completion above pending + list
+  input.emit('data', '/details\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('详细程度'))
+
+  input.emit('data', '/mod')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('补全'))
+  assert.ok(stripAnsi(stream.text).includes('[授权] write_file'))
+
+  // Esc 1: closes completion only (not pending, not list)
+  stream.clear()
+  input.emit('data', '\u001b')
+  await flush()
+  const afterEsc1 = stripAnsi(stream.text)
+  assert.equal(afterEsc1.includes('── 补全'), false, 'completion closed and not immediately refilled')
+  assert.ok(afterEsc1.includes('[授权] write_file'), 'pending stays open')
+  assert.ok(afterEsc1.includes('详细程度'), 'list stays open')
+
+  // Esc 2: settles pending with { kind: 'next' } while list stays open
+  stream.clear()
+  input.emit('data', '\u001b')
+  await flush()
+  const settleCall = mocks.calls.rpc.find(c => c.method === '$events/result')
+  assert.deepEqual(settleCall.args.outcome, { kind: 'next' })
+  assert.ok(stripAnsi(stream.text).includes('详细程度'), 'list still open after pending settled')
+
+  // Esc 3: closes list
+  stream.clear()
+  input.emit('data', '\u001b')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('详细程度'), false)
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('scroll to top triggers pane.loadOlder with wrapped measureAddedRows and clears toast on focus switch', async () => {
+  const { stream, input } = createFakeTty(40, 12)
+  const wideLine = '中文'.repeat(30) // 60 cols -> wraps to 2 rows at width 40
+  const mocks = baseMocks({
+    hasMore: true,
+    snapshotRecords: [
+      { seq: 10, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'recent' }] } },
+    ],
+    rpcHandler: async method => {
+      if (method === 'session/page') {
+        return {
+          records: [
+            { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: wideLine }] } } },
+          ],
+          hasMore: false,
+        }
+      }
+      if (method === 'session/state') return { queue: [] }
+      return {}
+    },
+  })
+
+  const done = openSession({
+    sessionId: 'session-1',
+    secondId: 'session-2',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    digest: '仅属于格1的提示',
+    stream,
+    input,
+  })
+  await flush()
+
+  // Switch focus to pane 2 -> clears pane 1's digest toast
+  stream.clear()
+  input.emit('data', '\u0002w')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('仅属于格1的提示'), false)
+
+  // Switch back to pane 1 and press Home to scroll to top & trigger loadOlder
+  input.emit('data', '\u0002w')
+  await flush()
+  input.emit('data', '\u001b[H')
+  await flush()
+  const pageCall = mocks.calls.rpc.find(c => c.method === 'session/page')
+  assert.ok(pageCall, 'session/page called on scroll to top')
+  assert.ok(stripAnsi(stream.text).includes('载入 1 条更早'))
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('openSession executes burst-typed /details system full + Enter and /quit + Enter without stale completion clobber', async () => {
+  const { stream, input } = createFakeTty(100, 30)
+  const mocks = baseMocks({
+    snapshotRecords: [
+      {
+        seq: 1,
+        type: 'agent/inbox/spliced',
+        data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: verify burst slash command' }] }] },
+      },
+      {
+        seq: 2,
+        type: 'user/message',
+        data: { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+      },
+    ],
+  })
+
+  const done = openSession({
+    sessionId: 'session-burst',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none', details: { system: 'hidden' } },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  assert.equal(stripAnsi(stream.text).includes('verify burst slash command'), false, 'system initially hidden')
+
+  stream.clear()
+  for (const ch of '/details system full') input.emit('data', ch)
+  input.emit('data', '\r')
+  await flush()
+
+  const afterDetails = stripAnsi(stream.text)
+  assert.equal(afterDetails.includes('详细程度'), false, 'must NOT open /details list-layer from stale completion')
+  assert.ok(afterDetails.includes('verify burst slash command'), 'details.system set to full reveals work-state')
+
+  for (const ch of '/quit') input.emit('data', ch)
+  input.emit('data', '\r')
+  await done
+})
+
+test('openSession honors config.orientation = horizontal for split panes', async () => {
+  const columns = 80
+  const { stream, input } = createFakeTty(columns, 24)
+  const mocks = baseMocks({
+    snapshotRecords: [
+      { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'pane msg' }] } },
+    ],
+  })
+
+  const done = openSession({
+    sessionId: 'session-1',
+    secondId: 'session-2',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none', orientation: 'horizontal' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  const plain = stripAnsi(stream.text)
+  assert.ok(plain.includes('\u2500'.repeat(columns)), 'horizontal split renders full-width horizontal rule')
+  assert.equal(plain.includes(' \u2502 '), false, 'horizontal split must not render vertical pane divider')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('openSession supports @ directory drill-down and file insertion via Host fileReferences/list without premature submit', async () => {
+  const { stream, input } = createFakeTty(100, 30)
+  const prompts = []
+  const fileCalls = []
+  const mocks = baseMocks({
+    rpcHandler: async (method, args) => {
+      if (method === 'fileReferences/list') {
+        fileCalls.push(args)
+        if (args.query === 'src/') {
+          return [{ path: 'src/app.mjs', kind: 'file' }]
+        }
+        return [
+          { path: 'src', kind: 'directory' },
+          { path: 'README.md', kind: 'file' },
+        ]
+      }
+      if (method === 'session/prompt') {
+        prompts.push(args)
+        return { accepted: true }
+      }
+      if (method === 'session/state') return { queue: [] }
+      return {}
+    },
+  })
+
+  const done = openSession({
+    sessionId: 'session-at',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Type "看 @" -> opens @root completions via fileReferences/list
+  input.emit('data', '看 @')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
+  assert.ok(fileCalls.some(c => c.agentId === 'session-at' && c.query === ''))
+  assert.ok(stripAnsi(stream.text).includes('src/'))
+
+  // Enter on directory `src/` drills into `src/` WITHOUT submitting prompt!
+  input.emit('data', '\r')
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
+  assert.equal(prompts.length, 0)
+  assert.ok(fileCalls.some(c => c.query === 'src/'))
+  assert.ok(stripAnsi(stream.text).includes('src/app.mjs'))
+
+  // Down to `src/app.mjs` (index 1, after index 0 ./（引用此目录）), Enter inserts `@src/app.mjs ` without submitting
+  input.emit('data', '\u001b[B\r')
+  await flush()
+  assert.equal(prompts.length, 0)
+  assert.ok(stripAnsi(stream.text).includes('看 @src/app.mjs'))
+
+  // Second Enter (completions closed) submits the completed prompt!
+  input.emit('data', '\r')
+  await flush()
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].request.content[0].text, '看 @src/app.mjs')
+
+  input.emit('data', '\u0004')
+  await done
+})

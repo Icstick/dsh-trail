@@ -15,3 +15,6 @@ export const S = {
   reasoning: '\u2726\uFE0E',
   error: '\u2716\uFE0E',
 }
+
+// Exported separately from S so every entry in S keeps its U+FE0E text selector.
+export const HOURGLASS = '\u29D7'

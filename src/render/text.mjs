@@ -1,25 +1,32 @@
 // Plain-text rendering: the same shape the full-screen view will draw, before any chrome.
 import { blocksOf } from '../session/store.mjs'
+import { stripTerminalControls } from './sanitize.mjs'
 import { clip, toolSummary } from './text-utils.mjs'
-import { S } from './symbols.mjs'
+import { S, HOURGLASS } from './symbols.mjs'
+
+const cleanInline = (value, fallback = '') =>
+  stripTerminalControls(value, { preserveNewlines: false }).replace(/\s+/g, ' ').trim() || fallback
 
 /** Title of a session list item, whatever shape the projections put it in. */
 export const titleOf = item => {
-  const raw = item.projections?.values?.title
+  const raw = item?.projections?.values?.title
   const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
-  return text || '(untitled)'
+  return cleanInline(text, '(untitled)')
 }
 
 /** Last two path segments of a workspace, for a field that has one line. */
 export const shortCwd = cwd => {
-  const parts = String(cwd ?? '').split(/[\\/]+/).filter(Boolean)
+  const clean = stripTerminalControls(cwd, { preserveNewlines: false })
+  const parts = clean.split(/[\\/]+/).map(s => s.trim()).filter(Boolean)
   return parts.slice(-2).join('/') || '?'
 }
 
 /** Compact age: 刚刚 / 12 分钟 / 3 小时 / 2 天. */
 export const shortAge = timestamp => {
-  if (!timestamp) return ''
-  const minutes = Math.floor((Date.now() - timestamp) / 60000)
+  if (timestamp === null || timestamp === undefined || timestamp === '' || typeof timestamp === 'boolean') return ''
+  const ts = Number(timestamp)
+  if (!Number.isFinite(ts) || ts <= 0) return ''
+  const minutes = Math.floor((Date.now() - ts) / 60000)
   if (minutes < 1) return '刚刚'
   if (minutes < 60) return minutes + ' 分钟'
   const hours = Math.floor(minutes / 60)
@@ -35,10 +42,14 @@ export function renderEvent(event, details = 'summary') {
   switch (event?.type) {
     case 'assistant/message': {
       for (const block of blocksOf(event)) {
-        if (block?.type === 'text' && block.text?.trim()) {
-          for (const line of block.text.trimEnd().split('\n')) lines.push('  ' + line)
+        if (block?.type === 'text' && block.text != null) {
+          const clean = stripTerminalControls(block.text, { preserveNewlines: true }).trimEnd()
+          if (clean.trim()) {
+            for (const line of clean.split('\n')) lines.push('  ' + line)
+          }
         } else if (block?.type === 'reasoning' && details === 'full') {
-          lines.push('  ' + S.reasoning + ' ' + clip(block.text, 200))
+          const text = clip(block.text, 200)
+          if (text) lines.push('  ' + S.reasoning + ' ' + text)
         }
       }
       break
@@ -47,17 +58,31 @@ export function renderEvent(event, details = 'summary') {
       lines.push(toolLine(data.name, data.arguments))
       break
     case 'tool/ptc-dispatch':
-      if (data.isError) lines.push('  ' + S.error + ' ' + data.name + ' · ' + clip(JSON.stringify(data.content), 120))
+      if (data.isError) {
+        const name = cleanInline(data.name ?? 'tool', 'tool')
+        const rawContent = typeof data.content === 'string' ? data.content : JSON.stringify(data.content ?? '')
+        const msg = clip(rawContent, 120)
+        lines.push('  ' + S.error + ' ' + name + (msg ? ' · ' + msg : ''))
+      }
       break
-    case 'job/registered':
-      lines.push('  ⧗ ' + (data.kind ?? 'job') + ' · ' + clip(data.label, 70))
+    case 'job/registered': {
+      const kind = cleanInline(data.kind ?? 'job', 'job')
+      const label = clip(data.label, 70)
+      lines.push('  ' + HOURGLASS + ' ' + kind + (label ? ' · ' + label : ''))
       break
-    case 'job/settled':
-      lines.push('  ⧗ ' + (data.kind ?? 'job') + ' finished · ' + clip(data.label, 60))
+    }
+    case 'job/settled': {
+      const kind = cleanInline(data.kind ?? 'job', 'job')
+      const label = clip(data.label, 60)
+      lines.push('  ' + HOURGLASS + ' ' + kind + ' finished' + (label ? ' · ' + label : ''))
       break
+    }
     case 'user/message': {
       for (const block of blocksOf(event)) {
-        if (block?.type === 'text') lines.push('❯ ' + clip(block.text, 160))
+        if (block?.type === 'text') {
+          const line = clip(block.text, 160)
+          if (line) lines.push('❯ ' + line)
+        }
       }
       break
     }
@@ -75,14 +100,23 @@ export function eventText(event) {
   if (!event) return ''
   const userText = renderUserText(event)
   if (userText) return userText
-  const blocks = event?.data?.message?.content ?? event?.data?.content
-  if (Array.isArray(blocks)) {
-    const parts = blocks.filter(block => block?.type === 'text' && String(block.text ?? '').trim()).map(block => block.text)
+  const blocks = blocksOf(event)
+  if (blocks.length > 0) {
+    const parts = []
+    for (const block of blocks) {
+      if (block?.type === 'text' && block.text != null) {
+        const clean = stripTerminalControls(block.text, { preserveNewlines: true })
+        if (clean.trim()) parts.push(clean)
+      }
+    }
     if (parts.length > 0) return parts.join('\n')
   }
   if (event.type === 'tool/call') {
-    const call = [event.data?.name, event.data?.arguments].filter(Boolean).join(' ')
-    return call.trim()
+    const name = event.data?.name != null ? cleanInline(event.data.name) : ''
+    const rawArgs = event.data?.arguments
+    const argsStr = rawArgs == null ? '' : (typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs))
+    const args = argsStr ? stripTerminalControls(argsStr, { preserveNewlines: true }).trim() : ''
+    return [name, args].filter(Boolean).join(' ').trim()
   }
   return ''
 }
@@ -91,9 +125,14 @@ export function eventText(event) {
 export function renderUserText(event) {
   if (event?.type === 'agent/inbox/spliced') {
     const parts = []
-    for (const entry of event.data?.inserted ?? []) {
-      for (const block of entry?.content ?? []) {
-        if (block?.type === 'text' && block.text?.trim()) parts.push(block.text.trim())
+    const inserted = Array.isArray(event.data?.inserted) ? event.data.inserted : []
+    for (const entry of inserted) {
+      const content = Array.isArray(entry?.content) ? entry.content : []
+      for (const block of content) {
+        if (block?.type === 'text' && block.text != null) {
+          const clean = stripTerminalControls(block.text, { preserveNewlines: true }).trim()
+          if (clean) parts.push(clean)
+        }
       }
     }
     return parts.length ? parts.join(' ') : null
@@ -102,6 +141,12 @@ export function renderUserText(event) {
   // event carries them under data.message. Both are user turns.
   const role = event?.data?.role ?? event?.data?.message?.role
   if (role !== 'user') return null
-  for (const block of blocksOf(event)) if (block?.type === 'text' && block.text?.trim()) return block.text.trim()
-  return null
+  const parts = []
+  for (const block of blocksOf(event)) {
+    if (block?.type === 'text' && block.text != null) {
+      const clean = stripTerminalControls(block.text, { preserveNewlines: true }).trim()
+      if (clean) parts.push(clean)
+    }
+  }
+  return parts.length ? parts.join('\n') : null
 }

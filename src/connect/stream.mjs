@@ -1,46 +1,177 @@
 // One Remote stream over /api/remote.mux, exposed as an async iterable of frames.
 import WebSocket from 'ws'
 import { randomUUID } from 'node:crypto'
+import { assertTransportPolicy, isLoopbackHost } from './rpc.mjs'
 
-export async function* openStream({ base, cookie, endpoint, args, signal }) {
-  const url = new URL(base)
-  const authority = url.host
-  const socket = new WebSocket(base.replace(/^http/, 'ws') + '/api/remote.mux', {
-    headers: { cookie, origin: base, host: authority },
-  })
+export { assertTransportPolicy, isLoopbackHost }
+
+const STREAM_PROTOCOLS = ['http:', 'https:', 'ws:', 'wss:']
+const defaultWarning = msg => {
+  if (msg) process.stderr.write('dsh-trail: ' + msg + '\n')
+}
+
+export async function* openStream({
+  base,
+  cookie,
+  authority: claimed,
+  allowInsecure = false,
+  onWarning = defaultWarning,
+  endpoint,
+  args,
+  signal,
+  maxPayload = 16 * 1024 * 1024,
+  maxInbox = 4096,
+  pingIntervalMs = 20_000,
+}) {
+  if (!Number.isFinite(maxPayload) || maxPayload <= 0) {
+    throw new RangeError('maxPayload must be a positive finite number: ' + maxPayload)
+  }
+  if (!Number.isInteger(maxInbox) || maxInbox <= 0) {
+    throw new RangeError('maxInbox must be a positive integer: ' + maxInbox)
+  }
+  const policy = assertTransportPolicy(base, { allowInsecure, protocols: STREAM_PROTOCOLS })
+  if (policy.warning) onWarning?.(policy.warning)
+  if (signal?.aborted) return
+
+  const url = policy.url
+  const secure = policy.secure
+  const authority = claimed ?? url.host
+  const originScheme = secure ? 'https://' : 'http://'
+  const wsUrl = new URL('/api/remote.mux', url)
+  wsUrl.protocol = secure ? 'wss:' : 'ws:'
+  const headers = {
+    origin: originScheme + authority,
+    host: authority,
+  }
+  if (cookie !== undefined && cookie !== null) headers.cookie = cookie
+  const socket = new WebSocket(wsUrl.href, { headers, maxPayload })
+
   const streamId = randomUUID()
-  const inbox = []
+  let inbox = []
+  let head = 0
+  let paused = false
   let wake = null
   let closed = false
   let failure = null
+  let pingTimer = null
+  let alive = true
+  let abortedLocally = false
+
+  const queued = () => inbox.length - head
+  const highWater = Math.max(1, Math.floor(maxInbox * 0.75))
+  const lowWater = maxInbox <= 1 ? 0 : Math.min(highWater - 1, Math.floor(maxInbox * 0.25))
+
   const pump = () => { if (wake) { const resume = wake; wake = null; resume() } }
+  const clearHeartbeat = () => {
+    if (pingTimer) {
+      clearInterval(pingTimer)
+      pingTimer = null
+    }
+  }
+  const closeSocket = () => {
+    try {
+      if (socket.readyState === WebSocket.OPEN) socket.close()
+      else if (socket.readyState === WebSocket.CONNECTING) socket.terminate()
+    } catch {}
+  }
 
   socket.on('open', () => {
     socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args } }))
+    alive = true
+    if (Number.isFinite(pingIntervalMs) && pingIntervalMs > 0) {
+      pingTimer = setInterval(() => {
+        if (!alive) {
+          failure = Object.assign(
+            new Error('stream ' + endpoint + ': heartbeat timeout'),
+            { code: 'ERR_HEARTBEAT_TIMEOUT' },
+          )
+          clearHeartbeat()
+          try { socket.terminate() } catch {}
+          pump()
+          return
+        }
+        alive = false
+        try {
+          if (socket.readyState === WebSocket.OPEN) socket.ping()
+        } catch {}
+      }, pingIntervalMs)
+      pingTimer.unref?.()
+    }
   })
+  socket.on('pong', () => { alive = true })
   socket.on('message', data => {
+    alive = true
+    if (failure) return
     let frame
     try { frame = JSON.parse(String(data)) } catch { return }
-    if (frame.streamId !== streamId) return
+    if (!frame || typeof frame !== 'object' || frame.streamId !== streamId) return
+    if (queued() >= maxInbox) {
+      failure = Object.assign(
+        new Error('stream ' + endpoint + ': inbox overflow (' + maxInbox + ')'),
+        { code: 'ERR_STREAM_OVERFLOW' },
+      )
+      clearHeartbeat()
+      try {
+        if (socket.readyState === WebSocket.OPEN) socket.close(1008, 'inbox overflow')
+        else socket.terminate()
+      } catch {}
+      pump()
+      return
+    }
     inbox.push(frame)
+    if (!paused && queued() >= highWater) {
+      paused = true
+      try { socket._socket?.pause?.() } catch {}
+    }
     pump()
   })
-  socket.on('error', error => { failure = error; pump() })
-  socket.on('close', () => { closed = true; pump() })
+  socket.on('error', error => {
+    if (abortedLocally || signal?.aborted) return
+    if (!failure) failure = error
+    pump()
+  })
+  socket.on('close', () => {
+    clearHeartbeat()
+    closed = true
+    pump()
+  })
 
   const abort = () => {
-    try { socket.send(JSON.stringify({ type: 'cancel', streamId })) } catch {}
-    try { socket.close() } catch {}
+    abortedLocally = true
+    clearHeartbeat()
+    try {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'cancel', streamId }))
+      }
+    } catch {}
+    closeSocket()
+    pump()
   }
   signal?.addEventListener('abort', abort, { once: true })
 
   try {
     while (true) {
-      if (inbox.length > 0) {
-        const frame = inbox.shift()
+      if (signal?.aborted) return
+      if (queued() > 0) {
+        const frame = inbox[head]
+        inbox[head] = undefined
+        head += 1
+        if (head === inbox.length) {
+          inbox.length = 0
+          head = 0
+        } else if (head >= 1024 && head * 2 >= inbox.length) {
+          inbox = inbox.slice(head)
+          head = 0
+        }
+        if (paused && queued() <= lowWater) {
+          paused = false
+          try { socket._socket?.resume?.() } catch {}
+        }
         if (frame.type === 'error') {
-          const error = new Error('stream ' + endpoint + ': ' + frame.error.code + ' — ' + frame.error.message)
-          error.code = frame.error.code
+          const code = frame.error?.code ?? 'UNKNOWN'
+          const message = frame.error?.message ?? 'unknown error'
+          const error = new Error('stream ' + endpoint + ': ' + code + ' — ' + message)
+          error.code = code
           throw error
         }
         if (frame.type === 'end') return
@@ -54,8 +185,11 @@ export async function* openStream({ base, cookie, endpoint, args, signal }) {
       await new Promise(resolve => { wake = resolve })
     }
   } finally {
+    clearHeartbeat()
     signal?.removeEventListener('abort', abort)
-    try { socket.close() } catch {}
+    closeSocket()
+    inbox.length = 0
+    head = 0
   }
 }
 
@@ -63,9 +197,32 @@ export async function* openStream({ base, cookie, endpoint, args, signal }) {
  * @param throughSeq resume point: the Host replays everything after this seq, so
  *   a dropped stream can be re-opened without losing or duplicating events.
  */
-export async function* followSession({ base, cookie, sessionId, maxMessages = 50, assistantStream = true, throughSeq = null, signal }) {
+export async function* followSession({
+  base,
+  cookie,
+  authority,
+  allowInsecure = false,
+  onWarning,
+  sessionId,
+  maxMessages = 50,
+  assistantStream = true,
+  throughSeq = null,
+  signal,
+  maxPayload,
+  maxInbox,
+  pingIntervalMs,
+}) {
   yield* openStream({
-    base, cookie, endpoint: 'session/follow', signal,
+    base,
+    cookie,
+    authority,
+    allowInsecure,
+    onWarning,
+    endpoint: 'session/follow',
+    signal,
+    maxPayload,
+    maxInbox,
+    pingIntervalMs,
     args: { request: {
       address: { kind: 'session', sessionId },
       activate: true,

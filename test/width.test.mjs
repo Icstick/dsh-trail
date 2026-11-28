@@ -1,6 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { charWidth, stripAnsi, visibleWidth, wrap, clipTo } from '../src/ui/width.mjs'
+import {
+  charWidth,
+  segmentGraphemes,
+  graphemeWidth,
+  tokenizeAnsi,
+  stripAnsi,
+  visibleWidth,
+  wrap,
+  clipTo,
+  clipWithEllipsis,
+  clipFlat,
+  clipTailTo,
+  padTo,
+} from '../src/ui/width.mjs'
 
 test('ascii is one cell', () => {
   assert.equal(charWidth('a'.codePointAt(0)), 1)
@@ -43,9 +56,13 @@ test('wrap keeps escape sequences attached to the text that follows', () => {
   assert.ok(lines[0].startsWith('\x1b[31m'))
 })
 
-test('wrap on empty text yields one empty line', () => {
+test('wrap on empty text or non-positive/NaN columns yields one empty line', () => {
   assert.deepEqual(wrap('', 10), [''])
   assert.deepEqual(wrap('x', 0), [''])
+  assert.deepEqual(wrap('abcdef', -1), [''])
+  assert.deepEqual(wrap('abcdef', NaN), [''])
+  assert.deepEqual(wrap('abcdef', undefined), [''])
+  assert.deepEqual(wrap('abcdef', 4, NaN), ['abcd', 'ef'])
 })
 
 test('clipTo never splits a wide glyph', () => {
@@ -58,4 +75,98 @@ test('clipTo never splits a wide glyph', () => {
 
 test('clipTo returns the whole string when it fits', () => {
   assert.equal(clipTo('hello', 10), 'hello')
+})
+
+test('grapheme clusters measure ZWJ, VS15/VS16, skin tone, flags, extended EAW, and tabs', () => {
+  assert.deepEqual(segmentGraphemes('a👨‍👩‍👧‍👦e\u0301👋🏽🇨🇳'), ['a', '👨‍👩‍👧‍👦', 'e\u0301', '👋🏽', '🇨🇳'])
+  assert.deepEqual(segmentGraphemes(null), [])
+  assert.equal(visibleWidth('👨‍👩‍👧‍👦'), 2)
+  assert.equal(visibleWidth('👋🏽'), 2)
+  assert.equal(visibleWidth('☝🏽'), 2)
+  assert.equal(visibleWidth('🇨🇳'), 2)
+  assert.equal(visibleWidth('⚠️'), 2)
+  assert.equal(visibleWidth('2️⃣'), 2)
+  assert.equal(visibleWidth('⚙︎'), 1)
+  assert.equal(visibleWidth('⚙️'), 2)
+  assert.equal(visibleWidth('✅⭐🚀'), 6)
+  assert.equal(visibleWidth('한글カタカナ'), 12)
+  assert.equal(graphemeWidth('\t', 0), 8)
+  assert.equal(graphemeWidth('\t', 3), 5)
+  assert.equal(visibleWidth('a\tb'), 9)
+  assert.equal(visibleWidth('\x00\x07\x1f\x7f'), 0)
+})
+
+test('tokenizeAnsi and stripAnsi handle CSI @-~ and OSC 8 hyperlinks', () => {
+  const link = '\x1b]8;;https://example.test\x07click\x1b]8;;\x07'
+  assert.equal(stripAnsi(link), 'click')
+  assert.equal(visibleWidth(link), 5)
+  assert.equal(stripAnsi('\x1b[3~del\x1b[200~paste\x1b[201~'), 'delpaste')
+
+  const tokens = tokenizeAnsi('\x1b[31mhi\x1b[0m' + link)
+  assert.equal(tokens[0].isSgr, true)
+  assert.equal(tokens[0].isReset, false)
+  assert.equal(tokens[2].isReset, true)
+  assert.equal(tokens[3].isOsc8, true)
+  assert.equal(tokens[3].osc8Uri, 'https://example.test')
+  assert.equal(tokens[5].isOsc8, true)
+  assert.equal(tokens[5].osc8Uri, '')
+
+  const osc0Tokens = tokenizeAnsi('\x1b]0;title\x07hi')
+  assert.equal(osc0Tokens[0].type, 'ansi')
+  assert.equal(osc0Tokens[0].raw, '\x1b]0;title\x07')
+  assert.equal(osc0Tokens[0].isSgr, false)
+  assert.equal(osc0Tokens[0].isOsc8, false)
+  assert.equal(osc0Tokens[0].osc8Uri, undefined)
+  assert.equal(clipTo('\x1b]0;title\x07hello', 3), '\x1b]0;title\x07hel')
+  assert.deepEqual(wrap('\x1b]0;title\x07hello', 5), ['\x1b]0;title\x07hello'])
+  assert.deepEqual(wrap('\x1b]0;title\x07hello', 3), ['\x1b]0;title\x07hel', 'lo'])
+})
+
+test('wrap resets SGR on 0m, 00m, [m, and 0;31m and closes/reopens OSC 8 across lines', () => {
+  const afterReset = wrap('\x1b[31mab\x1b[0mcd', 2)
+  assert.deepEqual(afterReset, ['\x1b[31mab\x1b[0m', 'cd'])
+
+  const afterShortReset = wrap('\x1b[31mab\x1b[mcd', 2)
+  assert.deepEqual(afterShortReset, ['\x1b[31mab\x1b[m', 'cd'])
+
+  const after00Reset = wrap('\x1b[31mab\x1b[00mcd', 2)
+  assert.deepEqual(after00Reset, ['\x1b[31mab\x1b[00m', 'cd'])
+
+  const rgbZero = wrap('\x1b[38;2;0;0;0mabcd\x1b[0m', 2)
+  assert.equal(rgbZero.length, 2)
+  assert.ok(rgbZero[1].startsWith('\x1b[38;2;0;0;0m'))
+
+  const linked = wrap('\x1b]8;;https://example.test\x07abcd\x1b]8;;\x07', 2)
+  assert.equal(linked.length, 2)
+  assert.ok(linked[0].endsWith('\x1b]8;;\x07'))
+  assert.ok(linked[1].startsWith('\x1b]8;;https://example.test\x07'))
+  assert.equal(stripAnsi(linked.join('')), 'abcd')
+})
+
+test('clipTo preserves and closes open SGR and OSC 8 sequences and supports ellipsis', () => {
+  assert.equal(clipTo('\x1b[31mhello world\x1b[0m', 5), '\x1b[31mhello\x1b[0m')
+  assert.equal(clipTo('\x1b[31mhello world\x1b[0m', 5, { ellipsis: '…' }), '\x1b[31mhell…\x1b[0m')
+  assert.equal(clipTo('\x1b]8;;https://example.test\x07abcdef\x1b]8;;\x07', 3), '\x1b]8;;https://example.test\x07abc\x1b]8;;\x07')
+  assert.equal(clipTo('\x1b[31m\x1b[0mabcdef', 3), '\x1b[31m\x1b[0mabc')
+  assert.equal(clipTo('👨‍👩‍👧‍👦你好', 3), '👨‍👩‍👧‍👦')
+  assert.equal(clipTo('abcdef', 1, { ellipsis: '...' }), 'a')
+})
+
+test('clipWithEllipsis, clipFlat, clipTailTo, and padTo handle CJK and ANSI', () => {
+  assert.equal(clipWithEllipsis('你好世界', 5), '你好…')
+  assert.equal(clipFlat('\x1b]0;evil\x07  你好\r\n\t世界  ', 5), '你好…')
+  assert.equal(clipFlat(null, 10), '')
+
+  assert.equal(clipTailTo('abcdef', 4), '…def')
+  assert.equal(clipTailTo('你好世界', 5), '…世界')
+  assert.equal(clipTailTo('hello', 10), 'hello')
+  assert.equal(clipTailTo('abcdef', 0), '')
+  assert.equal(clipTailTo('abcdef', 2, '...'), '..')
+
+  assert.equal(padTo('hi', 5), 'hi   ')
+  assert.equal(padTo('hi', 5, 'right'), '   hi')
+  assert.equal(padTo('hi', 5, 'center'), ' hi  ')
+  assert.equal(visibleWidth(padTo('\x1b[32m你\x1b[0m', 5, 'right')), 5)
+  assert.equal(padTo('你好世界', 4), '你好')
+  assert.equal(padTo('hi', 0), '')
 })

@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSessionState } from '../src/session/store.mjs'
+import {
+  DEFAULT_MAX_EVENTS,
+  DEFAULT_MAX_STREAMING,
+  DEFAULT_MAX_STREAM_CHARS,
+  createSessionState,
+} from '../src/session/store.mjs'
+import { createPane } from '../src/ui/pane.mjs'
 
 const snapshot = (seqs, extra = {}) => ({
   type: 'snapshot',
@@ -97,4 +103,196 @@ test('finished attempts are dropped instead of accumulating', () => {
     state.ingest({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a' + index } })
   }
   assert.ok(state.streaming.size <= 21, 'kept ' + state.streaming.size)
+})
+
+test('UT-SEC-12: unclosed streaming orphans are bounded, LRU-refreshed, done-evicted first, cleared on snapshot, and char-capped', () => {
+  assert.equal(DEFAULT_MAX_STREAMING, 20)
+  assert.equal(DEFAULT_MAX_STREAM_CHARS, 512 * 1024)
+
+  const state = createSessionState({ maxStreamChars: 16 })
+  // 50+ unclosed attempts (never receive end)
+  for (let i = 0; i < 55; i += 1) {
+    state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'u' + i } })
+    state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'u' + i, chunk: { type: 'text-delta', text: 'hi' } } })
+  }
+  assert.equal(state.streaming.size, 20)
+  assert.equal(state.streaming.has('u0'), false)
+  assert.equal(state.streaming.has('u34'), false)
+  assert.equal(state.streaming.has('u35'), true)
+  assert.equal(state.streaming.has('u54'), true)
+
+  // Refresh u35 so u36 becomes oldest, then add u55 -> u36 is evicted, u35 stays
+  state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'u35', chunk: { type: 'text-delta', text: '!' } } })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'u55' } })
+  assert.equal(state.streaming.size, 20)
+  assert.equal(state.streaming.has('u35'), true)
+  assert.equal(state.streaming.has('u36'), false)
+
+  // Finished entries (done === true) are evicted before unclosed entries
+  state.ingest({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'u50' } })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'u56' } })
+  assert.equal(state.streaming.size, 20)
+  assert.equal(state.streaming.has('u50'), false)
+  assert.equal(state.streaming.has('u37'), true)
+
+  // Single-entry text and reasoning are bounded by maxStreamChars
+  state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'u56', chunk: { type: 'text-delta', text: '1234567890' } } })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'u56', chunk: { type: 'text-delta', text: 'abcdefghij' } } })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'u56', chunk: { type: 'reasoning-delta', text: 'RRRRRRRRRRRRRRRRRRRR' } } })
+  assert.equal(state.streaming.get('u56').text, '1234567890abcdef')
+  assert.equal(state.streaming.get('u56').reasoning.length, 16)
+
+  // New snapshot clears orphaned streaming entries
+  state.ingest(snapshot([1, 2]))
+  assert.equal(state.streaming.size, 0)
+})
+
+test('UT-SEC-12: prepend handles 100,000+ records without RangeError', () => {
+  const state = createSessionState()
+  state.ingest(snapshot([200001]))
+  const older = []
+  for (let seq = 1; seq <= 100_000; seq += 1) {
+    older.push({ seq, type: 'user/message', data: {} })
+  }
+  const added = state.prepend(older)
+  assert.equal(added, 100_000)
+  assert.equal(state.events.length, 100_001)
+  assert.equal(state.events[0].seq, 1)
+  assert.equal(state.events[100_000].seq, 200001)
+})
+
+test('UT-SEC-12: trimIfNeeded 4-state transitions, seen cleanup, hasMore=true, and createPane loadOlder re-insertion', async () => {
+  assert.equal(DEFAULT_MAX_EVENTS, 3000)
+  const state = createSessionState()
+  state.ingest(snapshot([1, 2], { cursor: 2, hasMore: false }))
+
+  // State 1: <= maxEvents at scroll=0 -> no trim
+  assert.deepEqual(state.trimIfNeeded({ scroll: 0 }), [])
+  assert.equal(state.hasMore, false)
+
+  for (let seq = 3; seq <= 3050; seq += 1) {
+    state.ingest({ type: 'event', event: { seq, type: 'user/message', data: {} } })
+  }
+  assert.equal(state.events.length, 3050)
+
+  // State 2: > maxEvents while scrolled up (scroll > 0) -> no trim
+  assert.deepEqual(state.trimIfNeeded({ scroll: 5 }), [])
+  assert.equal(state.events.length, 3050)
+  assert.equal(state.hasMore, false)
+
+  // State 3: > maxEvents at scroll=0 -> head trimmed, seen cleaned, hasMore=true
+  const trimmed = state.trimIfNeeded({ scroll: 0 })
+  assert.equal(trimmed.length, 50)
+  assert.equal(trimmed[0], 1)
+  assert.equal(trimmed[49], 50)
+  assert.equal(state.events.length, 3000)
+  assert.equal(state.events[0].seq, 51)
+  assert.equal(state.events[2999].seq, 3050)
+  assert.equal(state.hasMore, true)
+
+  // State 4: pane.loadOlder() seamlessly fetches and re-prepends trimmed head events
+  const pageCalls = []
+  const pane = createPane({
+    sessionId: 'session-1',
+    follow: async function* () {},
+    rpc: async (method, args) => {
+      if (method === 'session/state') return { queue: [] }
+      pageCalls.push({ method, args })
+      const records = []
+      for (let seq = 1; seq <= 50; seq += 1) {
+        records.push({ event: { seq, type: 'user/message', data: {} } })
+      }
+      return { records, hasMore: false }
+    },
+  })
+  pane.ingest(snapshot([1, 2], { cursor: 2, hasMore: false }))
+  for (let seq = 3; seq <= 3050; seq += 1) {
+    pane.ingest({ type: 'event', event: { seq, type: 'user/message', data: {} } })
+  }
+  pane.scroll = 0
+  pane.state.trimIfNeeded({ scroll: pane.scroll })
+  assert.equal(pane.state.hasMore, true)
+  assert.equal(pane.state.events[0].seq, 51)
+
+  await pane.loadOlder()
+  assert.equal(pageCalls.length, 1)
+  assert.equal(pageCalls[0].method, 'session/page')
+  assert.equal(pageCalls[0].args.request.beforeSeq, 51)
+  assert.equal(pane.state.events.length, 3050)
+  assert.equal(pane.state.events[0].seq, 1)
+  assert.equal(pane.state.hasMore, false)
+})
+
+test('ingest supports optional canTrim and advances cursor on live events', () => {
+  const state = createSessionState({ maxEvents: 3 })
+  const snapOut = state.ingest(snapshot([1, 2, 3, 4], { cursor: 4, hasMore: false }), { canTrim: true })
+  assert.deepEqual(snapOut.trimmed, [1])
+  assert.equal(state.events.length, 3)
+  assert.equal(state.hasMore, true)
+
+  const evOut = state.ingest({ type: 'event', event: { seq: 10, type: 'x' } }, { canTrim: true })
+  assert.deepEqual(evOut.trimmed, [2])
+  assert.equal(state.cursor, 10)
+  assert.equal(state.openCursor, 4)
+
+  // Out-of-order lower seq does not regress cursor; frame.seq fallback works
+  state.ingest({ type: 'event', event: { seq: 7, type: 'x' } })
+  assert.equal(state.cursor, 10)
+  state.ingest({ type: 'event', seq: 12, event: { type: 'x' } })
+  assert.equal(state.cursor, 12)
+})
+
+test('malformed ingest and prepend inputs do not throw', () => {
+  const state = createSessionState()
+  assert.equal(state.ingest(null).kind, 'unknown')
+  assert.equal(state.ingest(undefined).kind, 'unknown')
+  assert.equal(state.ingest('bad').kind, 'unknown')
+  assert.equal(state.ingest([]).kind, 'unknown')
+  assert.equal(state.ingest({ type: 'snapshot', cursor: 'nan', records: 'bad' }).added, 0)
+  assert.equal(state.cursor, -1)
+  assert.equal(state.ingest({ type: 'snapshot', records: [null, 'x', { event: null }] }).added, 0)
+  assert.equal(state.ingest({ type: 'event', event: 'bad' }).kind, 'duplicate')
+  assert.equal(state.ingest({ type: 'assistant-stream', frame: 'bad' }).kind, 'assistant-stream')
+  assert.equal(state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', chunk: 'bad' } }).kind, 'assistant-stream')
+  assert.equal(state.prepend(null), 0)
+  assert.equal(state.prepend(123), 0)
+  assert.equal(state.prepend([null, 'x', []]), 0)
+  assert.equal(state.events.length, 0)
+})
+
+test('trimmedMaxSeq blocks live event re-append after head eviction while keeping prepend intact and resetting on snapshot', () => {
+  const state = createSessionState({ maxEvents: 4 })
+  state.ingest(snapshot([0, 1, 2], { cursor: 2, hasMore: false }), { canTrim: true })
+  for (const seq of [3, 4, 5, 6]) {
+    state.ingest({ type: 'event', event: { seq, type: 'user/message', data: {} } }, { canTrim: true })
+  }
+  // Events [0, 1, 2] were trimmed; events is [3, 4, 5, 6], trimmedMaxSeq is 2.
+  assert.deepEqual(state.events.map(e => e.seq), [3, 4, 5, 6])
+  assert.equal(state.hasMore, true)
+
+  // Live event frames at or below trimmedMaxSeq (including 0 and frame.seq fallback) are dropped as duplicates.
+  assert.equal(state.ingest({ type: 'event', event: { seq: 0, type: 'user/message', data: {} } }, { canTrim: true }).kind, 'duplicate')
+  assert.equal(state.ingest({ type: 'event', event: { seq: 2, type: 'user/message', data: {} } }, { canTrim: true }).kind, 'duplicate')
+  assert.equal(state.ingest({ type: 'event', seq: 1, event: { type: 'user/message', data: {} } }, { canTrim: true }).kind, 'duplicate')
+  assert.deepEqual(state.events.map(e => e.seq), [3, 4, 5, 6])
+
+  // prepend (used by loadOlder) is unaffected by trimmedMaxSeq and re-inserts [0, 1, 2] cleanly.
+  const prepended = state.prepend([
+    { seq: 0, type: 'user/message', data: {} },
+    { seq: 1, type: 'user/message', data: {} },
+    { seq: 2, type: 'user/message', data: {} },
+  ])
+  assert.equal(prepended, 3)
+  assert.deepEqual(state.events.map(e => e.seq), [0, 1, 2, 3, 4, 5, 6])
+
+  // A new snapshot resets trimmedMaxSeq so events in the new session window are not blocked.
+  const freshState = createSessionState({ maxEvents: 3 })
+  freshState.ingest(snapshot([10, 11, 12, 13, 14], { cursor: 14 }), { canTrim: true })
+  assert.deepEqual(freshState.events.map(e => e.seq), [12, 13, 14])
+  assert.equal(freshState.ingest({ type: 'event', event: { seq: 11, type: 'x' } }).kind, 'duplicate')
+
+  freshState.ingest(snapshot([1, 2], { cursor: 2, hasMore: false }))
+  const afterReset = freshState.ingest({ type: 'event', event: { seq: 5, type: 'x' } })
+  assert.equal(afterReset.kind, 'event')
+  assert.equal(freshState.events.at(-1).seq, 5)
 })

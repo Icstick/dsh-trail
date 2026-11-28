@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sidePanel, panelOverhead } from '../src/ui/sidepanel.mjs'
-import { padTo } from '../src/ui/width.mjs'
-import { visibleWidth } from '../src/ui/width.mjs'
+import { padTo, visibleWidth, stripAnsi } from '../src/ui/width.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
 
 const state = (overrides = {}) => ({
   events: Array.from({ length: 7 }, (_, i) => ({ seq: i })),
@@ -52,15 +53,36 @@ test('the panel copes with missing projections', () => {
   assert.match(text, /\?/)
 })
 
-test('every panel row fits the panel width', () => {
-  const panel = sidePanel(state(), { queueSize: 2 }, 160)
+test('every panel row fits within width - 2 (inner = width - 3) even with CJK & control chars', () => {
+  const pal = paletteOf(createTheme('catppuccin-mocha', { capability: 'truecolor' }), 'truecolor')
+  const panel = sidePanel(state({
+    header: { agentPreset: '御影\x1b]2;evil\x07工作区预设超长名称' },
+    projections: {
+      contextPressure: { projectedTokens: 25000, contextWindow: 100000 },
+      modelSelection: { lastUsed: { model: '深度求索模型超长名称测试\x1b[31m', reasoningEffort: '高强度推理' } },
+    },
+  }), { queueSize: 2 }, 160, { palette: pal })
   for (const row of panel.body) {
-    assert.ok(visibleWidth(row) <= panel.width, JSON.stringify(row) + ' is ' + visibleWidth(row))
+    assert.ok(visibleWidth(row) <= panel.width - 2, JSON.stringify(row) + ' is ' + visibleWidth(row))
+    assert.equal(row.includes('\x1b]2;'), false)
   }
 })
 
-// The splicing itself happens in screen.draw (covered by the screen suite); what
-// lives here is the width arithmetic it depends on.
+test('sidepanel extracts latest [work-state] 当前进展 and honours sidepanelWorkState=false', () => {
+  const events = [
+    { seq: 1, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: 第一步\nnext: 旧任务' }] }] } },
+    { seq: 2, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: 完成视觉重塑\nnext: 跑全量测试' }] }] } },
+  ]
+  const shown = sidePanel(state({ events }), {}, 160)
+  const plain = shown.body.map(stripAnsi).join('\n')
+  assert.match(plain, /当前进展/)
+  assert.match(plain, /完成视觉重塑/)
+  assert.match(plain, /跑全量测试/)
+
+  const hidden = sidePanel(state({ events }), {}, 160, { sidepanelWorkState: false })
+  assert.equal(hidden.body.join('\n').includes('当前进展'), false)
+})
+
 test('body plus panel plus rule is exactly the pane width', () => {
   const panel = sidePanel(state(), {}, 160)
   const body = 60
@@ -72,4 +94,16 @@ test('body plus panel plus rule is exactly the pane width', () => {
 test('a panel row is padded to exactly the panel width', () => {
   const panel = sidePanel(state(), {}, 160)
   for (const row of panel.body) assert.equal(visibleWidth(padTo(row, panel.width - 1)), panel.width - 1)
+})
+
+test('sidePanel starts at row 0 without leading spacer, renders short cwd, and compacts spacers under tight maxRows', () => {
+  const st = state({ header: { agentPreset: 'yuki', cwd: 'D:\\repo\\dsh-trail' } })
+  const full = sidePanel(st, {}, 160)
+  assert.match(stripAnsi(full.body[0]), /^上下文/)
+  assert.ok(full.body.some(line => stripAnsi(line).includes('repo/dsh-trail')))
+
+  const compact = sidePanel(st, {}, 160, { maxRows: 8 })
+  assert.ok(compact.body.length <= 8)
+  assert.equal(compact.body.includes(''), false)
+  assert.match(stripAnsi(compact.body[0]), /^上下文/)
 })

@@ -1,15 +1,52 @@
 // /queue: what is waiting, and the three things you can do to a row.
 // Split out of commands-run when that file passed 500 lines.
 import { openList, closeList } from './list-layer.mjs'
+import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
+import { stripTerminalControls } from '../render/sanitize.mjs'
+
+const cleanInline = value =>
+  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
+
+const localFormatNoteError = (prefix, error, maxCols = 60) => {
+  const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
+  const cleanPrefix = stripTerminalControls(String(prefix ?? ''), { preserveNewlines: false })
+    .replace(/\s+/gu, ' ')
+    .trimStart()
+  const cleanMsg = cleanInline(raw)
+  if (!Number.isFinite(maxCols) || maxCols <= 0) return cleanPrefix + cleanMsg
+  const budget = maxCols - visibleWidth(cleanPrefix)
+  if (budget <= 0) return clipWithEllipsis(cleanPrefix + cleanMsg, maxCols)
+  return cleanPrefix + (cleanMsg ? clipWithEllipsis(cleanMsg, budget) : '')
+}
+
+const localNotifyNote = (ctx, message, { level = 'info', durationMs } = {}) => {
+  const clean = cleanInline(message)
+  if (typeof ctx?.toast?.show === 'function') {
+    const opts = { level, paneIndex: ctx.paneIndex ?? null }
+    if (durationMs !== undefined) opts.durationMs = durationMs
+    ctx.toast.show(clean, opts)
+    return clean
+  }
+  if (ctx?.extra) ctx.extra.note = clean
+  ctx?.noteTimer?.()
+  return clean
+}
 
 export async function runQueue(text, ctx) {
-  const { rpc, ui, extra, noteTimer, redraw, sessionId } = ctx
+  const { rpc, ui, noteTimer, redraw, sessionId } = ctx
+  const fmtError = ctx.formatNoteError ?? localFormatNoteError
+  const notify = ctx.notifyNote ?? localNotifyNote
 
     if (text === '/queue' || text.startsWith('/queue ')) {
       const args = text.slice(6).trim()
       const readQueue = async () => (await rpc('session/state', { request: { sessionId } }))?.queue ?? []
-      const oneLine = item => String((item.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join(' '))
-        .replace(/\s+/gu, ' ').slice(0, 60)
+      const oneLine = item => {
+        const raw = (item.content ?? [])
+          .filter(block => block?.type === 'text')
+          .map(block => block.text ?? '')
+          .join(' ')
+        return clipFlat(raw, 60)
+      }
       // The panel is the UI: ↑↓ walks the queue, d removes, s turns one into a
       // steer. After each action the queue is re-read, so the rows are never stale.
       const showQueue = (items, index = 0) => {
@@ -22,34 +59,58 @@ export async function runQueue(text, ctx) {
         const list = openList(ui, {
           title: '队列 ' + items.length + ' 条',
           hint: '↑↓ 选 · d 删 · s 转插话 · e 改写 · Esc 收起',
-          rows: items.map(item => ({
+          rows: items.map((item, rowIdx) => ({
             // The Host calls a steered item "steering", not "steer": comparing against
             // the wrong word made every steered row read as an ordinary queued one.
             label: (item.placement === 'steering' ? '插话' : '排队') + '  ' + oneLine(item),
             keystrokes: {
               d: async () => {
-                await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'remove' } } })
-                const left = await readQueue()
-                showQueue(left, Math.min(index, Math.max(0, left.length - 1)))
-                extra.note = '已删除排队项（剩 ' + left.length + ' 条）'
-                noteTimer(); redraw()
+                try {
+                  await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'remove' } } })
+                  const left = await readQueue()
+                  const cursor = ui.list?.index ?? rowIdx
+                  showQueue(left, Math.min(cursor, Math.max(0, left.length - 1)))
+                  notify(ctx, '已删除排队项（剩 ' + left.length + ' 条）', { level: 'success' })
+                } catch (error) {
+                  const message = String(error?.message ?? error)
+                  if (/queue-item-not-found/.test(message)) {
+                    notify(ctx, '这条已经不在队列里了（大概已经开始跑了）', { level: 'warn' })
+                  } else {
+                    notify(ctx, fmtError('队列操作失败：', error, 60), { level: 'error' })
+                  }
+                }
+                redraw()
               },
               s: async () => {
-                await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'steer' } } })
-                const left = await readQueue()
-                showQueue(left, Math.min(index, Math.max(0, left.length - 1)))
-                extra.note = '已转成插话（排到队尾，这一轮结束后才注入）'
-                noteTimer(); redraw()
+                try {
+                  await rpc('session/updateQueue', { request: { sessionId, itemId: item.id, action: { kind: 'steer' } } })
+                  const left = await readQueue()
+                  const cursor = ui.list?.index ?? rowIdx
+                  showQueue(left, Math.min(cursor, Math.max(0, left.length - 1)))
+                  notify(ctx, '已转成插话（排到队尾，这一轮结束后才注入）', { level: 'success' })
+                } catch (error) {
+                  const message = String(error?.message ?? error)
+                  if (/queue-item-not-found/.test(message)) {
+                    notify(ctx, '这条已经不在队列里了（大概已经开始跑了）', { level: 'warn' })
+                  } else {
+                    notify(ctx, fmtError('队列操作失败：', error, 60), { level: 'error' })
+                  }
+                }
+                redraw()
               },
               e: () => {
                 // Borrow the composer: the text goes back where it can be edited
                 // and Esc puts everything back.
-                const body = (item.content ?? []).filter(block => block?.type === 'text').map(block => block.text).join('\n')
+                const rawBody = (item.content ?? [])
+                  .filter(block => block?.type === 'text')
+                  .map(block => block.text ?? '')
+                  .join('\n')
+                const body = stripTerminalControls(rawBody, { preserveNewlines: true })
                 closeList(ui)
                 ui.editing = { itemId: item.id }
                 ui.input = body
-                extra.note = '编辑排队项：回车保存 · Esc 放弃'
-                noteTimer(); redraw()
+                notify(ctx, '编辑排队项：回车保存 · Esc 放弃', { level: 'info' })
+                redraw()
               },
             },
           })),
@@ -60,7 +121,8 @@ export async function runQueue(text, ctx) {
         const items = await readQueue()
         if (!args) {
           showQueue(items)
-          noteTimer(); redraw(); return true
+          if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+          redraw(); return true
         }
         const match = /^(rm|steer|edit)\s+(\d+)(?:\s+([\s\S]+))?$/u.exec(args)
         if (!match) throw new Error('用法：/queue rm|steer|edit <序号> [新文字]')
@@ -81,14 +143,16 @@ export async function runQueue(text, ctx) {
         const done = verb === 'rm'
           ? '已删除排队项'
           : verb === 'steer' ? '已转成插话（排到队尾，这一轮结束后才注入）' : '已改写排队项'
-        extra.note = done + '（剩 ' + after.length + ' 条）'
+        notify(ctx, done + '（剩 ' + after.length + ' 条）', { level: 'success' })
       } catch (error) {
         const message = String(error?.message ?? error)
-        extra.note = /queue-item-not-found/.test(message)
-          ? '这条已经不在队列里了（大概已经开始跑了）'
-          : '队列操作失败：' + message.slice(0, 60)
+        if (/queue-item-not-found/.test(message)) {
+          notify(ctx, '这条已经不在队列里了（大概已经开始跑了）', { level: 'warn' })
+        } else {
+          notify(ctx, fmtError('队列操作失败：', error, 60), { level: 'error' })
+        }
       }
-      noteTimer(); redraw(); return true
+      redraw(); return true
     }
 
   return false

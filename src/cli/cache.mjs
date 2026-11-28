@@ -3,8 +3,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { shortAge } from '../render/text.mjs'
+import { scanCacheSync } from '../daemon/cache.mjs'
+import { stripTerminalControls } from '../render/sanitize.mjs'
+import { clipFlat, padTo } from '../ui/width.mjs'
 
 const mb = bytes => (bytes / 1024 / 1024).toFixed(2) + ' MB'
+const cleanInline = value =>
+  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 /** One entry per cached Session, newest write first. */
 export function cacheEntries({ root, only = null, now = Date.now() }) {
@@ -13,18 +18,32 @@ export function cacheEntries({ root, only = null, now = Date.now() }) {
   const entries = []
   for (const name of names) {
     const file = path.join(root, name)
-    const sessionId = name.replace(/\.ndjson$/, '')
-    if (only && !sessionId.includes(only)) continue
-    const stat = fs.statSync(file)
-    const text = fs.readFileSync(file, 'utf8')
-    let frames = 0
-    let bad = 0
-    let lastType = ''
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue
-      try { const parsed = JSON.parse(line); frames += 1; lastType = parsed.type } catch { bad += 1 }
+    const rawSessionId = name.replace(/\.ndjson$/, '')
+    const sessionId = cleanInline(rawSessionId)
+    if (only && !sessionId.includes(only) && !rawSessionId.includes(only)) continue
+    try {
+      const stat = fs.statSync(file)
+      if (!stat.isFile()) continue
+      let rawLastType = ''
+      const { total, bad, missing } = scanCacheSync(file, decoded => {
+        rawLastType = decoded.type
+      })
+      if (missing) continue
+      const lastType = cleanInline(rawLastType)
+      entries.push({ sessionId, file, bytes: stat.size, frames: total, bad, lastType, age: now - stat.mtimeMs })
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      entries.push({
+        sessionId,
+        file,
+        bytes: 0,
+        frames: 0,
+        bad: 0,
+        lastType: '',
+        age: Infinity,
+        error: cleanInline(error?.message ?? error),
+      })
     }
-    entries.push({ sessionId, file, bytes: stat.size, frames, bad, lastType, age: now - stat.mtimeMs })
   }
   entries.sort((left, right) => left.age - right.age)
   return entries
@@ -36,21 +55,27 @@ export function cacheEntries({ root, only = null, now = Date.now() }) {
  */
 export function cacheLines({ root, only = null, now = Date.now() }) {
   const entries = cacheEntries({ root, only, now })
-  if (entries === null) return ['还没有缓存目录：' + root, '  dsh-trail serve --session <id> 会在这里按会话写一份。']
+  const safeRoot = stripTerminalControls(String(root ?? ''), { preserveNewlines: false })
+  const safeOnly = only == null ? null : cleanInline(only)
+  if (entries === null) return ['还没有缓存目录：' + safeRoot, '  dsh-trail serve --session <id> 会在这里按会话写一份。']
   if (entries.length === 0) {
-    return only
-      ? ['没有匹配 ' + only + ' 的缓存。']
-      : ['缓存目录是空的：' + root, '  dsh-trail serve --session <id> 会在这里按会话写一份。']
+    return safeOnly
+      ? ['没有匹配 ' + safeOnly + ' 的缓存。']
+      : ['缓存目录是空的：' + safeRoot, '  dsh-trail serve --session <id> 会在这里按会话写一份。']
   }
-  const total = entries.reduce((sum, entry) => sum + entry.bytes, 0)
-  const head = entries.length + ' 份缓存 · ' + mb(total) + '  (' + root + ')'
+  const total = entries.reduce((sum, entry) => sum + (entry.bytes || 0), 0)
+  const head = entries.length + ' 份缓存 · ' + mb(total) + '  (' + safeRoot + ')'
   const rows = entries.map(entry => {
+    const idCol = padTo(clipFlat(entry.sessionId ?? '', 45), 46)
+    if (entry.error) {
+      return '  ' + idCol + '读取失败：' + clipFlat(entry.error, 40)
+    }
     const bits = [mb(entry.bytes), entry.frames + ' 帧']
     if (entry.bad > 0) bits.push(entry.bad + ' 行读不出来')
     const age = shortAge(now - entry.age)
     bits.push(age === '刚刚' ? '刚刚写入' : age + '前')
-    if (entry.lastType) bits.push('末帧 ' + entry.lastType)
-    return '  ' + entry.sessionId.padEnd(46) + bits.join(' · ')
+    if (entry.lastType) bits.push('末帧 ' + clipFlat(entry.lastType, 32))
+    return '  ' + idCol + bits.join(' · ')
   })
   return [head, ...rows]
 }

@@ -4,6 +4,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { parse } from 'smol-toml'
 import { DOCUMENTED_PORTS, listenerPorts, probeCandidates } from './connect/probe.mjs'
+import { PRESETS, SEMANTIC_ROLES, normalizeCapability } from './ui/theme.mjs'
+import { CATEGORIES, LEVELS } from './ui/detail.mjs'
+import { parseKey } from './ui/keymap.mjs'
 
 export const CONFIG_DIR = path.join(os.homedir(), '.dsh-trail')
 /**
@@ -21,13 +24,229 @@ export const CONFIG_FILE = process.env.DSH_TRAIL_CONFIG
  */
 export const CACHE_DIR = process.env.DSH_TRAIL_CACHE ?? path.join(CONFIG_DIR, 'cache')
 
+export const MAX_CONFIG_BYTES = 256 * 1024
+
 const DEFAULTS = {
-  base: 'http://127.0.0.1:2830',
+  base: 'http://127.0.0.1:3080',
   splitKeys: 'tmux',
   orientation: 'vertical',
+  theme: 'midnight',
+  colorMode: 'auto',
+  syntaxHighlight: true,
+  codeBlockPrefix: true,
+  sidepanelWorkState: true,
   details: {},
-  theme: {},
   keybindings: {},
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function assertHttpUrl(value, label) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error('config: ' + label + ' must be an http/https URL string')
+  }
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('config: ' + label + ' is not a valid URL: ' + value)
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('config: ' + label + ' protocol must be http: or https: (got ' + url.protocol + ')')
+  }
+  return value
+}
+
+function validatePort(value, label) {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error('config: ' + label + ' must be an integer between 1 and 65535 (got ' + String(value) + ')')
+  }
+  return value
+}
+
+function validateHost(raw, index) {
+  const prefix = 'hosts[' + index + ']'
+  if (!isPlainObject(raw)) {
+    throw new Error('config: ' + prefix + ' must be a table/object')
+  }
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== 'string' || raw.name.trim().length === 0 || /[\x00-\x1f\x7f-\x9f]/.test(raw.name)) {
+      throw new Error('config: ' + prefix + '.name must be a non-empty string without control chars')
+    }
+  }
+  if (raw.base !== undefined) {
+    assertHttpUrl(raw.base, prefix + '.base')
+  }
+  if (raw.authority !== undefined) {
+    if (typeof raw.authority !== 'string' || raw.authority.length === 0 || /[\s\x00-\x1f\x7f]/.test(raw.authority)) {
+      throw new Error('config: ' + prefix + '.authority must be a non-empty host[:port] without whitespace or control chars')
+    }
+  }
+  if (raw.cookie_file !== undefined) {
+    if (typeof raw.cookie_file !== 'string' || raw.cookie_file.trim().length === 0 || /[\r\n\x00]/.test(raw.cookie_file)) {
+      throw new Error('config: ' + prefix + '.cookie_file must be a non-empty single-line path')
+    }
+  }
+  if (raw.ssh !== undefined) {
+    if (
+      typeof raw.ssh !== 'string'
+      || raw.ssh.length === 0
+      || raw.ssh.length > 256
+      || raw.ssh.startsWith('-')
+      || /[\s\x00-\x1f\x7f]/.test(raw.ssh)
+    ) {
+      throw new Error('config: ' + prefix + '.ssh is invalid: ' + String(raw.ssh))
+    }
+  }
+  if (raw.ssh_local_port !== undefined) {
+    validatePort(raw.ssh_local_port, prefix + '.ssh_local_port')
+  }
+  if (raw.ssh_remote_port !== undefined) {
+    validatePort(raw.ssh_remote_port, prefix + '.ssh_remote_port')
+  }
+  if (raw.allow_insecure !== undefined && typeof raw.allow_insecure !== 'boolean') {
+    throw new Error('config: ' + prefix + '.allow_insecure must be a boolean')
+  }
+  return {
+    ...raw,
+    allow_insecure: Boolean(raw.allow_insecure ?? false),
+  }
+}
+
+function validateTheme(theme) {
+  if (theme === undefined) return DEFAULTS.theme
+  if (typeof theme === 'string') {
+    if (!Object.hasOwn(PRESETS, theme)) {
+      throw new Error('config: unknown theme preset "' + theme + '" (expected one of: ' + Object.keys(PRESETS).join(', ') + ')')
+    }
+    return theme
+  }
+  if (!isPlainObject(theme)) {
+    throw new Error('config: theme must be a preset name or table')
+  }
+  if (theme.preset !== undefined) {
+    if (typeof theme.preset !== 'string' || !Object.hasOwn(PRESETS, theme.preset)) {
+      throw new Error('config: unknown theme.preset "' + String(theme.preset) + '"')
+    }
+  }
+  if (theme.name !== undefined) {
+    if (typeof theme.name !== 'string' || !Object.hasOwn(PRESETS, theme.name)) {
+      throw new Error('config: unknown theme.name "' + String(theme.name) + '"')
+    }
+  }
+  for (const [key, value] of Object.entries(theme)) {
+    if (key === 'preset' || key === 'name') continue
+    if (!SEMANTIC_ROLES.includes(key)) {
+      throw new Error('config: unknown theme role "' + key + '"')
+    }
+    if (typeof value !== 'string' || !/^[0-9;]*$/u.test(value)) {
+      throw new Error('config: theme.' + key + ' must be an SGR parameter string matching /^[0-9;]*$/')
+    }
+  }
+  return { ...theme }
+}
+
+function validateDetails(details) {
+  if (details === undefined) return {}
+  if (!isPlainObject(details)) {
+    throw new Error('config: details must be a table/object')
+  }
+  const out = {}
+  for (const [category, level] of Object.entries(details)) {
+    if (!CATEGORIES.includes(category)) {
+      throw new Error('config: unknown details category "' + category + '"')
+    }
+    if (!LEVELS[category].includes(level)) {
+      throw new Error('config: details.' + category + ' must be one of: ' + LEVELS[category].join(', '))
+    }
+    out[category] = level
+  }
+  return out
+}
+
+function validateKeybindings(keybindings) {
+  if (keybindings === undefined) return {}
+  if (!isPlainObject(keybindings)) {
+    throw new Error('config: keybindings must be a table/object')
+  }
+  const out = {}
+  for (const [action, spec] of Object.entries(keybindings)) {
+    if (spec === null || spec === '' || spec === false) {
+      out[action] = spec
+      continue
+    }
+    if (typeof spec !== 'string' || parseKey(spec) === null) {
+      throw new Error('config: invalid keybinding for "' + action + '": ' + String(spec))
+    }
+    out[action] = spec
+  }
+  return out
+}
+
+export function validateConfig(parsed) {
+  if (!isPlainObject(parsed)) {
+    throw new Error('config: root must be a TOML table')
+  }
+  const base = parsed.base === undefined ? DEFAULTS.base : assertHttpUrl(parsed.base, 'base')
+
+  let hosts = []
+  if (parsed.hosts !== undefined) {
+    if (!Array.isArray(parsed.hosts)) {
+      throw new Error('config: hosts must be an array of [[hosts]] tables')
+    }
+    hosts = parsed.hosts.map((host, index) => validateHost(host, index))
+  }
+
+  const splitKeys = parsed.splitKeys === undefined ? DEFAULTS.splitKeys : parsed.splitKeys
+  if (splitKeys !== 'tmux' && splitKeys !== 'alt') {
+    throw new Error('config: splitKeys must be "tmux" or "alt" (got ' + String(splitKeys) + ')')
+  }
+
+  const orientation = parsed.orientation === undefined ? DEFAULTS.orientation : parsed.orientation
+  if (orientation !== 'vertical' && orientation !== 'horizontal') {
+    throw new Error('config: orientation must be "vertical" or "horizontal" (got ' + String(orientation) + ')')
+  }
+
+  const colorMode = parsed.colorMode === undefined ? DEFAULTS.colorMode : parsed.colorMode
+  if (typeof colorMode !== 'string') {
+    throw new Error('config: colorMode must be a string')
+  }
+  const normalizedColor = colorMode.trim().toLowerCase()
+  if (normalizedColor !== 'auto' && normalizeCapability(normalizedColor) === null) {
+    throw new Error('config: invalid colorMode "' + colorMode + '" (expected auto, truecolor, 256, 16, or none)')
+  }
+
+  for (const flagName of ['syntaxHighlight', 'codeBlockPrefix', 'sidepanelWorkState']) {
+    if (parsed[flagName] !== undefined && typeof parsed[flagName] !== 'boolean') {
+      throw new Error('config: ' + flagName + ' must be a boolean')
+    }
+  }
+
+  return {
+    hosts,
+    base,
+    splitKeys,
+    orientation,
+    theme: validateTheme(parsed.theme),
+    colorMode: normalizedColor === 'auto' ? 'auto' : normalizeCapability(normalizedColor),
+    syntaxHighlight: parsed.syntaxHighlight ?? DEFAULTS.syntaxHighlight,
+    codeBlockPrefix: parsed.codeBlockPrefix ?? DEFAULTS.codeBlockPrefix,
+    sidepanelWorkState: parsed.sidepanelWorkState ?? DEFAULTS.sidepanelWorkState,
+    details: validateDetails(parsed.details),
+    keybindings: validateKeybindings(parsed.keybindings),
+  }
+}
+
+export function parseConfigText(text, filePath = CONFIG_FILE) {
+  let parsed
+  try {
+    parsed = parse(text)
+  } catch (error) {
+    throw new Error('config: cannot parse ' + filePath + ' — ' + (error?.message ?? error))
+  }
+  return validateConfig(parsed)
 }
 
 /**
@@ -48,86 +267,97 @@ export async function probeHost(candidates, options = {}) {
   return probeCandidates(rest, options)
 }
 
-export function loadConfig() {
-  if (!fs.existsSync(CONFIG_FILE)) return { hosts: [], ...DEFAULTS }
-  let parsed
-  try {
-    parsed = parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
-  } catch (error) {
-    throw new Error('config: cannot parse ' + CONFIG_FILE + ' — ' + (error?.message ?? error))
+export function loadConfig(filePath = CONFIG_FILE) {
+  if (!fs.existsSync(filePath)) {
+    return { hosts: [], ...DEFAULTS, details: {}, keybindings: {} }
   }
-  const hosts = Array.isArray(parsed.hosts) ? parsed.hosts : []
-  return {
-    hosts,
-    base: parsed.base ?? DEFAULTS.base,
-    splitKeys: parsed.splitKeys ?? DEFAULTS.splitKeys,
-    orientation: parsed.orientation ?? DEFAULTS.orientation,
-    details: parsed.details ?? {},
-    theme: parsed.theme ?? {},
-    keybindings: parsed.keybindings ?? {},
+  const stat = fs.statSync(filePath)
+  if (!stat.isFile()) {
+    throw new Error('config: not a regular file: ' + filePath)
   }
+  if (stat.size > MAX_CONFIG_BYTES) {
+    throw new Error('config: file exceeds ' + MAX_CONFIG_BYTES + ' bytes: ' + filePath)
+  }
+  return parseConfigText(fs.readFileSync(filePath, 'utf8'), filePath)
 }
 
 /** Resolve one Host entry by name (or the first entry when unnamed). */
 export function resolveHost(config, name) {
   if (name === undefined) {
-    if (config.hosts.length === 0) return { name: 'default', base: config.base }
-    return config.hosts[0]
+    if (config.hosts.length === 0) {
+      return { name: 'default', base: config.base, allow_insecure: false }
+    }
+    const first = config.hosts[0]
+    return { ...first, base: first.base ?? config.base, allow_insecure: Boolean(first.allow_insecure ?? false) }
   }
   const found = config.hosts.find(host => host.name === name)
   if (!found) {
     const known = config.hosts.map(host => host.name).join(', ') || '(none)'
     throw new Error('config: no host named "' + name + '" — known: ' + known)
   }
-  return found
+  return { ...found, base: found.base ?? config.base, allow_insecure: Boolean(found.allow_insecure ?? false) }
 }
 
-/** Expand ~ and resolve relative cookie paths against the config directory. */
+/** Expand ~ (only ~, ~/..., ~\\...) and resolve relative cookie paths against the config directory. */
 export function cookiePathFor(host) {
-  const raw = host.cookie_file
+  const raw = typeof host?.cookie_file === 'string' ? host.cookie_file.trim() : ''
   if (!raw) return undefined
-  const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
+  let expanded = raw
+  if (raw === '~') expanded = os.homedir()
+  else if (raw.startsWith('~/') || raw.startsWith('~\\')) expanded = path.join(os.homedir(), raw.slice(2))
   return path.isAbsolute(expanded) ? expanded : path.join(CONFIG_DIR, expanded)
 }
 
 export function sampleConfig() {
   return [
-    '# dsh-trail',
-    'base = "http://127.0.0.1:2830"',
+    '# dsh-trail 通用配置模板',
+    'base = "http://127.0.0.1:3080"',
     '',
     '[[hosts]]',
     'name = "local"',
-    'base = "http://127.0.0.1:2830"',
+    'base = "http://127.0.0.1:3080"',
     '',
-    '# 远程：程序自己起 ssh 隧道，退出时收掉',
+    '# 远程：程序自己起 ssh 隧道，退出时收掉（推荐方式）',
     '# [[hosts]]',
     '# name = "cloud"',
     '# base = "http://127.0.0.1:13080"',
     '# authority = "127.0.0.1:3080"',
     '# cookie_file = "cookies/cloud.cookie"',
-    '# ssh = "cloud-server"',
+    '# ssh = "<remote-ssh-alias>"',
     '# ssh_remote_port = 3080',
     '# ssh_local_port = 13080',
+    '# 安全边界：非回环地址（非 127.0.0.1 / 127.0.0.0/8 / ::1 / localhost，含 LAN / Tailscale / WireGuard IP）',
+    '# 使用明文 http:/ws: 时默认一律拒发 Cookie 并抛错阻断；仅受控内网测试时显式设为 true 才放行并输出警告',
+    '# allow_insecure = false',
     '',
-    '# 界面',
-    '# 主题可以是预设名，也可以逐项覆盖（值是不带 ESC[ 前缀的 SGR 参数）',
-    '# 预设：default / dark / light / mono',
-    '# theme = "dark"',
-    '# theme = { user = "36", tool = "33" }',
+    '# 界面与主题：支持 4 级色彩自动降级，并兼容旧预设名（default / dark / light / mono）',
+    '# 现代预设：midnight / nord-mist / catppuccin-mocha / paper-light / violet-frost / mono',
+    '# theme = "midnight"',
+    '# theme = { preset = "midnight", user = "36", tool = "33" }',
+    '# colorMode = "auto"           # auto / truecolor / 256 / 16 / none',
+    '# syntaxHighlight = true       # 控制可选模块 src/ui/syntax.mjs 代码块关键字着色',
+    '# codeBlockPrefix = true       # 代码块左侧柔和竖轨前缀（false 可获得零前缀纯净复制）',
+    '# sidepanelWorkState = true    # 宽屏右侧栏是否展示 [work-state] 进展摘要',
     '',
-    '# 分屏前缀键：tmux（Ctrl+B）或 alt',
+    '# 分屏前缀键与方向：tmux（Ctrl+B）或 alt；vertical 或 horizontal',
     '# splitKeys = "tmux"',
+    '# orientation = "vertical"',
     '',
-    '# 键位覆盖：动作 = 按键规格（写 null 解绑）',
+    '# 键位覆盖：动作 = 按键规格（写 null / false 解绑）',
     '# [keybindings]',
     '# "app:prefix" = "ctrl+t"',
     '',
-    '# 详细程度：按类别分档',
+    '# 详细程度：按类别分档（运行期亦可用 /details <类别> <档位> 即时切换）',
     '# [details]',
-    '# reasoning = "summary"   # hidden / summary / full',
-    '# toolCall = "line"       # hidden / line / full',
-    '# toolResult = "collapsed" # collapsed / summary / full',
-    '# error = "line"          # line / full',
+    '# system = "collapsed"      # hidden / collapsed / full（控制 [work-state] 与 [acp:observation] 等后台注入）',
+    '# job = "line"              # hidden / line / full',
+    '# approval = "line"         # hidden / line / full',
+    '# reasoning = "summary"     # hidden / summary / full',
+    '# toolCall = "line"         # hidden / line / full',
+    '# toolResult = "collapsed"  # collapsed / summary / full',
+    '# error = "line"            # line / full',
+    '# attachment = "line"       # line / full',
+    '# subagent = "collapsed"    # collapsed / inline',
     '',
   ].join('\n')
 }

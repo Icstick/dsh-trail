@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { breakpoint, isWide, sidePanelWidth, BREAKPOINTS } from '../src/ui/responsive.mjs'
 import { statusBar } from '../src/ui/view.mjs'
+import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
 
 const state = () => ({
   events: [{ seq: 1 }, { seq: 2 }],
@@ -57,16 +60,21 @@ test('a narrow status bar keeps the running state', () => {
   assert.ok(text.includes('运行中'), text)
 })
 
-test('a normal status bar carries the fields you cannot infer', () => {
+test('a normal status bar carries the fields you cannot infer and omits 更多历史', () => {
   const text = statusBar(state(), { connected: true }, 90)
-  // The event count moved out on purpose: it is not a decision anyone makes.
+  // The event count and 更多历史 moved out on purpose.
   assert.equal(text.includes('2 条'), false, text)
   assert.ok(text.includes('deepseek-flash'), text)
   assert.ok(text.includes('ctx 25%'), text)
-  assert.ok(text.includes('更多历史'), text)
+  assert.equal(text.includes('更多历史'), false, text)
 })
 
-test('a narrow status bar still fits the width', () => {
-  const text = statusBar(state(), { connected: true, running: true, note: 'x'.repeat(40) }, 40)
-  assert.ok(text.length <= 40, 'status exceeded the width: ' + JSON.stringify(text))
+test('a narrow status bar still fits the width even with CJK notes and palette', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const plain = statusBar(state(), { connected: true, running: true, note: 'x'.repeat(40) }, 40)
+  assert.ok(visibleWidth(plain) <= 40, 'status exceeded the width: ' + JSON.stringify(plain))
+
+  const cjk = statusBar(state(), { connected: true, running: true, note: '中文超长通知文本'.repeat(4) }, 40, { palette: pal })
+  assert.ok(visibleWidth(cjk) <= 40, 'themed CJK status exceeded width: ' + visibleWidth(cjk))
+  assert.ok(stripAnsi(cjk).includes('●'))
 })

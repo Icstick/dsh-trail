@@ -1,0 +1,166 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+const __filename = fileURLToPath(import.meta.url)
+const REPO_ROOT = path.dirname(path.dirname(__filename))
+
+function readWsLicenseFooter(root) {
+  const fallback = [
+    '/*!',
+    ' * ws — MIT License',
+    ' * Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>',
+    ' * Copyright (c) 2013 Arnout Kazemier and contributors',
+    ' * Copyright (c) 2016 Luigi Pinca and contributors',
+    ' */',
+  ].join('\n')
+  const licensePath = path.join(root, 'node_modules', 'ws', 'LICENSE')
+  try {
+    const raw = fs.readFileSync(licensePath, 'utf8').trim()
+    if (!raw) return fallback
+    const body = raw
+      .split(/\r?\n/)
+      .map(line => (line ? ` * ${line}` : ' *'))
+      .join('\n')
+    return `/*!\n * Third-Party Notice: ws (MIT License)\n *\n${body}\n */`
+  } catch {
+    return fallback
+  }
+}
+
+function resolveGitCommit(root) {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+function createWsOptionalStubPlugin() {
+  return {
+    name: 'ws-optional-peer-stub',
+    setup(build) {
+      build.onResolve({ filter: /^(?:bufferutil|utf-8-validate)$/ }, args => ({
+        path: args.path,
+        namespace: 'ws-optional-stub',
+      }))
+      build.onLoad({ filter: /.*/, namespace: 'ws-optional-stub' }, args => ({
+        contents: `throw new Error('Optional peer dependency "${args.path}" is disabled in bundle');`,
+        loader: 'js',
+      }))
+    },
+  }
+}
+
+async function loadEsbuild(root) {
+  try {
+    const req = createRequire(path.join(root, 'package.json'))
+    const esbuildEntry = req.resolve('esbuild')
+    return await import(new URL(`file:///${esbuildEntry.replace(/\\/g, '/')}`).href)
+  } catch {
+    try {
+      return await import('esbuild')
+    } catch (error) {
+      const err = new Error('Missing devDependency "esbuild". Run: npm install')
+      err.cause = error
+      throw err
+    }
+  }
+}
+
+export async function buildBundles(opts = {}) {
+  const root = path.resolve(opts.root ?? REPO_ROOT)
+  const outdir = path.resolve(opts.outdir ?? path.join(root, 'dist'))
+  const quiet = Boolean(opts.quiet)
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+  const version = String(pkg.version || '0.0.0')
+  const commit = resolveGitCommit(root)
+  const buildTime = new Date().toISOString()
+
+  const esbuild = await loadEsbuild(root)
+  fs.mkdirSync(outdir, { recursive: true })
+
+  const wsLicenseFooter = readWsLicenseFooter(root)
+  const entry = path.join(root, 'src', 'main.mjs')
+  const esmPath = path.join(outdir, 'dsh-trail.mjs')
+  const cjsPath = path.join(outdir, 'dsh-trail.cjs')
+
+  const common = {
+    entryPoints: [entry],
+    bundle: true,
+    platform: 'node',
+    target: 'node22.19',
+    minifySyntax: true,
+    legalComments: 'eof',
+    plugins: [createWsOptionalStubPlugin()],
+    define: {
+      __DSH_TRAIL_VERSION__: JSON.stringify(version),
+      __DSH_TRAIL_COMMIT__: JSON.stringify(commit),
+      __DSH_TRAIL_BUILD_TIME__: JSON.stringify(buildTime),
+      __DSH_TRAIL_BUNDLE__: 'true',
+    },
+    footer: { js: wsLicenseFooter },
+  }
+
+  await esbuild.build({
+    ...common,
+    outfile: esmPath,
+    format: 'esm',
+    banner: {
+      js: "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);",
+    },
+  })
+
+  const esmText = fs.readFileSync(esmPath, 'utf8')
+  const [line1 = '', line2 = ''] = esmText.split(/\r?\n/, 2)
+  if (!line1.startsWith('#!/usr/bin/env node')) {
+    throw new Error(`Bundle sanity check failed: ${esmPath} line 1 does not start with #!/usr/bin/env node`)
+  }
+  if (line2.startsWith('#!')) {
+    throw new Error(`Bundle sanity check failed: ${esmPath} contains duplicate shebang on line 2`)
+  }
+  if (process.platform !== 'win32') {
+    fs.chmodSync(esmPath, 0o755)
+  }
+
+  await esbuild.build({
+    ...common,
+    outfile: cjsPath,
+    format: 'cjs',
+    logOverride: { 'empty-import-meta': 'silent' },
+  })
+
+  const esmBytes = fs.statSync(esmPath).size
+  const cjsBytes = fs.statSync(cjsPath).size
+  if (!quiet) {
+    console.log(`Built ${path.relative(root, esmPath)} (${esmBytes} bytes)`)
+    console.log(`Built ${path.relative(root, cjsPath)} (${cjsBytes} bytes)`)
+  }
+
+  return { esmPath, cjsPath, esmBytes, cjsBytes, version, commit, buildTime }
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename)
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename)
+  }
+}
+
+if (isMainModule()) {
+  buildBundles().catch(error => {
+    console.error(error?.message ?? error)
+    process.exitCode = 1
+  })
+}

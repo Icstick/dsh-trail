@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createCompletions, trailingFileToken } from '../src/ui/session-completions.mjs'
+import { extractAtMention, formatFileMention, buildCompletionItemsFromCandidates } from '../src/ui/file-reference.mjs'
 
 const withTempDir = fn => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-comp-'))
@@ -107,4 +108,127 @@ test('an email address is not treated as a file token', () => {
   // surprising, and that shape is far more common than "@" glued to a word.
   assert.equal(trailingFileToken('发给 akari@spacesteampunk'), null)
   assert.deepEqual(trailingFileToken('发给 @spacesteampunk'), { prefix: '发给 ', raw: 'spacesteampunk' })
+})
+
+test('file completion strips control sequences from entry names and shown paths', t => withTempDir(dir => {
+  t.mock.method(fs, 'readdirSync', () => [
+    { name: 'note\x1b[31m\x1b]0;title\x07\r.txt', isDirectory: () => false },
+  ])
+  const state = ui()
+  const completions = createCompletions(state)
+  state.input = '@' + dir + path.sep + 'note'
+  completions.refresh()
+  assert.equal(state.completions.length, 1)
+  assert.equal(state.completions[0].text, 'note.txt')
+  assert.equal(state.completions[0].replace.includes('\x1b'), false)
+  assert.equal(state.completions[0].replace.includes('\x07'), false)
+  assert.equal(state.completions[0].replace.includes('\r'), false)
+}))
+
+test('multiline @ prefix preserves leading newlines in replace', () => withTempDir(dir => {
+  fs.writeFileSync(path.join(dir, 'data.json'), '')
+  const state = ui()
+  const completions = createCompletions(state)
+  state.input = '第一行\n第二行 @' + dir + path.sep + 'da'
+  completions.refresh()
+  assert.equal(state.completions.length, 1)
+  assert.ok(state.completions[0].replace.startsWith('第一行\n第二行 @'))
+}))
+
+test('invalid or negative completionIndex clamps cleanly to 0', () => {
+  const state = ui()
+  const completions = createCompletions(state)
+  state.input = '/det'
+  state.completionIndex = -3
+  completions.refresh()
+  assert.equal(state.completionIndex, 0)
+  state.completionIndex = NaN
+  completions.refresh()
+  assert.equal(state.completionIndex, 0)
+})
+
+test('/details system completions list category and levels', () => {
+  const state = ui()
+  const completions = createCompletions(state)
+  state.input = '/details sys'
+  completions.refresh()
+  assert.equal(state.completions[0].text, 'system')
+  state.input = '/details system '
+  completions.refresh()
+  assert.deepEqual(state.completions.map(c => c.text), ['hidden', 'collapsed', 'full'])
+})
+
+test('extractAtMention and formatFileMention support quoted spaces, open dirs, and cursor positions', () => {
+  assert.deepEqual(extractAtMention('看看 @"my dir/sub', 15), {
+    prefix: '看看 ',
+    suffix: '',
+    raw: 'my dir/sub',
+    quoted: true,
+    tokenStart: 3,
+  })
+  const mid = extractAtMention('先看 @src/ma 再改', 10)
+  assert.equal(mid.prefix, '先看 ')
+  assert.equal(mid.raw, 'src/ma')
+  assert.equal(mid.suffix, ' 再改')
+  assert.equal(extractAtMention('发给 foo@bar.com', 14), null)
+
+  assert.equal(formatFileMention('my dir', 'directory', { preserveQuote: false }), '@"my dir/')
+  assert.equal(formatFileMention('my dir/a.txt', 'file', { preserveQuote: false }), '@"my dir/a.txt" ')
+  assert.equal(formatFileMention('my dir', 'directory-self', { preserveQuote: true }), '@"my dir/" ')
+})
+
+test('relative @ completion queries Host RPC fileReferences/list with getCwd fallback and ./ directory-self entry', async () => {
+  await withTempDir(async dir => {
+    fs.mkdirSync(path.join(dir, 'src'))
+    fs.writeFileSync(path.join(dir, 'src', 'index.mjs'), '')
+    const rpcCalls = []
+    let redraws = 0
+    const state = { input: '检查 @src/', cursor: 8, completions: [], completionIndex: 0 }
+    const completions = createCompletions(state, {
+      rpc: async (method, args) => {
+        rpcCalls.push({ method, args })
+        return [
+          { path: 'src/nested', kind: 'directory' },
+          { path: 'src/remote.mjs', kind: 'file' },
+        ]
+      },
+      getSessionId: () => 'session-42',
+      getCwd: () => dir,
+      onUpdate: () => { redraws += 1 },
+    })
+
+    completions.refresh()
+    // Immediate local workspace fallback already offers ./（引用此目录） and index.mjs
+    assert.equal(state.completions[0].kind, 'directory-self')
+    assert.equal(state.completions[0].replace, '检查 @src/ ')
+    assert.ok(state.completions.some(c => c.text === 'index.mjs'))
+
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rpcCalls.length, 1)
+    assert.equal(rpcCalls[0].method, 'fileReferences/list')
+    assert.deepEqual(rpcCalls[0].args, { agentId: 'session-42', query: 'src/' })
+    assert.equal(redraws, 1)
+    assert.equal(state.completions[0].kind, 'directory-self')
+    assert.equal(state.completions[1].text, 'src/nested/')
+    assert.equal(state.completions[1].replace, '检查 @src/nested/')
+    assert.equal(state.completions[2].text, 'src/remote.mjs')
+    assert.equal(state.completions[2].replace, '检查 @src/remote.mjs ')
+  })
+})
+
+test('/new completes registered workspaces by index or title', () => {
+  const state = ui()
+  const completions = createCompletions(state, {
+    getWorkspaces: () => [
+      { workspaceId: 'w1', title: 'Alpha', path: '/a' },
+      { workspaceId: 'w2', title: 'Beta', path: '/b' },
+    ],
+  })
+  state.input = '/new be'
+  completions.refresh()
+  assert.equal(state.completions.length, 1)
+  assert.equal(state.completions[0].replace, '/new 2')
+
+  const items = buildCompletionItemsFromCandidates([{ path: 'src', kind: 'directory' }], { prefix: '', suffix: '', raw: '', quoted: false, tokenStart: 0 })
+  assert.equal(items[0].replace, '@src/')
 })

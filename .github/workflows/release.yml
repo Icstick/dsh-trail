@@ -1,0 +1,270 @@
+name: Release SEA Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Smoke (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            os: windows-2022
+            bin_name: dsh-trail-win32-x64.exe
+            archive_ext: zip
+          - target: win32-arm64
+            os: windows-11-arm
+            bin_name: dsh-trail-win32-arm64.exe
+            archive_ext: zip
+          - target: linux-x64
+            os: ubuntu-22.04
+            bin_name: dsh-trail-linux-x64
+            archive_ext: tar.gz
+          - target: linux-arm64
+            os: ubuntu-22.04-arm
+            bin_name: dsh-trail-linux-arm64
+            archive_ext: tar.gz
+          - target: darwin-arm64
+            os: macos-15
+            bin_name: dsh-trail-darwin-arm64
+            archive_ext: tar.gz
+          - target: darwin-x64
+            os: macos-15-intel
+            bin_name: dsh-trail-darwin-x64
+            archive_ext: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run offline unit tests (Windows, isolated DSH_HOME)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iso = Join-Path $env:RUNNER_TEMP 'test-iso'
+          New-Item -ItemType Directory -Path $iso -Force | Out-Null
+          $env:DSH_HOME = Join-Path $iso 'dsh-home'
+          $env:DSH_TRAIL_CONFIG = Join-Path $iso 'config.toml'
+          $env:DSH_TRAIL_CACHE = Join-Path $iso 'cache'
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run offline unit tests (POSIX, isolated DSH_HOME)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ISO="${{ runner.temp }}/test-iso"
+          mkdir -p "$ISO"
+          export DSH_HOME="$ISO/dsh-home"
+          export DSH_TRAIL_CONFIG="$ISO/config.toml"
+          export DSH_TRAIL_CACHE="$ISO/cache"
+          npm test
+
+      - name: Build single-file bundles
+        run: npm run build
+
+      - name: Build native SEA executable
+        run: npm run build:sea
+
+      - name: Offline sandbox smoke test (Windows, node removed from PATH)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $smokeRoot = Join-Path $env:RUNNER_TEMP 'smoke-win'
+          $binDir = Join-Path $smokeRoot 'bin'
+          $stateDir = Join-Path $smokeRoot 'state'
+          New-Item -ItemType Directory -Path $binDir, $stateDir -Force | Out-Null
+
+          $exe = Join-Path $binDir 'dsh-trail.exe'
+          Copy-Item 'dist\dsh-trail.exe' $exe -Force
+
+          $env:PATH = "$binDir;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          if (Get-Command node -ErrorAction SilentlyContinue) {
+            throw "node is still reachable on PATH during SEA smoke test"
+          }
+
+          $env:DSH_HOME = Join-Path $stateDir 'dsh-home'
+          $env:DSH_TRAIL_CONFIG = Join-Path $stateDir 'config.toml'
+          $env:DSH_TRAIL_CACHE = Join-Path $stateDir 'cache'
+
+          $ver = & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "--version failed" }
+          if ($ver -notmatch 'sea') { throw "Expected sea runtime in --version: $ver" }
+
+          $help = & $exe --help 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+          if (($help -join "`n") -match 'ExperimentalWarning') { throw "Unexpected ExperimentalWarning in --help" }
+
+          $whereJson = (& $exe where) | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $whereJson.runtime -ne 'sea') { throw "where failed or runtime != sea" }
+
+          & $exe init
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $env:DSH_TRAIL_CONFIG)) { throw "init failed" }
+
+          $docOut = & $exe doctor --json
+          if ($LASTEXITCODE -notin @(0, 1, 2)) { throw "doctor exited with unexpected code $LASTEXITCODE" }
+          $doc = ($docOut -join "`n") | ConvertFrom-Json
+          if ($doc.runtime.mode -ne 'sea') { throw "doctor runtime.mode != sea" }
+
+          & $exe serve --status
+          if ($LASTEXITCODE -ne 0) { throw "serve --status failed" }
+
+      - name: Offline sandbox smoke test (POSIX, node removed from PATH)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_ROOT="${{ runner.temp }}/smoke-posix"
+          BIN_DIR="$SMOKE_ROOT/bin"
+          STATE_DIR="$SMOKE_ROOT/state"
+          mkdir -p "$BIN_DIR" "$STATE_DIR"
+
+          BIN="$BIN_DIR/dsh-trail"
+          cp dist/dsh-trail "$BIN"
+          chmod +x "$BIN"
+
+          [ ! -e "$BIN_DIR/node" ]
+
+          export DSH_HOME="$STATE_DIR/dsh-home"
+          export DSH_TRAIL_CONFIG="$STATE_DIR/config.toml"
+          export DSH_TRAIL_CACHE="$STATE_DIR/cache"
+
+          run_sea() {
+            env -i \
+              HOME="$SMOKE_ROOT" \
+              PATH="$BIN_DIR" \
+              DSH_HOME="$DSH_HOME" \
+              DSH_TRAIL_CONFIG="$DSH_TRAIL_CONFIG" \
+              DSH_TRAIL_CACHE="$DSH_TRAIL_CACHE" \
+              "$BIN" "$@"
+          }
+
+          VER="$(run_sea --version)"
+          printf '%s\n' "$VER" | grep -q 'sea'
+
+          HELP_OUT="$(run_sea --help 2>&1)"
+          if printf '%s\n' "$HELP_OUT" | grep -q 'ExperimentalWarning'; then
+            echo "Unexpected ExperimentalWarning in --help" >&2
+            exit 1
+          fi
+
+          WHERE_OUT="$(run_sea where)"
+          printf '%s\n' "$WHERE_OUT" | grep -q '"runtime": "sea"'
+
+          run_sea init
+          test -f "$DSH_TRAIL_CONFIG"
+
+          DOC_OUT="$(run_sea doctor --json || true)"
+          printf '%s\n' "$DOC_OUT" | grep -q '"mode": "sea"'
+
+          run_sea serve --status
+
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'release-assets', 'stage' -Force | Out-Null
+          Copy-Item 'dist\dsh-trail.exe' "stage\${{ matrix.bin_name }}" -Force
+          Copy-Item 'deploy\config.example.toml' 'stage\config.example.toml' -Force
+          Copy-Item 'LICENSE' 'stage\LICENSE' -Force
+          Compress-Archive -Path 'stage\*' -DestinationPath "release-assets\dsh-trail-${{ matrix.target }}.zip" -Force
+
+      - name: Package release archive (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets stage
+          cp dist/dsh-trail "stage/${{ matrix.bin_name }}"
+          chmod +x "stage/${{ matrix.bin_name }}"
+          cp deploy/config.example.toml stage/config.example.toml
+          cp LICENSE stage/LICENSE
+          tar -C stage -czf "release-assets/dsh-trail-${{ matrix.target }}.tar.gz" .
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: release-assets/dsh-trail-${{ matrix.target }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+      - name: Upload standalone bundle (linux-x64 once)
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-bundle
+          path: dist/dsh-trail.mjs
+          if-no-files-found: error
+
+  release:
+    name: Checksums & Publish Release
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all target archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -la
+          sha256sum dsh-trail* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          set -euo pipefail
+          node -e "
+            const fs = require('node:fs');
+            const md = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const m = /^## \[[^\n]+\][^\n]*\r?\n([\s\S]*?)(?=\r?\n## \[|$)/m.exec(md);
+            const body = (m ? m[1] : md).trim() + '\n';
+            fs.writeFileSync('${{ runner.temp }}/release-body.md', body, 'utf8');
+          "
+
+      - name: Upload SHA256SUMS.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: sha256sums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          body_path: ${{ runner.temp }}/release-body.md
+          generate_release_notes: true

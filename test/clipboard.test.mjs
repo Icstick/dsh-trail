@@ -32,3 +32,57 @@ test('text past the terminal limit is refused with its size', () => {
   assert.equal(result.bytes, MAX_OSC52_BYTES + 1)
   assert.equal(written.length, 0)
 })
+
+test('nullish, null-prototype, and throwing-toString inputs never throw', () => {
+  assert.equal(osc52(null), '\u001b]52;c;\u0007')
+  const nullProto = Object.create(null)
+  assert.equal(osc52(nullProto), '\u001b]52;c;\u0007')
+  const bad = { toString() { throw new Error('boom') } }
+  assert.equal(osc52(bad), '\u001b]52;c;\u0007')
+
+  const written = []
+  assert.deepEqual(copyText(null, { write: chunk => written.push(chunk) }), { ok: false, reason: 'empty' })
+  assert.deepEqual(copyText(nullProto, { write: chunk => written.push(chunk) }), { ok: false, reason: 'empty' })
+  assert.deepEqual(copyText(bad, { write: chunk => written.push(chunk) }), { ok: false, reason: 'empty' })
+  assert.equal(written.length, 0)
+})
+
+test('invalid options and limit edge cases are handled safely', () => {
+  const written = []
+  assert.deepEqual(copyText('   ', null), { ok: false, reason: 'empty' })
+  assert.deepEqual(copyText('hi', { write: chunk => written.push(chunk), limit: NaN }), { ok: true, bytes: 2 })
+  assert.equal(written.length, 1)
+
+  const emptyWrites = []
+  assert.deepEqual(copyText('a', { write: chunk => emptyWrites.push(chunk), limit: -5 }), { ok: false, reason: 'too-long', bytes: 1 })
+  assert.deepEqual(copyText('你好', { write: chunk => emptyWrites.push(chunk), limit: 5 }), { ok: false, reason: 'too-long', bytes: 6 })
+  assert.deepEqual(copyText('👨‍👩‍👧‍👦', { write: chunk => emptyWrites.push(chunk), limit: 10 }), { ok: false, reason: 'too-long', bytes: 25 })
+  assert.equal(emptyWrites.length, 0)
+})
+
+test('write failures and non-function write return write-failed without throwing', () => {
+  assert.deepEqual(copyText('ok', { write: 'not-a-fn' }), { ok: false, reason: 'write-failed' })
+  assert.deepEqual(copyText('ok', { write: () => { throw new Error('EPIPE') } }), { ok: false, reason: 'write-failed' })
+})
+
+test('control sequences and C0/C1 are stripped while preserving tabs and newlines verbatim', () => {
+  const written = []
+  const sample = '\x1b[31mconst x = 1\x1b[0m\n\treturn x\x00\x07\x9b2K\x1b]0;title\x07'
+  const result = copyText(sample, { write: chunk => written.push(chunk) })
+  assert.deepEqual(result, { ok: true, bytes: Buffer.byteLength('const x = 1\n\treturn x', 'utf8') })
+  assert.equal(written[0], osc52('const x = 1\n\treturn x'))
+
+  const onlyControls = '\x1b[31m\x1b[0m\x00\x07\x1b]0;x\x07'
+  assert.deepEqual(copyText(onlyControls, { write: () => {} }), { ok: false, reason: 'empty' })
+})
+
+test('unterminated OSC/DCS over 4096 chars recovers without swallowing trailing text', () => {
+  const written = []
+  const payload = 'before\x1b]0;' + 'a'.repeat(4100) + '\x1b[31m\nafter\x1b[0m'
+  const result = copyText(payload, { write: chunk => written.push(chunk) })
+  assert.equal(result.ok, true)
+  const decoded = Buffer.from(written[0].slice(7, -1), 'base64').toString('utf8')
+  assert.ok(decoded.startsWith('before'))
+  assert.ok(decoded.endsWith('\nafter'))
+  assert.equal(decoded.includes('\x1b'), false)
+})

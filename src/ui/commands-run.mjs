@@ -3,6 +3,8 @@
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { titleOf, shortCwd, shortAge, eventText } from '../render/text.mjs'
+import { stripTerminalControls } from '../render/sanitize.mjs'
+import { padTo, clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
 import { copyText } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { lastVisibleUnitId } from './view.mjs'
@@ -13,12 +15,89 @@ import { DEFAULT_BINDINGS } from './keymap.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
+const cleanInline = value =>
+  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
+
+const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
+
+export function formatNoteError(prefix, error, maxCols = 60) {
+  const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
+  const cleanPrefix = stripTerminalControls(String(prefix ?? ''), { preserveNewlines: false })
+    .replace(/\s+/gu, ' ')
+    .trimStart()
+  const cleanMsg = cleanInline(raw)
+  if (!Number.isFinite(maxCols) || maxCols <= 0) return cleanPrefix + cleanMsg
+  const budget = maxCols - visibleWidth(cleanPrefix)
+  if (budget <= 0) return clipWithEllipsis(cleanPrefix + cleanMsg, maxCols)
+  return cleanPrefix + (cleanMsg ? clipWithEllipsis(cleanMsg, budget) : '')
+}
+
+export function notifyNote(ctx, message, { level = 'info', durationMs } = {}) {
+  const clean = cleanInline(message)
+  if (typeof ctx?.toast?.show === 'function') {
+    const opts = { level, paneIndex: ctx.paneIndex ?? null }
+    if (durationMs !== undefined) opts.durationMs = durationMs
+    ctx.toast.show(clean, opts)
+    return clean
+  }
+  if (ctx?.extra) ctx.extra.note = clean
+  ctx?.noteTimer?.()
+  return clean
+}
+
+export function extractCodeBlocks(rawText) {
+  const clean = stripTerminalControls(String(rawText ?? ''), { preserveNewlines: true })
+  if (!clean) return []
+  const lines = clean.split('\n')
+  const blocks = []
+  let fenced = false
+  let fenceChar = ''
+  let fenceLen = 0
+  let buf = []
+
+  for (const line of lines) {
+    if (fenced) {
+      const closeRe = new RegExp('^\\s*' + fenceChar + '{' + fenceLen + ',}\\s*$')
+      if (closeRe.test(line)) {
+        blocks.push(buf.join('\n'))
+        fenced = false
+        fenceChar = ''
+        fenceLen = 0
+        buf = []
+        continue
+      }
+      buf.push(line)
+      continue
+    }
+    const open = line.match(FENCE_OPEN_RE)
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fenced = true
+      fenceChar = open[1][0]
+      fenceLen = open[1].length
+      buf = []
+    }
+  }
+  if (fenced) blocks.push(buf.join('\n'))
+  return blocks
+}
+
+const streamingTextOf = state => {
+  const parts = []
+  for (const [, entry] of state?.streaming ?? []) {
+    if (entry?.done || !entry?.text) continue
+    const clean = stripTerminalControls(entry.text, { preserveNewlines: true })
+    if (clean.trim()) parts.push(clean)
+  }
+  return parts.join('\n')
+}
+
 /**
  * @returns {Promise<boolean>} true when the text was a command this module handled
  */
 export async function runCommand(text, ctx) {
-  const { state, details, rpc, ui, extra, noteTimer, redraw, openInPane, exit, quit, sessionId, workspaces, keymap, jumpToSeq } = ctx
+  const { state, details, rpc, ui, noteTimer, redraw, openInPane, exit, sessionId, workspaces, keymap, jumpToSeq } = ctx
   const registry = workspaces?.state
+  const subCtx = { ...ctx, formatNoteError, notifyNote }
 
   if (text === '/quit' || text === '/exit') { exit(); return true }
 
@@ -26,15 +105,17 @@ export async function runCommand(text, ctx) {
     // Read the labels off the keymap instead of repeating them here: a rebound
     // key (or a platform with different modifier glyphs) then documents itself.
     const keys = Object.entries(DEFAULT_BINDINGS).map(([action, binding]) => ({
-      label: (keymap?.label(action) || binding.keys[0]).padEnd(12) + action,
+      label: padTo(cleanInline(keymap?.label(action) || binding.keys[0]), 14) + action,
     }))
-    const commands = COMMANDS.map(command => ({ label: command.name.padEnd(12) + command.description }))
+    const commands = COMMANDS.map(command => ({ label: padTo(command.name, 14) + command.description }))
+    const atHint = { label: padTo('@路径 / @"路径"', 14) + '引用工作区文件或目录（支持自动补全，目录以 / 结尾）' }
     openList(ui, {
       title: '帮助',
       hint: '↑↓ 翻 · Esc 收起',
-      rows: [...keys, { label: '' }, ...commands],
+      rows: [...keys, { label: '' }, atHint, ...commands],
     })
-    noteTimer(); redraw(); return true
+    if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+    redraw(); return true
   }
 
   if (text === '/model' || text.startsWith('/model ')) {
@@ -44,7 +125,11 @@ export async function runCommand(text, ctx) {
       const flat = []
       for (const group of catalog?.groups ?? []) {
         for (const model of group.models ?? []) {
-          flat.push({ provider: group.id, model: model.id, name: model.name ?? model.id })
+          flat.push({
+            provider: cleanInline(group.id),
+            model: cleanInline(model.id),
+            name: cleanInline(model.name ?? model.id),
+          })
         }
       }
       // Numbering is kept on the ui so /model 2 can refer to what /model listed.
@@ -63,8 +148,12 @@ export async function runCommand(text, ctx) {
         if (projection && selected.provider && selected.model) projection.next = selected
         closeList(ui)
         ui.popupOverride = null
-        extra.note = '模型：' + (selected.provider ?? provider) + '/' + (selected.model ?? model)
-        noteTimer(); redraw()
+        notifyNote(
+          ctx,
+          '模型：' + cleanInline(selected.provider ?? provider) + '/' + cleanInline(selected.model ?? model),
+          { level: 'success' },
+        )
+        redraw()
       }
       const setGlobal = async (provider, model) => {
         await rpc('settings/mutate', {
@@ -76,25 +165,42 @@ export async function runCommand(text, ctx) {
         })
         closeList(ui)
         ui.popupOverride = null
-        extra.note = '全局默认：' + provider + '/' + model
-        noteTimer(); redraw()
+        notifyNote(ctx, '全局默认：' + cleanInline(provider) + '/' + cleanInline(model), { level: 'success' })
+        redraw()
       }
       if (!args) {
         if (flat.length === 0) {
           ui.popupOverride = ['模型', '  这个 Host 没有可选的模型']
-          extra.note = 'Esc 关闭'
-          noteTimer(); redraw(); return true
+          notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+          redraw(); return true
         }
         openList(ui, {
           title: '模型 ' + flat.length + ' 个',
           hint: 'Enter 切当前会话 · g 设全局默认 · Esc 收起',
           rows: flat.map(entry => ({
             label: (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
-            onEnter: () => selectForSession(entry.provider, entry.model),
-            keystrokes: { g: () => setGlobal(entry.provider, entry.model) },
+            onEnter: async () => {
+              try {
+                await selectForSession(entry.provider, entry.model)
+              } catch (error) {
+                notifyNote(ctx, formatNoteError('模型操作失败：', error, 60), { level: 'error' })
+                redraw()
+              }
+            },
+            keystrokes: {
+              g: async () => {
+                try {
+                  await setGlobal(entry.provider, entry.model)
+                } catch (error) {
+                  notifyNote(ctx, formatNoteError('模型操作失败：', error, 60), { level: 'error' })
+                  redraw()
+                }
+              },
+            },
           })),
         })
-        noteTimer(); redraw(); return true
+        if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+        redraw(); return true
       }
       // /model global <n> writes the Host-wide default new Sessions inherit,
       // which is a different thing from the Session's own selection.
@@ -111,111 +217,252 @@ export async function runCommand(text, ctx) {
         if (!pick) throw new Error('没有第 ' + args + ' 个模型')
       } else {
         const [provider, model, effort] = args.split(/\s+/u)
-        pick = { provider, model, effort }
+        pick = {
+          provider: cleanInline(provider),
+          model: cleanInline(model),
+          effort: effort ? cleanInline(effort) : undefined,
+        }
       }
       await selectForSession(pick.provider, pick.model, pick.effort)
       return true
     } catch (error) {
-      extra.note = '模型操作失败：' + String(error?.message ?? error).slice(0, 60)
+      notifyNote(ctx, formatNoteError('模型操作失败：', error, 60), { level: 'error' })
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
   if (text === '/fold' || text === '/unfold') {
     if (!ui.folded) ui.folded = new Set()
     if (text === '/unfold') {
       ui.folded.clear()
-      extra.note = '已展开全部'
-      noteTimer(); redraw(); return true
+      notifyNote(ctx, '已展开全部', { level: 'info' })
+      redraw(); return true
     }
     // The selected unit if there is one; otherwise the newest message that
     // actually drew lines (the last event is often turn/end, which draws nothing).
     const id = ui.anchor ?? lastVisibleUnitId(state, { details: details.values })
     if (!id) {
-      extra.note = '这段会话还没有可折叠的内容'
+      notifyNote(ctx, '这段会话还没有可折叠的内容', { level: 'info' })
     } else {
       const turned = ui.folded.has(id)
       if (turned) ui.folded.delete(id); else ui.folded.add(id)
-      extra.note = (turned ? '已展开' : '已折叠') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + id + '）'
+      notifyNote(
+        ctx,
+        (turned ? '已展开' : '已折叠') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + cleanInline(id) + '）',
+        { level: 'info' },
+      )
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
-  if (text === '/copy') {
+  if (text === '/copy' || text === '/copy code' || text.startsWith('/copy code ')) {
     // The anchored unit if the reader picked one, otherwise the newest message
     // that has prose in it. Copying the *text*, not the drawing.
     const id = ui.anchor
-    const anchored = id && id.startsWith('e') ? state.events.find(event => 'e' + event?.seq === id) : null
-    const event = anchored ?? [...(state.events ?? [])].reverse().find(entry => eventText(entry).trim() !== '')
-    const value = eventText(event)
+    const events = state.events ?? []
+    const isCodeCmd = text === '/copy code' || text.startsWith('/copy code ')
+    const isSelectedBlock = !isCodeCmd && Boolean(id && ui.selectedCodeBlock && ui.selectedCodeBlock.unitId === id)
+
+    if (isCodeCmd || isSelectedBlock) {
+      const arg = isCodeCmd ? text.slice(10).trim() : ''
+      if (arg && (!/^\d+$/u.test(arg) || Number(arg) < 1)) {
+        notifyNote(ctx, '用法：/copy code [序号]', { level: 'warn' })
+        redraw(); return true
+      }
+      const wantedIdx = isCodeCmd
+        ? (arg ? Number(arg) : 1)
+        : (ui.selectedCodeBlock?.blockIndex ?? ui.selectedCodeBlock?.index ?? 1)
+      let blocks = []
+      if (id === 'stream') {
+        blocks = extractCodeBlocks(streamingTextOf(state))
+      } else if (id && id.startsWith('e')) {
+        const anchored = events.find(event => 'e' + event?.seq === id)
+        blocks = extractCodeBlocks(eventText(anchored))
+      } else {
+        const streamRaw = streamingTextOf(state)
+        const streamBlocks = extractCodeBlocks(streamRaw)
+        if (streamBlocks.length > 0) {
+          blocks = streamBlocks
+        } else {
+          for (let i = events.length - 1; i >= 0; i -= 1) {
+            const found = extractCodeBlocks(eventText(events[i]))
+            if (found.length > 0) { blocks = found; break }
+          }
+        }
+      }
+      if (blocks.length === 0) {
+        notifyNote(ctx, '没有可复制的代码块', { level: 'warn' })
+        redraw(); return true
+      }
+      if (wantedIdx < 1 || wantedIdx > blocks.length) {
+        notifyNote(ctx, '没有第 ' + wantedIdx + ' 个代码块（共 ' + blocks.length + ' 个）', { level: 'warn' })
+        redraw(); return true
+      }
+      const result = copyText(blocks[wantedIdx - 1])
+      notifyNote(
+        ctx,
+        result.ok
+          ? '已复制代码块 ' + result.bytes + ' 字节（走 OSC52，终端支持才落进剪贴板）'
+          : result.reason === 'too-long'
+            ? '代码块太长（' + result.bytes + ' 字节），超过终端能接受的上限'
+            : '没有可复制的代码块',
+        { level: result.ok ? 'success' : 'warn' },
+      )
+      redraw(); return true
+    }
+
+    let value = ''
+    if (id === 'stream') {
+      value = streamingTextOf(state)
+    } else {
+      const anchored = id && id.startsWith('e') ? events.find(event => 'e' + event?.seq === id) : null
+      const event = anchored ?? [...events].reverse().find(entry => eventText(entry).trim() !== '')
+      value = eventText(event)
+    }
     if (!value.trim()) {
-      extra.note = '没有可复制的文字' + (id ? '（选中的那条是空的）' : '')
+      notifyNote(ctx, '没有可复制的文字' + (id ? '（选中的那条是空的）' : ''), { level: 'warn' })
     } else {
       const result = copyText(value)
-      extra.note = result.ok
-        ? '已复制 ' + result.bytes + ' 字节（走 OSC52，终端支持才落进剪贴板）'
-        : result.reason === 'too-long'
-          ? '这条太长（' + result.bytes + ' 字节），超过终端能接受的上限'
-          : '没有可复制的文字'
+      notifyNote(
+        ctx,
+        result.ok
+          ? '已复制 ' + result.bytes + ' 字节（走 OSC52，终端支持才落进剪贴板）'
+          : result.reason === 'too-long'
+            ? '这条太长（' + result.bytes + ' 字节），超过终端能接受的上限'
+            : '没有可复制的文字',
+        { level: result.ok ? 'success' : 'warn' },
+      )
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
   if (text === '/rename' || text.startsWith('/rename ')) {
-    const title = text.slice(7).trim()
+    const title = cleanInline(text.slice(7))
     if (!title) {
-      extra.note = '用法：/rename 新标题'
+      notifyNote(ctx, '用法：/rename 新标题', { level: 'warn' })
     } else {
       try {
         const value = await rpc('session/rename', { request: { sessionId, title } })
-        extra.note = '已改名：' + (value?.title ?? title)
+        notifyNote(ctx, '已改名：' + clipFlat(value?.title ?? title, 40), { level: 'success' })
       } catch (error) {
-        extra.note = '改名失败：' + String(error?.message ?? error).slice(0, 60)
+        notifyNote(ctx, formatNoteError('改名失败：', error, 60), { level: 'error' })
       }
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
-  if (await runWorkspace(text, ctx)) return true
+  if (await runWorkspace(text, subCtx)) return true
 
   if (text === '/new' || text.startsWith('/new ')) {
-    // A new Session in a chosen directory: the closest a terminal client gets to
-    // the workspace picker, without the workspace registry in the way.
-    const target = text.slice(4).trim() || state.header?.cwd
-    if (!target) {
-      extra.note = '用法：/new <目录>（不带参数就用当前会话的目录）'
-    } else {
+    const rawArg = text.slice(4).trim()
+    const wsItems = registry?.items ?? []
+    const normPath = p => String(p ?? '').replace(/[\\/]+$/u, '').toLowerCase()
+
+    const createInTarget = async ({ workspaceId, cwd, label }) => {
       try {
-        const value = await rpc('session/create', { request: { cwd: target } })
+        const request = workspaceId ? { workspaceId } : { cwd }
+        const value = await rpc('session/create', { request })
         if (!value?.sessionId) throw new Error('Host 没有返回会话 id')
         openInPane(value.sessionId)
-        extra.note = '已新建：' + String(value.sessionId).replace('session-', '').slice(0, 8) + ' · ' + shortCwd(target)
+        const shortId = cleanInline(value.sessionId).replace('session-', '').slice(0, 8)
+        notifyNote(ctx, '已新建：' + shortId + ' · ' + label, { level: 'success' })
       } catch (error) {
-        extra.note = '新建失败：' + String(error?.message ?? error).slice(0, 60)
+        notifyNote(ctx, formatNoteError('新建失败：', error, 60), { level: 'error' })
       }
     }
-    noteTimer(); redraw(); return true
+
+    if (!rawArg && wsItems.length > 0) {
+      ui.popupOverride = null
+      const rows = wsItems.map((ws, idx) => {
+        const total = ws.sessionIds?.length ?? 0
+        const archivedCount = (ws.sessionIds ?? []).filter(id => registry.isArchived(id)).length
+        const here = Boolean(state.header?.cwd && normPath(ws.path) === normPath(state.header.cwd))
+        const title = cleanInline(ws.title) || shortCwd(ws.path)
+        return {
+          label: (here ? '● ' : '○ ') + (idx + 1) + '. ' + title + '  ·  ' + shortCwd(ws.path) + '  ·  ' + (total - archivedCount) + ' 个会话',
+          onEnter: async () => {
+            closeList(ui)
+            await createInTarget({ workspaceId: ws.workspaceId, label: clipFlat(title, 32) })
+            redraw()
+          },
+        }
+      })
+      const currentCwd = state.header?.cwd ? stripTerminalControls(state.header.cwd, { preserveNewlines: false }).trim() : ''
+      if (currentCwd && !wsItems.some(ws => normPath(ws.path) === normPath(currentCwd))) {
+        rows.push({
+          label: '○ [当前会话目录]  ·  ' + shortCwd(currentCwd),
+          onEnter: async () => {
+            closeList(ui)
+            await createInTarget({ cwd: currentCwd, label: shortCwd(currentCwd) })
+            redraw()
+          },
+        })
+      }
+      const list = openList(ui, {
+        title: '选择工作区新建会话（' + wsItems.length + ' 个工作区）',
+        hint: '↑↓ 选 · Enter 新建并切入 · Esc 收起 · 也可 /new <序号|目录>',
+        rows,
+      })
+      const hereIdx = state.header?.cwd
+        ? wsItems.findIndex(ws => normPath(ws.path) === normPath(state.header.cwd))
+        : -1
+      list.index = hereIdx >= 0 ? hereIdx : 0
+      if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+      redraw(); return true
+    }
+
+    if (/^\d+$/u.test(rawArg) && wsItems.length > 0) {
+      const idx = Number(rawArg) - 1
+      const chosen = idx >= 0 && idx < wsItems.length ? wsItems[idx] : null
+      if (!chosen) {
+        notifyNote(ctx, '没有第 ' + rawArg + ' 个工作区（共 ' + wsItems.length + ' 个）', { level: 'warn' })
+        redraw(); return true
+      }
+      const title = cleanInline(chosen.title) || shortCwd(chosen.path)
+      await createInTarget({ workspaceId: chosen.workspaceId, label: clipFlat(title, 32) })
+      redraw(); return true
+    }
+
+    const rawTarget = (rawArg === '.' ? state.header?.cwd : rawArg) || state.header?.cwd
+    const target = rawTarget ? stripTerminalControls(rawTarget, { preserveNewlines: false }).trim() : ''
+    if (!target) {
+      notifyNote(ctx, '用法：/new [工作区序号|目录]（无参数时若已注册工作区会弹出选择面板）', { level: 'warn' })
+    } else {
+      const matched = wsItems.find(ws => normPath(ws.path) === normPath(target))
+      if (matched) {
+        await createInTarget({ workspaceId: matched.workspaceId, label: clipFlat(cleanInline(matched.title) || shortCwd(target), 32) })
+      } else {
+        await createInTarget({ cwd: target, label: shortCwd(target) })
+      }
+    }
+    redraw(); return true
   }
 
-  if (await runQueue(text, ctx)) return true
+  if (await runQueue(text, subCtx)) return true
 
   if (text === '/archive' || text === '/unarchive') {
     const archive = text === '/archive'
     try {
       const value = await rpc(archive ? 'workspace/archiveSession' : 'workspace/unarchiveSession', { request: { sessionId } })
       const ids = value?.archivedSessionIds ?? []
-      extra.note = archive
-        ? (ids.includes(sessionId) ? '已归档（GUI 的列表里不再出现）' : '归档没有生效')
-        : '已取消归档'
+      notifyNote(
+        ctx,
+        archive
+          ? (ids.includes(sessionId) ? '已归档（GUI 的列表里不再出现）' : '归档没有生效')
+          : '已取消归档',
+        { level: 'info' },
+      )
     } catch (error) {
       const message = String(error?.message ?? error)
       // An active Session cannot be archived without stopping its work; say that
       // instead of relaying the machine code.
-      extra.note = /session-active/.test(message)
-        ? '这个会话还在跑：先 Ctrl+C 停下再归档'
-        : (archive ? '归档失败：' : '取消归档失败：') + message.slice(0, 50)
+      if (/session-active/.test(message)) {
+        notifyNote(ctx, '这个会话还在跑：先 Ctrl+C 停下再归档', { level: 'warn' })
+      } else {
+        notifyNote(ctx, formatNoteError(archive ? '归档失败：' : '取消归档失败：', error, 50), { level: 'error' })
+      }
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
   if (text === '/fork' || text.startsWith('/fork ')) {
@@ -227,11 +474,12 @@ export async function runCommand(text, ctx) {
       if (!value?.sessionId) throw new Error('Host 没有返回新会话 id')
       // The fork is a new Session: open it in the same pane, where you forked from.
       openInPane(value.sessionId)
-      extra.note = '已 fork 到 ' + String(value.sessionId).replace('session-', '').slice(0, 8)
+      const shortId = cleanInline(value.sessionId).replace('session-', '').slice(0, 8)
+      notifyNote(ctx, '已 fork 到 ' + shortId, { level: 'success' })
     } catch (error) {
-      extra.note = 'fork 失败：' + String(error?.message ?? error).slice(0, 60)
+      notifyNote(ctx, formatNoteError('fork 失败：', error, 60), { level: 'error' })
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
   if (text === '/trajectory' || text === '/traj') {
@@ -240,8 +488,8 @@ export async function runCommand(text, ctx) {
     if (outline.length === 0) {
       closeList(ui)
       ui.popupOverride = ['轨迹', '  这个会话还没有轮次记录']
-      extra.note = 'Esc 关闭'
-      noteTimer(); redraw(); return true
+      notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+      redraw(); return true
     }
     const recent = outline.slice(-20).reverse()
     ui.popupOverride = null
@@ -250,22 +498,27 @@ export async function runCommand(text, ctx) {
         + seconds(stats.llmMs) + ' · 工具 ' + seconds(stats.toolMs),
       hint: '↑↓ 选 · Enter 跳到那一轮 · Esc 收起',
       rows: recent.map(item => ({
-        label: '#' + String(item.turn).padStart(3) + '  ' + String(item.prompt ?? '').replace(/\s+/gu, ' ').trim().slice(0, 48),
+        label: '#' + String(item.turn).padStart(3) + '  ' + clipFlat(item.prompt ?? '', 48),
         onEnter: () => {
           // The outline carries the seq the turn starts at; the unit layer turns
           // that into a scroll position.
           const moved = jumpToSeq ? jumpToSeq(item.seq) : false
           closeList(ui)
-          extra.note = moved ? '已跳到第 ' + item.turn + ' 轮' : '这一轮不在已加载的历史里（往上翻会拉更早）'
-          noteTimer(); redraw()
+          notifyNote(
+            ctx,
+            moved ? '已跳到第 ' + item.turn + ' 轮' : '这一轮不在已加载的历史里（往上翻会拉更早）',
+            { level: moved ? 'info' : 'warn' },
+          )
+          redraw()
         },
       })),
     })
-    noteTimer(); redraw(); return true
+    if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+    redraw(); return true
   }
 
   if (text === '/sessions' || text.startsWith('/sessions ')) {
-    const query = text.slice(9).trim()
+    const query = cleanInline(text.slice(9))
     try {
       // Host-side session search is disabled in this deployment, so filter here.
       const result = await rpc('session/list', { _request: {} })
@@ -284,8 +537,8 @@ export async function runCommand(text, ctx) {
         .slice(0, 40)
       if (items.length === 0) {
         closeList(ui)
-        extra.note = '没有匹配的会话'
-        noteTimer(); redraw(); return true
+        notifyNote(ctx, '没有匹配的会话', { level: 'info' })
+        redraw(); return true
       }
       // A panel, not a completion list: "switch to that Session" is an action on
       // a row, not the meaning of whatever happens to be typed in the composer.
@@ -297,61 +550,71 @@ export async function runCommand(text, ctx) {
         rows: items.map(item => ({
           // No column padding: a padded row is wide enough to wrap on a normal
           // terminal, and a wrapped row costs two lines for one Session.
-          label: titleOf(item).slice(0, 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
+          label: clipWithEllipsis(titleOf(item), 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
           onEnter: () => {
             closeList(ui)
             openInPane(item.sessionId)
-            extra.note = '已切换：' + titleOf(item).slice(0, 24)
-            noteTimer(); redraw()
+            notifyNote(ctx, '已切换：' + clipWithEllipsis(titleOf(item), 24), { level: 'info' })
+            redraw()
           },
         })),
       })
+      if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     } catch (error) {
-      extra.note = '搜索失败：' + String(error?.message ?? error).slice(0, 50)
+      notifyNote(ctx, formatNoteError('搜索失败：', error, 50), { level: 'error' })
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
   if (text === '/details' || text.startsWith('/details ')) {
-    const parts = text.split(/\s+/u).slice(1)
-    // The six categories are a panel you can cycle, not a table you read: Enter
-    // walks one category through its levels and the transcript redraws at once.
+    const parts = text.trim().split(/\s+/u).slice(1).filter(Boolean)
+    // All 9 categories are a panel you can cycle: Enter walks one category
+    // through its levels and the transcript redraws at once.
     const showDetails = (index = 0) => {
+      const prevOffset = ui.list?.scrollOffset ?? 0
       ui.popupOverride = null
       const list = openList(ui, {
         title: '详细程度',
         hint: '↑↓ 选 · Enter 切到下一档 · Esc 收起',
         rows: CATEGORIES.map(category => ({
-          label: category.padEnd(11) + details.get(category).padEnd(10) + '(' + LEVELS[category].join(' / ') + ')',
+          label: padTo(category, 12) + padTo(details.get(category), 11) + '(' + LEVELS[category].join(' / ') + ')',
           onEnter: () => {
             const levels = LEVELS[category]
             const next = levels[(levels.indexOf(details.get(category)) + 1) % levels.length]
             details.set(category, next)
-            extra.note = category + ' = ' + next
+            notifyNote(ctx, category + ' = ' + next, { level: 'info' })
             showDetails(ui.list?.index ?? 0)
-            noteTimer(); redraw()
+            redraw()
           },
         })),
       })
       list.index = Math.min(index, CATEGORIES.length - 1)
+      list.scrollOffset = Math.min(prevOffset, Math.max(0, CATEGORIES.length - 1))
     }
     if (parts.length === 0) {
       showDetails()
+      if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     } else if (parts.length === 1) {
-      const category = parts[0]
+      const category = cleanInline(parts[0])
       ui.popupOverride = CATEGORIES.includes(category)
         ? [
           category,
           '  当前 ' + details.get(category),
           '  可选 ' + LEVELS[category].join(' / '),
         ]
-        : ['未知类别：' + category, '  可选 ' + CATEGORIES.join(' ')],
-      extra.note = 'Esc 关闭'
+        : ['未知类别：' + clipFlat(category, 32), '  可选 ' + CATEGORIES.join(' ')]
+      notifyNote(ctx, 'Esc 关闭', { level: 'info' })
     } else {
-      const failure = details.set(parts[0], parts[1])
-      extra.note = failure ?? (parts[0] + '=' + parts[1])
+      const category = cleanInline(parts[0])
+      const level = cleanInline(parts[1])
+      const failure = details.set(category, level)
+      notifyNote(
+        ctx,
+        failure ? formatNoteError('', failure, 60) : (category + '=' + level),
+        { level: failure ? 'warn' : 'success' },
+      )
     }
-    noteTimer(); redraw(); return true
+    redraw(); return true
   }
 
   return false

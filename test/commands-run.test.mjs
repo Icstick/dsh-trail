@@ -2,8 +2,9 @@
 // arrives in one context object, so they can be driven without a terminal.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runCommand } from '../src/ui/commands-run.mjs'
-import { createDetails } from '../src/ui/detail.mjs'
+import { runCommand, formatNoteError, notifyNote, extractCodeBlocks } from '../src/ui/commands-run.mjs'
+import { createDetails, CATEGORIES } from '../src/ui/detail.mjs'
+import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 
 const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
   const seen = { redraws: 0, exits: 0, timers: 0, opened: [] }
@@ -662,4 +663,296 @@ test('/copy falls back to the newest message with prose', async () => {
   } finally {
     process.stdout.write = original
   }
+})
+
+test('formatNoteError strips terminal controls and clips by CJK display width', () => {
+  const err = new Error('\u001b]0;evil\u0007坏消息\r\n继续' + '中'.repeat(40))
+  const out = formatNoteError('操作失败：', err, 30)
+  assert.equal(out.includes('\u001b'), false)
+  assert.equal(out.includes('\r'), false)
+  assert.equal(out.includes('\n'), false)
+  assert.ok(visibleWidth(out) <= 30, 'width=' + visibleWidth(out))
+  assert.ok(out.startsWith('操作失败：坏消息 继续'))
+  assert.ok(out.endsWith('\u2026'))
+
+  // Tight budget smaller than prefix still respects maxCols
+  const tight = formatNoteError('前缀很长：', '错误', 6)
+  assert.ok(visibleWidth(tight) <= 6)
+})
+
+test('notifyNote routes to ctx.toast.show when available and falls back to extra.note otherwise', () => {
+  const toasts = []
+  const toastCtx = {
+    toast: { show: (msg, opts) => toasts.push({ msg, opts }) },
+    paneIndex: 1,
+    extra: { note: 'untouched' },
+    noteTimer: () => { throw new Error('noteTimer should not run when toast exists') },
+  }
+  notifyNote(toastCtx, '提示\u001b[31m消息\u001b[0m\n换行', { level: 'success' })
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].msg, '提示消息 换行')
+  assert.deepEqual(toasts[0].opts, { level: 'success', paneIndex: 1 })
+  assert.equal(toastCtx.extra.note, 'untouched')
+
+  let timerCalls = 0
+  const legacyCtx = { extra: { note: '' }, noteTimer: () => { timerCalls += 1 } }
+  notifyNote(legacyCtx, '回退\u0007通知', { level: 'warn' })
+  assert.equal(legacyCtx.extra.note, '回退通知')
+  assert.equal(timerCalls, 1)
+})
+
+test('/help aligns keys and commands with padTo and respects CJK width', async () => {
+  const { ctx } = setup()
+  await runCommand('/help', ctx)
+  const cmdRows = ctx.ui.list.rows.filter(r => r.label.startsWith('/'))
+  assert.ok(cmdRows.length > 5)
+  for (const r of cmdRows) {
+    const idx = r.label.indexOf('  ')
+    assert.ok(idx > 0)
+  }
+  const sepIdx = ctx.ui.list.rows.findIndex(r => r.label === '')
+  assert.ok(sepIdx > 0)
+})
+
+test('/details lists all 9 categories aligned by padTo, handles trailing space, preserves scrollOffset, and supports system', async () => {
+  const { ctx, seen } = setup()
+  await runCommand('/details   ', ctx)
+  assert.equal(ctx.ui.list.rows.length, CATEGORIES.length)
+  assert.equal(CATEGORIES.length, 9)
+  const labels = ctx.ui.list.rows.map(r => r.label)
+  // Every category column + level column aligns to 12 + 11 = 23 cols before '('
+  for (const label of labels) {
+    const openParen = label.indexOf('(')
+    assert.equal(visibleWidth(label.slice(0, openParen)), 23, label)
+  }
+
+  // Simulate scrolled viewport and cycle the last item (approval) in-place
+  ctx.ui.list.index = 8
+  ctx.ui.list.scrollOffset = 3
+  const redrawsBefore = seen.redraws
+  await ctx.ui.list.rows[8].onEnter()
+  assert.equal(ctx.details.get('approval'), 'full')
+  assert.equal(ctx.ui.list.scrollOffset, 3)
+  assert.equal(ctx.ui.list.index, 8)
+  assert.ok(seen.redraws > redrawsBefore)
+
+  // /details system hidden|collapsed|full
+  await runCommand('/details system hidden', ctx)
+  assert.equal(ctx.details.get('system'), 'hidden')
+  assert.match(ctx.extra.note, /system=hidden/)
+  await runCommand('/details system full', ctx)
+  assert.equal(ctx.details.get('system'), 'full')
+
+  // Malformed unknown category is sanitized in popupOverride
+  await runCommand('/details \u001b[2Jbad', ctx)
+  assert.equal(ctx.ui.popupOverride.join('\n').includes('\u001b'), false)
+  assert.match(ctx.ui.popupOverride[0], /未知类别：bad/)
+})
+
+test('/queue row keystrokes d and s handle RPC errors safely without unhandled rejections', async () => {
+  const toasts = []
+  let updateError = null
+  const { ctx, seen } = setup({}, {})
+  ctx.rpc = async (method) => {
+    if (method === 'session/state') return queued(['正常\u001b]0;bad\u0007排队内容'])
+    if (method === 'session/updateQueue' && updateError) throw updateError
+    return { queue: [] }
+  }
+  ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
+  ctx.paneIndex = 0
+  await runCommand('/queue', ctx)
+  assert.equal(ctx.ui.list.rows[0].label.includes('\u001b'), false)
+
+  updateError = new Error('\u001b[31mqueue-item-not-found')
+  const redrawsBefore = seen.redraws
+  await ctx.ui.list.rows[0].keystrokes.d()
+  assert.equal(seen.redraws, redrawsBefore + 1)
+  assert.equal(toasts[toasts.length - 1].opts.level, 'warn')
+  assert.match(toasts[toasts.length - 1].msg, /不在队列里/)
+
+  updateError = new Error('\u001b]2;x\u0007服务器出错' + '啊'.repeat(50))
+  await ctx.ui.list.rows[0].keystrokes.s()
+  assert.equal(toasts[toasts.length - 1].opts.level, 'error')
+  assert.equal(toasts[toasts.length - 1].msg.includes('\u001b'), false)
+  assert.ok(visibleWidth(toasts[toasts.length - 1].msg) <= 60)
+
+  // keystrokes.e preserves newlines while stripping control sequences
+  const { ctx: eCtx } = setup({}, {}, { 'session/state': queued(['第一行\u001b[2J\n第二行']) })
+  await runCommand('/queue', eCtx)
+  eCtx.ui.list.rows[0].keystrokes.e()
+  assert.equal(eCtx.ui.input, '第一行\n第二行')
+})
+
+test('/workspace and /model and /sessions sanitize control characters in labels and notes', async () => {
+  const { ctx } = setup({}, {
+    items: [row('session-1', 'D:/\u001b[31mproj', '\u001b]0;evil\u0007中文任务标题' + '字'.repeat(20), 1)],
+  })
+  ctx.workspaces = registry([], [{ workspaceId: 'w1', path: 'D:/\u001b[31mproj', title: '工作区\u001b[2J名称', sessionIds: [] }])
+  await runCommand('/workspace', ctx)
+  assert.equal(ctx.ui.list.rows[0].label.includes('\u001b'), false)
+  await runCommand('/workspace rename 1 \u001b[31m新标题', ctx)
+  assert.equal(ctx.extra.note.includes('\u001b'), false)
+  assert.match(ctx.extra.note, /已改名：新标题/)
+
+  await runCommand('/sessions', ctx)
+  assert.equal(ctx.ui.list.rows[0].label.includes('\u001b'), false)
+  assert.ok(ctx.ui.list.rows[0].label.includes('\u2026'))
+
+  const { ctx: mCtx } = setup({}, {}, {
+    'session/modelCatalog': {
+      groups: [{ id: 'p\u001b[31m1', models: [{ id: 'm\u00071', name: '模型\u001b[2J' }] }],
+    },
+  })
+  await runCommand('/model', mCtx)
+  assert.equal(mCtx.ui.list.rows[0].label.includes('\u001b'), false)
+  assert.equal(mCtx.ui.list.rows[0].label.includes('\u0007'), false)
+})
+
+test('/copy handles missing events, stream fallback, and /copy code [n] pure code extraction', async () => {
+  const written = []
+  const original = process.stdout.write.bind(process.stdout)
+  process.stdout.write = chunk => { written.push(chunk); return true }
+  try {
+    // Missing state.events should not throw
+    const { ctx: emptyCtx } = setup()
+    delete emptyCtx.state.events
+    await runCommand('/copy', emptyCtx)
+    assert.match(emptyCtx.extra.note, /没有可复制的文字/)
+
+    // Streaming fallback when anchored on 'stream'
+    const { ctx: streamCtx } = setup()
+    streamCtx.state.events = []
+    streamCtx.state.streaming = new Map([['s1', { done: false, text: '说明\n```js\nconst a = 1\n```\n' }]])
+    streamCtx.ui.anchor = 'stream'
+    await runCommand('/copy', streamCtx)
+    assert.equal(written.length, 1)
+
+    // /copy code & /copy code 2 extract pure code with zero fences/gutters/SGR
+    const md = [
+      '说明文字',
+      '```js',
+      'const x = 1',
+      '```',
+      '中间文字',
+      '~~~~python',
+      'def hi():',
+      '  return "ok"',
+      '~~~~',
+    ].join('\n')
+    const { ctx: codeCtx } = setup()
+    codeCtx.state.events = [
+      { seq: 10, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: md }] } } },
+    ]
+    codeCtx.ui.anchor = 'e10'
+    await runCommand('/copy code', codeCtx)
+    const firstB64 = written[1].slice('\u001b]52;c;'.length, -1)
+    assert.equal(Buffer.from(firstB64, 'base64').toString('utf8'), 'const x = 1')
+
+    await runCommand('/copy code 2', codeCtx)
+    const secondB64 = written[2].slice('\u001b]52;c;'.length, -1)
+    const decoded2 = Buffer.from(secondB64, 'base64').toString('utf8')
+    assert.equal(decoded2, 'def hi():\n  return "ok"')
+    assert.equal(decoded2.includes('\u258e'), false)
+    assert.equal(decoded2.includes('\u256d'), false)
+    assert.equal(decoded2.includes('\u2502'), false)
+    assert.equal(decoded2.includes('\u001b'), false)
+
+    // ui.selectedCodeBlock on anchored unit copies code block directly on /copy
+    codeCtx.ui.selectedCodeBlock = { unitId: 'e10', blockIndex: 2 }
+    await runCommand('/copy', codeCtx)
+    const thirdB64 = written[3].slice('\u001b]52;c;'.length, -1)
+    assert.equal(Buffer.from(thirdB64, 'base64').toString('utf8'), 'def hi():\n  return "ok"')
+
+    // Out-of-range block index
+    await runCommand('/copy code 9', codeCtx)
+    assert.match(codeCtx.extra.note, /没有第 9 个代码块/)
+
+    // Unclosed fence and nested 4-backtick fence
+    const blocks = extractCodeBlocks('````md\n```inner```\n````\n```ts\nlet y = 2')
+    assert.deepEqual(blocks, ['```inner```', 'let y = 2'])
+
+    // /copy code without index defaults to block 1 even when ui.selectedCodeBlock points elsewhere
+    const md2 = [
+      '````md',
+      '```js',
+      'const nested = true;',
+      '```',
+      '````',
+      '~~~py',
+      'print("tilde")',
+      '~~~',
+    ].join('\n')
+    const { ctx: scopedCtx } = setup()
+    scopedCtx.state.events = [
+      { seq: 11, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: md2 }] } } },
+    ]
+    scopedCtx.ui.anchor = 'e11'
+    scopedCtx.ui.selectedCodeBlock = { unitId: 'e11', blockIndex: 2 }
+    await runCommand('/copy code', scopedCtx)
+    const b4 = written[written.length - 1].slice('\u001b]52;c;'.length, -1)
+    assert.equal(Buffer.from(b4, 'base64').toString('utf8'), '```js\nconst nested = true;\n```')
+
+    scopedCtx.ui.selectedCodeBlock = { unitId: 'e5', blockIndex: 2 }
+    await runCommand('/copy code', scopedCtx)
+    const b5 = written[written.length - 1].slice('\u001b]52;c;'.length, -1)
+    assert.equal(Buffer.from(b5, 'base64').toString('utf8'), '```js\nconst nested = true;\n```')
+  } finally {
+    process.stdout.write = original
+  }
+})
+
+test('/model panel onEnter and keystrokes.g catch RPC errors cleanly without unhandled rejections', async () => {
+  const toasts = []
+  let failWith = null
+  const { ctx, seen } = setup({}, {}, catalog)
+  ctx.rpc = async (method, args) => {
+    if (method === 'session/modelCatalog') return catalog['session/modelCatalog']
+    if (failWith) throw failWith
+    return {}
+  }
+  ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
+  await runCommand('/model', ctx)
+
+  failWith = new Error('\u001b]2;evil\u0007选择失败')
+  const redraws1 = seen.redraws
+  await ctx.ui.list.rows[0].onEnter()
+  assert.equal(seen.redraws, redraws1 + 1)
+  assert.equal(toasts[toasts.length - 1].opts.level, 'error')
+  assert.match(toasts[toasts.length - 1].msg, /模型操作失败：选择失败/)
+
+  failWith = new Error('全局写入拒绝')
+  const redraws2 = seen.redraws
+  await ctx.ui.list.rows[0].keystrokes.g()
+  assert.equal(seen.redraws, redraws2 + 1)
+  assert.equal(toasts[toasts.length - 1].opts.level, 'error')
+  assert.match(toasts[toasts.length - 1].msg, /模型操作失败：全局写入拒绝/)
+})
+
+test('/new opens workspace picker when workspaces are registered, supports /new <index>, and /help documents @ references', async () => {
+  const { ctx, seen, calls } = setup({}, {}, { 'session/create': { sessionId: 'session-ws-pick' } })
+  ctx.state.header = { cwd: 'D:/ws-b' }
+  ctx.workspaces = registry([], [
+    { workspaceId: 'ws-a', path: 'D:/ws-a', title: 'Alpha', sessionIds: ['s1'] },
+    { workspaceId: 'ws-b', path: 'D:/ws-b', title: 'Beta', sessionIds: [] },
+  ])
+
+  await runCommand('/new', ctx)
+  assert.ok(ctx.ui.list, 'opened workspace picker list layer')
+  assert.match(ctx.ui.list.title, /选择工作区新建会话/)
+  assert.equal(ctx.ui.list.rows.length, 2)
+  assert.equal(ctx.ui.list.index, 1, 'pre-selects current session workspace Beta')
+
+  await ctx.ui.list.rows[0].onEnter()
+  const firstCreate = calls.find(c => c.method === 'session/create')
+  assert.deepEqual(firstCreate.args.request, { workspaceId: 'ws-a' })
+  assert.deepEqual(seen.opened, ['session-ws-pick'])
+
+  // /new 2 creates directly in workspace #2
+  await runCommand('/new 2', ctx)
+  const secondCreate = calls.filter(c => c.method === 'session/create')[1]
+  assert.deepEqual(secondCreate.args.request, { workspaceId: 'ws-b' })
+
+  // /help mentions @ file/directory reference syntax
+  await runCommand('/help', ctx)
+  assert.ok(ctx.ui.list.rows.some(r => r.label.includes('@路径')))
 })

@@ -6,12 +6,14 @@ export function createScrolling({ panes, screen, getFocus, isSplit, redraw }) {
     const pane = panes[focus]
     if (!pane) return
     const visibleIndex = isSplit() ? focus : 0
-    const paneRows = screen.paneTotals?.[visibleIndex] ?? screen.lastTotal ?? 0
-    const max = Math.max(0, paneRows - (screen.lastBody ?? 1))
+    const metrics = screen.paneMetrics?.[visibleIndex]
+    const paneRows = metrics?.total ?? screen.paneTotals?.[visibleIndex] ?? screen.lastTotal ?? 0
+    const bodyRows = Math.max(1, metrics?.bodyRows ?? screen.lastBody ?? 1)
+    const max = Math.max(0, paneRows - bodyRows)
     pane.scroll = Math.min(max, Math.max(0, (pane.scroll ?? 0) + lines))
     // At the top of what is loaded, ask the pane for the page before it. The
     // pane owns fetching and dedupe; this module only decides when to ask.
-    if (pane.scroll >= max && pane.state.hasMore) void pane.loadOlder()
+    if (lines > 0 && pane.scroll >= max && pane.state.hasMore) void pane.loadOlder()
     redraw()
   }
 

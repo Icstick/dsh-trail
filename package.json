@@ -1,22 +1,45 @@
 {
   "name": "dsh-trail",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
   "type": "module",
   "description": "Terminal client that attaches to a running DSH Host",
-  "bin": {
-    "dsh-trail": "./src/main.mjs"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Icstick/dsh-trail.git"
   },
+  "keywords": [
+    "dsh",
+    "tui",
+    "cli",
+    "terminal",
+    "agent"
+  ],
+  "bin": {
+    "dsh-trail": "./dist/dsh-trail.mjs"
+  },
+  "files": [
+    "dist/dsh-trail.mjs",
+    "deploy/config.example.toml",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "test:live": "node --test test/integration/live.test.mjs",
+    "test:live": "node --test test/integration/*.test.mjs",
+    "build": "node scripts/build-bundle.mjs",
+    "build:sea": "node scripts/build-sea.mjs",
+    "prepack": "npm run build",
+    "check": "node --check src/main.mjs",
     "tail": "node src/main.mjs tail",
     "list": "node src/main.mjs list"
   },
-  "dependencies": {
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
     "smol-toml": "^1.9.1",
     "ws": "^8.23.0"
   }

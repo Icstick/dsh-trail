@@ -3,9 +3,19 @@
 
 /** Journal schema this client was written against (header.version). */
 export const JOURNAL_VERSION = 4
+export const DEFAULT_MAX_EVENTS = 3000
+export const DEFAULT_MAX_STREAMING = 20
+export const DEFAULT_MAX_STREAM_CHARS = 512 * 1024
 
-export function createSessionState() {
-  const events = []
+const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+
+export function createSessionState({
+  maxEvents: defaultMaxEvents = DEFAULT_MAX_EVENTS,
+  maxStreaming = DEFAULT_MAX_STREAMING,
+  maxStreamChars = DEFAULT_MAX_STREAM_CHARS,
+} = {}) {
+  let events = []
   const seen = new Set()
   const streaming = new Map()
   let header = null
@@ -14,11 +24,12 @@ export function createSessionState() {
   let hasMore = false
   // Pinned cut of the opening snapshot; older pages are requested below it.
   let openCursor = -1
+  let trimmedMaxSeq = null
 
   const push = event => {
-    if (event === undefined || event === null) return false
+    if (!isPlainObject(event)) return false
     const seq = event.seq
-    if (typeof seq === 'number') {
+    if (isFiniteNumber(seq)) {
       if (seen.has(seq)) return false
       seen.add(seq)
     }
@@ -26,22 +37,65 @@ export function createSessionState() {
     return true
   }
 
+  const trimIfNeeded = ({ scroll = 0, maxEvents = defaultMaxEvents } = {}) => {
+    if (scroll !== 0) return []
+    if (!isFiniteNumber(maxEvents) || maxEvents < 0) return []
+    const limit = Math.floor(maxEvents)
+    if (events.length <= limit) return []
+    const excess = events.length - limit
+    const removed = events.slice(0, excess)
+    events = events.slice(excess)
+    const trimmed = []
+    for (const event of removed) {
+      if (isFiniteNumber(event?.seq)) {
+        seen.delete(event.seq)
+        trimmedMaxSeq = trimmedMaxSeq === null ? event.seq : Math.max(trimmedMaxSeq, event.seq)
+        trimmed.push(event.seq)
+      }
+    }
+    hasMore = true
+    return trimmed
+  }
+
+  const evictStreaming = () => {
+    const cap = isFiniteNumber(maxStreaming) && maxStreaming >= 0 ? Math.floor(maxStreaming) : DEFAULT_MAX_STREAMING
+    if (streaming.size <= cap) return
+    for (const [key, value] of streaming) {
+      if (streaming.size <= cap) break
+      if (value.done) streaming.delete(key)
+    }
+    for (const key of streaming.keys()) {
+      if (streaming.size <= cap) break
+      streaming.delete(key)
+    }
+  }
+
+  const appendBounded = (current, delta) => {
+    if (typeof delta !== 'string' || delta.length === 0) return current
+    const cap = isFiniteNumber(maxStreamChars) && maxStreamChars >= 0 ? Math.floor(maxStreamChars) : DEFAULT_MAX_STREAM_CHARS
+    const room = cap - current.length
+    if (room <= 0) return current
+    return current + (delta.length <= room ? delta : delta.slice(0, room))
+  }
+
   return {
     get events() { return events },
     get openCursor() { return openCursor },
     setHasMore(value) { hasMore = Boolean(value) },
+    trimIfNeeded,
     /** Put an older page in front; duplicates are dropped by seq. */
     prepend(records) {
+      if (!records || typeof records[Symbol.iterator] !== 'function') return 0
       const fresh = []
       for (const event of records) {
-        if (event === undefined || event === null) continue
-        if (typeof event.seq === 'number') {
+        if (!isPlainObject(event)) continue
+        if (isFiniteNumber(event.seq)) {
           if (seen.has(event.seq)) continue
           seen.add(event.seq)
         }
         fresh.push(event)
       }
-      events.unshift(...fresh)
+      if (fresh.length > 0) events = fresh.concat(events)
       return fresh.length
     },
     get header() { return header },
@@ -49,23 +103,43 @@ export function createSessionState() {
     get cursor() { return cursor },
     get hasMore() { return hasMore },
     get streaming() { return streaming },
-    ingest(frame) {
+    ingest(frame, { canTrim = false, maxEvents = defaultMaxEvents } = {}) {
+      if (!isPlainObject(frame)) return { kind: 'unknown', frame }
       if (frame.type === 'snapshot') {
-        header = frame.header
+        header = frame.header ?? null
         projections = frame.projections?.values ?? frame.projections ?? null
-        cursor = frame.cursor ?? -1
+        const nextCursor = isFiniteNumber(frame.cursor) ? frame.cursor : -1
+        cursor = nextCursor
         hasMore = Boolean(frame.hasMore)
-        openCursor = frame.cursor ?? -1
+        openCursor = nextCursor
+        trimmedMaxSeq = null
+        streaming.clear()
         let added = 0
-        for (const record of frame.records ?? []) if (push(record.event ?? record)) added += 1
-        return { kind: 'snapshot', added, total: events.length }
+        const records = Array.isArray(frame.records) ? frame.records : []
+        for (const record of records) {
+          const event = isPlainObject(record) && 'event' in record ? record.event : record
+          if (push(event)) added += 1
+        }
+        const trimmed = canTrim ? trimIfNeeded({ scroll: 0, maxEvents }) : []
+        return { kind: 'snapshot', added, total: events.length, ...(canTrim ? { trimmed } : {}) }
       }
       if (frame.type === 'event') {
+        const seq = isFiniteNumber(frame.event?.seq)
+          ? frame.event.seq
+          : (isFiniteNumber(frame.seq) ? frame.seq : null)
+        if (seq !== null) cursor = Math.max(cursor, seq)
+        if (trimmedMaxSeq !== null && seq !== null && seq <= trimmedMaxSeq) {
+          const trimmed = canTrim ? trimIfNeeded({ scroll: 0, maxEvents }) : []
+          return { kind: 'duplicate', ...(canTrim ? { trimmed } : {}) }
+        }
         const added = push(frame.event)
-        return added ? { kind: 'event', event: frame.event } : { kind: 'duplicate' }
+        const trimmed = canTrim ? trimIfNeeded({ scroll: 0, maxEvents }) : []
+        return added
+          ? { kind: 'event', event: frame.event, ...(canTrim ? { trimmed } : {}) }
+          : { kind: 'duplicate', ...(canTrim ? { trimmed } : {}) }
       }
       if (frame.type === 'assistant-stream') {
-        const inner = frame.frame ?? {}
+        const inner = isPlainObject(frame.frame) ? frame.frame : {}
         const id = inner.attemptId ?? 'unknown'
         const entry = streaming.get(id) ?? {
           attemptId: id, turn: inner.turn, step: inner.step, text: '', reasoning: '', done: false,
@@ -78,18 +152,15 @@ export function createSessionState() {
           entry.done = false
         } else if (inner.type === 'chunk') {
           // chunk is one dsh-llm StreamChunk: text-delta / reasoning-delta / tool-call-delta ...
-          const chunk = inner.chunk ?? {}
-          if (chunk.type === 'text-delta' && typeof chunk.text === 'string') entry.text += chunk.text
-          else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') entry.reasoning += chunk.text
+          const chunk = isPlainObject(inner.chunk) ? inner.chunk : {}
+          if (chunk.type === 'text-delta') entry.text = appendBounded(entry.text, chunk.text)
+          else if (chunk.type === 'reasoning-delta') entry.reasoning = appendBounded(entry.reasoning, chunk.text)
         } else if (inner.type === 'end') {
           entry.done = true
-          // Finished attempts are only kept until the view has moved on; without
-          // this the map holds one full copy of every answer ever streamed.
-          if (streaming.size > 20) {
-            for (const [key, value] of streaming) if (value.done) { streaming.delete(key); break }
-          }
         }
+        streaming.delete(id)
         streaming.set(id, entry)
+        evictStreaming()
         return { kind: 'assistant-stream', inner, entry }
       }
       return { kind: 'unknown', frame }

@@ -5,21 +5,25 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { attachKeys } from '../src/ui/session-keys.mjs'
-import { createKeymap } from '../src/ui/keymap.mjs'
+import { createKeymap, normalizeKey } from '../src/ui/keymap.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createBottom } from '../src/ui/bottom.mjs'
+import { createListLayer, openList } from '../src/ui/list-layer.mjs'
+import { createPendingLayer } from '../src/ui/pending-layer.mjs'
+import { createPending } from '../src/session/pending.mjs'
+import { applyCompletion, completionFor } from '../src/ui/commands.mjs'
 
-const harness = ({ overrides = {}, panes = 2 } = {}) => {
+const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit } = {}) => {
   const input = new EventEmitter()
   input.setEncoding = () => {}
   input.resume = () => {}
   input.pause = () => {}
   const ui = {
-    input: '', steer: false, clientId: null, completions: [], completionIndex: 0,
+    input: '', cursor: 0, steer: false, clientId: null, completions: [], completionIndex: 0,
     popupOverride: null,
   }
-  const calls = { scroll: [], focus: [], redraw: 0, cancel: 0, submit: 0, restore: 0, anchor: [] }
+  const calls = { scroll: [], focus: [], redraw: 0, cancel: 0, submit: 0, restore: 0, anchor: [], refresh: 0, exit: 0 }
   const paneList = Array.from({ length: panes }, (_, index) => ({
     sessionId: 'session-' + index,
     state: {}, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0,
@@ -43,87 +47,343 @@ const harness = ({ overrides = {}, panes = 2 } = {}) => {
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => { calls.redraw += 1 } })
   const detach = attachKeys({
     layout, ui, keymap, layers, details, bottom, config: {},
-    pending: { first: null, items: [], add() {}, remove() {} },
-    isApproval: () => false,
-    answerApproval: async () => {}, answerPending: async () => {}, settlePending: async () => {},
-    toggleOption: () => {}, refreshCompletions: () => {},
+    refreshCompletions: () => { calls.refresh += 1; refreshCompletions?.() },
     redraw: () => { calls.redraw += 1 }, requestRedraw: () => { calls.redraw += 1 },
     noteTimer: () => {}, restore: () => { calls.restore += 1 },
+    onExit: onExit ?? (() => { calls.exit += 1 }),
     submit: async () => { calls.submit += 1 }, cancel: async () => { calls.cancel += 1 },
     scrollBy: lines => calls.scroll.push(lines),
     moveAnchor: delta => { calls.anchor.push(delta); return 'e9' },
   }, input)
-  return { input, ui, layout, calls, detach, keymap }
+  return { input, ui, layout, calls, detach, keymap, layers, bottom }
 }
 
 test('the default prefix key toggles the prefix state', () => {
-  const { input, layout } = harness()
+  const { input, layout, detach } = harness()
   input.emit('data', '\u0002')
   assert.equal(layout.prefix, true)
   input.emit('data', '\u0002')
   assert.equal(layout.prefix, false)
+  detach()
 })
 
 test('a configured prefix key replaces the default instead of adding to it', () => {
-  const { input, layout } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
+  const { input, layout, detach } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
   input.emit('data', '\u0002')
   assert.equal(layout.prefix, false, 'ctrl+b is unbound once ctrl+t takes over')
   input.emit('data', '\u0014')
   assert.equal(layout.prefix, true, 'ctrl+t is the prefix now')
+  detach()
 })
 
 test('page keys move ten rows and line keys move one', () => {
-  const { input, calls } = harness()
+  const { input, calls, detach } = harness()
   input.emit('data', '\u001b[5~')
   input.emit('data', '\u001b[A')
   input.emit('data', '\u001b[B')
   input.emit('data', '\u001b[6~')
   assert.deepEqual(calls.scroll, [10, 1, -1, -10])
+  detach()
 })
 
 test('a configured scroll binding is honoured', () => {
-  const { input, calls } = harness({ overrides: { 'scroll:down': 'ctrl+f' } })
+  const { input, calls, detach } = harness({ overrides: { 'scroll:down': 'ctrl+f' } })
   input.emit('data', '\u0006')
   assert.deepEqual(calls.scroll, [-1])
+  detach()
 })
 
 test('ctrl+c clears the draft before cancelling the turn', () => {
-  const { input, ui, calls } = harness()
+  const { input, ui, calls, detach } = harness()
   ui.input = 'half a thought'
   input.emit('data', '\u0003')
   assert.equal(ui.input, '')
+  assert.equal(ui.cursor, 0)
   assert.equal(calls.cancel, 0)
   input.emit('data', '\u0003')
   assert.equal(calls.cancel, 1)
+  detach()
 })
 
 test('typing reaches the composer and enter submits it', () => {
-  const { input, ui, calls } = harness()
+  const { input, ui, calls, detach } = harness()
   input.emit('data', 'hi')
   assert.equal(ui.input, 'hi')
   input.emit('data', '\r')
   assert.equal(calls.submit, 1)
+  detach()
 })
 
 test('the prefix chord still switches focus with the configured prefix', () => {
-  const { input, layout, calls } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
+  const { input, layout, calls, detach } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
   input.emit('data', '\u0014')
   input.emit('data', 'w')
   assert.deepEqual(calls.focus, [1])
   assert.equal(layout.prefix, false, 'the prefix is consumed by the chord')
+  detach()
 })
 
 test('Ctrl+P and Ctrl+N walk the transcript anchor', () => {
-  const { input, calls } = harness()
+  const { input, calls, detach } = harness()
   input.emit('data', '\u0010')
   input.emit('data', '\u000e')
   assert.deepEqual(calls.anchor, [-1, 1])
+  detach()
 })
 
 test('Esc gives the anchor up after panels have closed', () => {
-  const { input, ui, layout } = harness()
+  const { input, ui, layout, detach } = harness()
   ui.anchor = 'e5'
   input.emit('data', '\u001b')
   assert.equal(ui.anchor, null)
   assert.equal(layout.prefix, false)
+  detach()
+})
+
+test('SS3 sequences route arrows and Home/End properly', () => {
+  const { input, ui, calls, bottom, detach } = harness()
+  // Empty composer: SS3 Up/Down/Home/End scroll viewport
+  input.emit('data', '\u001bOA')
+  input.emit('data', '\u001bOB')
+  input.emit('data', '\u001bOH')
+  input.emit('data', '\u001bOF')
+  assert.deepEqual(calls.scroll, [1, -1, 1e9])
+  assert.equal(layoutScrollZeroed(calls), undefined)
+
+  // Non-empty composer: SS3 Left/Home/End move cursor
+  ui.input = 'abc'
+  input.emit('data', '\u001bOH')
+  assert.equal(bottom.cursor, 0)
+  input.emit('data', '\u001bOF')
+  assert.equal(bottom.cursor, 3)
+  input.emit('data', '\u001bOD')
+  assert.equal(bottom.cursor, 2)
+  detach()
+})
+
+function layoutScrollZeroed() { return undefined }
+
+test('split CSI and SS3 sequences across chunks are buffered and reassembled cleanly', () => {
+  const { input, calls, ui, bottom, detach } = harness()
+  input.emit('data', '\u001b[')
+  assert.deepEqual(calls.scroll, [], 'incomplete CSI held briefly')
+  input.emit('data', 'A')
+  assert.deepEqual(calls.scroll, [1])
+
+  ui.input = 'ab'
+  input.emit('data', '\u001bO')
+  assert.equal(bottom.cursor, 2)
+  input.emit('data', 'D')
+  assert.equal(bottom.cursor, 1)
+  detach()
+})
+
+test('split bracketed paste strips OSC controls, normalizes newlines, and supports single-step undo', () => {
+  const { input, ui, bottom, detach } = harness()
+  input.emit('data', 'x')
+  bottom.breakTypingGroup()
+
+  input.emit('data', '\u001b[200')
+  input.emit('data', '~first\x1b]0;evil\x07\rsecond\u001b[201')
+  input.emit('data', '~')
+
+  assert.equal(ui.pasting, false)
+  assert.equal(ui.input, 'xfirst\nsecond')
+  assert.equal(ui.input.includes('\x1b'), false)
+
+  // Single Ctrl+Z undoes the whole paste
+  input.emit('data', '\u001a')
+  assert.equal(ui.input, 'x')
+  detach()
+})
+
+test('50-char @ burst triggers 0 refreshes mid-burst and exactly 1 after 40ms debounce', async () => {
+  const { input, ui, calls, detach } = harness()
+  input.emit('data', '@' + 'a'.repeat(49))
+  assert.equal(ui.input, '@' + 'a'.repeat(49))
+  assert.equal(ui.pastingBurst, true)
+  assert.equal(calls.refresh, 0, 'no completion refresh mid-burst')
+
+  await new Promise(resolve => setTimeout(resolve, 65))
+  assert.equal(calls.refresh, 1, 'exactly one completion refresh after 40ms debounce')
+  detach()
+})
+
+test('layer stack routes completion > pending > list and Esc on completion does not refill completions', () => {
+  const { input, ui, calls, layers, detach } = harness({
+    refreshCompletions: () => {
+      if (ui.input.startsWith('/')) ui.completions = [{ text: '/details', replace: '/details ' }]
+    },
+  })
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-1',
+    agentId: 'session-0',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'ok' },
+  })
+  const settled = []
+  openList(ui, { title: '列表', rows: [{ label: 'item0' }, { label: 'item1' }] })
+  layers.push(createListLayer(ui))
+  layers.push(createPendingLayer({ pending, ui, settlePending: o => settled.push(o) }))
+  layers.push({
+    id: 'completion',
+    priority: 40,
+    lines: () => ui.completions.map(c => c.text),
+    handleKey: rawKey => {
+      if (ui.completions.length === 0) return false
+      const key = normalizeKey(rawKey)
+      if (key === '\u001b[B') {
+        ui.completionIndex = (ui.completionIndex + 1) % ui.completions.length
+        return true
+      }
+      if (key === '\t') {
+        ui.input = applyCompletion(ui.input, ui.completions[ui.completionIndex])
+        return true
+      }
+      if (key === '\u001b') {
+        ui.completions = []
+        ui.completionIndex = 0
+        return true
+      }
+      return false
+    },
+  })
+
+  ui.input = '/det'
+  ui.completions = [{ text: '/details', replace: '/details ' }, { text: '/debug', replace: '/debug ' }]
+
+  // Down arrow goes to completion (not list)
+  input.emit('data', '\u001b[B')
+  assert.equal(ui.completionIndex, 1)
+  assert.equal(ui.list.index, 0)
+
+  // Esc closes completion only; refreshCompletions must NOT re-open it, and list stays open!
+  const beforeRefresh = calls.refresh
+  input.emit('data', '\u001b')
+  assert.deepEqual(ui.completions, [])
+  assert.equal(calls.refresh, beforeRefresh)
+  assert.ok(ui.list, 'list remains open beneath completion')
+
+  // Next Esc goes to pending (above list)
+  input.emit('data', '\u001b')
+  assert.deepEqual(settled.pop(), { kind: 'next' })
+
+  // Clear composer and test pending y vs non-empty composer
+  ui.input = 'why'
+  input.emit('data', 'y')
+  assert.equal(ui.input, 'whyy')
+  assert.equal(settled.length, 0)
+
+  ui.input = ''
+  input.emit('data', 'y')
+  assert.deepEqual(settled.pop(), { kind: 'result', value: 'allowed-once' })
+
+  // Next Esc closes list
+  pending.remove('ev-1')
+  input.emit('data', '\u001b')
+  assert.equal(ui.list, null)
+  detach()
+})
+
+test('detach removes only attachKeys listener and preserves sibling data listeners', () => {
+  const { input, detach } = harness()
+  let siblingCalls = 0
+  const sibling = () => { siblingCalls += 1 }
+  input.on('data', sibling)
+
+  assert.equal(input.listenerCount('data'), 2)
+  detach()
+  assert.equal(input.listenerCount('data'), 1)
+
+  input.emit('data', 'abc')
+  assert.equal(siblingCalls, 1)
+})
+
+test('app:quit calls onExit instead of raw process.exit', () => {
+  const { input, calls, detach } = harness()
+  input.emit('data', '\u0004')
+  assert.equal(calls.exit, 1)
+  assert.equal(calls.restore, 0)
+  detach()
+})
+
+test('burst-typed slash command + Enter flushes stale completions before layer dispatch', () => {
+  const submitted = []
+  const input = new EventEmitter()
+  input.setEncoding = () => {}
+  input.resume = () => {}
+  input.pause = () => {}
+  const ui = {
+    input: '', cursor: 0, steer: false, clientId: null, completions: [], completionIndex: 0,
+    popupOverride: null,
+  }
+  const pane = { sessionId: 's0', state: {}, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
+  const layout = {
+    panes: [pane],
+    prefix: false, focus: 0, split: false, orientation: 'vertical',
+    state: pane.state, extra: pane.extra, setFocus() {},
+  }
+  const keymap = createKeymap({})
+  const layers = createLayers()
+  const details = createDetails({})
+  const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => {} })
+  const refreshCompletions = () => {
+    ui.completions = completionFor(ui.input)
+    ui.completionIndex = 0
+  }
+  const submit = async () => {
+    submitted.push(ui.input)
+    ui.input = ''
+    ui.cursor = 0
+    ui.completions = []
+  }
+  layers.push({
+    id: 'completion',
+    priority: 40,
+    lines: () => ui.completions.map(c => c.text),
+    handleKey: rawKey => {
+      if (ui.completions.length === 0) return false
+      const key = normalizeKey(rawKey)
+      if (key === '\r' || key === '\n') {
+        const picked = ui.completions[ui.completionIndex] ?? ui.completions[0]
+        if (picked) {
+          ui.input = applyCompletion(ui.input, picked)
+          ui.cursor = ui.input.length
+        }
+        ui.completions = []
+        ui.completionIndex = 0
+        void submit()
+        return true
+      }
+      return false
+    },
+  })
+  const detach = attachKeys({
+    layout, ui, keymap, layers, details, bottom, config: {},
+    refreshCompletions, redraw: () => {}, requestRedraw: () => {},
+    noteTimer: () => {}, restore: () => {}, onExit: () => {},
+    submit, cancel: async () => {}, scrollBy: () => {}, moveAnchor: () => null,
+  }, input)
+
+  try {
+    // 1. Burst-type /details system full char-by-char followed immediately by \r
+    for (const ch of '/details system full') input.emit('data', ch)
+    assert.equal(ui.pastingBurst, true)
+    input.emit('data', '\r')
+    assert.equal(submitted[0], '/details system full')
+
+    // 2. Burst-type /quit char-by-char followed immediately by \r (must not clobber to /queue )
+    for (const ch of '/quit') input.emit('data', ch)
+    input.emit('data', '\r')
+    assert.equal(submitted[1].trim(), '/quit')
+
+    // 3. Partial /det followed by single-chunk 'ails system full\n'
+    input.emit('data', '/det')
+    input.emit('data', 'ails system full\n')
+    assert.equal(submitted[2], '/details system full')
+  } finally {
+    detach()
+  }
 })

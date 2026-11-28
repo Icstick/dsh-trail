@@ -42,16 +42,32 @@ export function createWorkspaceState() {
  * use. A Host restart used to leave this stream dead, which emptied every
  * workspace panel until the whole client was restarted.
  */
-export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {}, wait }) {
+export function startWorkspaces({ openStream, BASE, cookie, authority, onChange = () => {}, wait }) {
   const state = createWorkspaceState()
-  // unref'd: a pending backoff must never be the reason the process stays alive
-  // after the view is gone.
-  const sleep = wait ?? (ms => new Promise(resolve => {
-    const timer = setTimeout(resolve, ms)
+  const stopController = new AbortController()
+  // unref'd and abort-aware: a pending backoff must never block exit or delay stop().
+  const sleep = wait ?? ((ms, signal) => new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return }
+    let timer = null
+    const done = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null }
+      signal?.removeEventListener?.('abort', done)
+      resolve()
+    }
+    timer = setTimeout(done, ms)
     timer.unref?.()
+    signal?.addEventListener?.('abort', done, { once: true })
   }))
   let stopped = false
   let current = null
+  const streamOpts = signal => ({
+    base: BASE,
+    cookie,
+    ...(authority === undefined ? {} : { authority }),
+    endpoint: 'workspace/follow',
+    args: {},
+    signal,
+  })
   void (async () => {
     let backoff = 250
     while (!stopped) {
@@ -59,7 +75,7 @@ export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {},
       current = controller
       let dropped = false
       try {
-        for await (const frame of openStream({ base: BASE, cookie, endpoint: 'workspace/follow', args: {}, signal: controller.signal })) {
+        for await (const frame of openStream(streamOpts(controller.signal))) {
           if (state.ingest(frame)) onChange(state)
           backoff = 250
         }
@@ -69,7 +85,7 @@ export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {},
       }
       if (stopped) break
       if (dropped) onChange(state)
-      await sleep(backoff)
+      await sleep(backoff, stopController.signal)
       backoff = Math.min(backoff * 2, 10_000)
     }
   })()
@@ -77,6 +93,7 @@ export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {},
     state,
     stop: () => {
       stopped = true
+      try { stopController.abort() } catch {}
       try { current?.abort() } catch {}
     },
   }
@@ -87,12 +104,21 @@ export function startWorkspaces({ openStream, BASE, cookie, onChange = () => {},
  * Returns whatever the baseline said, and gives up quietly: a filter that cannot
  * be fetched must not stop the list from being shown.
  */
-export async function readWorkspaces({ openStream, BASE, cookie, timeoutMs = 2500 }) {
+export async function readWorkspaces({ openStream, BASE, cookie, authority, timeoutMs = 2500 }) {
   const state = createWorkspaceState()
   const abort = new AbortController()
   const timer = setTimeout(() => { try { abort.abort() } catch {} }, timeoutMs)
+  timer.unref?.()
   try {
-    for await (const frame of openStream({ base: BASE, cookie, endpoint: 'workspace/follow', args: {}, signal: abort.signal })) {
+    const streamOpts = {
+      base: BASE,
+      cookie,
+      ...(authority === undefined ? {} : { authority }),
+      endpoint: 'workspace/follow',
+      args: {},
+      signal: abort.signal,
+    }
+    for await (const frame of openStream(streamOpts)) {
       const changed = state.ingest(frame)
       if (frame?.type === 'baseline' || (changed && state.items.length > 0)) break
     }

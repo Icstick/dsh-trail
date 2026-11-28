@@ -3,12 +3,12 @@
 import { CATEGORIES, LEVELS } from './detail.mjs'
 
 export const COMMANDS = [
-  { name: '/details', description: '按类别调整详细程度（无参时列出六类当前档）' },
+  { name: '/details', description: '按类别调整详细程度（无参时列出九类当前档）' },
   { name: '/steer', description: '进入插话模式：回车把内容插入当前轮，Esc 退出' },
   { name: '/sessions', description: '列出本机会话，便于挑选分屏对象' },
   { name: '/model', description: '查看可选模型；/model <序号> 切换' },
   { name: '/rename', description: '改当前会话的标题：/rename 新标题' },
-  { name: '/new', description: '在指定目录新建会话并开在当前格：/new <目录>' },
+  { name: '/new', description: '选择工作区或指定目录新建会话：/new [工作区序号|目录]' },
   { name: '/archive', description: '把当前会话归档（/unarchive 撤销）' },
   { name: '/workspace', description: '工作区：<序号> 切 · new / rename / delete / up / down' },
   { name: '/queue', description: '看排队；/queue rm|steer|edit <序号>' },
@@ -27,10 +27,13 @@ const CATEGORY_HINTS = {
   error: '错误：line / full',
   attachment: '附件：line / full',
   subagent: '子代理：collapsed / inline',
+  system: '后台系统：hidden / collapsed / full',
+  job: '后台作业：hidden / line / full',
+  approval: '授权审批：hidden / line / full',
 }
 
 /** @returns {{text: string, description: string, replace: string}[]} */
-export function completionFor(input) {
+export function completionFor(input, opts = {}) {
   if (!input.startsWith('/')) return []
   const parts = input.split(/\s+/u)
   const head = parts[0]
@@ -49,11 +52,23 @@ export function completionFor(input) {
         .map(category => ({ text: category, description: CATEGORY_HINTS[category] ?? '', replace: '/details ' + category + ' ' }))
     }
     if (parts.length === 3) {
-      const levels = LEVELS[parts[1]] ?? []
+      const levels = Object.hasOwn(LEVELS, parts[1]) ? LEVELS[parts[1]] : []
       return levels
         .filter(level => level.startsWith(parts[2]))
         .map(level => ({ text: level, description: parts[1] + ' 设为 ' + level, replace: '/details ' + parts[1] + ' ' + level }))
     }
+  }
+
+  if (head === '/new' && parts.length === 2 && Array.isArray(opts?.workspaces) && opts.workspaces.length > 0) {
+    const q = parts[1].toLowerCase()
+    return opts.workspaces
+      .map((ws, idx) => ({ ws, num: String(idx + 1) }))
+      .filter(({ ws, num }) => !q || num.startsWith(q) || String(ws.title ?? '').toLowerCase().includes(q))
+      .map(({ ws, num }) => ({
+        text: num + '. ' + String(ws.title ?? ws.path ?? ''),
+        description: String(ws.path ?? ''),
+        replace: '/new ' + num,
+      }))
   }
   return []
 }

@@ -4,21 +4,207 @@
 /** Terminals cap the payload; past this the sequence is likely dropped. */
 export const MAX_OSC52_BYTES = 48 * 1024
 
+function toText(text) {
+  if (text === null || text === undefined) return ''
+  if (typeof text === 'string') return text
+  try { return String(text) } catch { return '' }
+}
+
+const STATE_TEXT = 0
+const STATE_ESC = 1
+const STATE_ESC_INT = 2
+const STATE_CSI = 3
+const STATE_STRING = 4
+const STATE_ST_MAYBE = 5
+const MAX_CONTROL_BUFFER = 4096
+
+/**
+ * Strip NUL, non-printable C0/DEL/C1 controls, and ECMA-48 escape sequences
+ * while preserving `\t`, `\n`, and `\r` verbatim so copied code retains its
+ * indentation and line endings.
+ *
+ * Escape/string-control buffering is capped at `MAX_CONTROL_BUFFER` (4096)
+ * code units so an unterminated OSC/DCS sequence cannot swallow the rest of
+ * the clipboard payload.
+ */
+function stripClipboardControls(text) {
+  if (!text) return ''
+  if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) return text
+
+  let out = ''
+  let runStart = -1
+  let state = STATE_TEXT
+  let seqLen = 0
+
+  const reset = () => {
+    state = STATE_TEXT
+    seqLen = 0
+  }
+
+  const advanceOrDrop = () => {
+    seqLen += 1
+    if (seqLen >= MAX_CONTROL_BUFFER) reset()
+  }
+
+  const consumeStringChar = (code, index) => {
+    let nextIndex = index
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        nextIndex += 1
+        seqLen += 1
+      }
+    }
+    advanceOrDrop()
+    return nextIndex
+  }
+
+  const flushRun = end => {
+    if (runStart !== -1) {
+      out += text.slice(runStart, end)
+      runStart = -1
+    }
+  }
+
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+
+    if (state === STATE_TEXT) {
+      if (code === 0x1b) {
+        flushRun(i)
+        state = STATE_ESC
+        seqLen = 1
+        continue
+      }
+      if (code === 0x9b) {
+        flushRun(i)
+        state = STATE_CSI
+        seqLen = 1
+        continue
+      }
+      if (code === 0x90 || code === 0x98 || code === 0x9d || code === 0x9e || code === 0x9f) {
+        flushRun(i)
+        state = STATE_STRING
+        seqLen = 1
+        continue
+      }
+      if (code === 0x09 || code === 0x0a || code === 0x0d) {
+        if (runStart === -1) runStart = i
+        continue
+      }
+      if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+        flushRun(i)
+        continue
+      }
+      if (runStart === -1) runStart = i
+      continue
+    }
+
+    if (state === STATE_ESC) {
+      if (code === 0x5b) {
+        state = STATE_CSI
+        advanceOrDrop()
+      } else if (code === 0x5d || code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) {
+        state = STATE_STRING
+        advanceOrDrop()
+      } else if (code >= 0x20 && code <= 0x2f) {
+        state = STATE_ESC_INT
+        advanceOrDrop()
+      } else if (code >= 0x30 && code <= 0x7e) {
+        reset()
+      } else if (code === 0x1b) {
+        seqLen = 1
+      } else {
+        reset()
+        i -= 1
+      }
+      continue
+    }
+
+    if (state === STATE_ESC_INT) {
+      if (code >= 0x20 && code <= 0x2f) {
+        advanceOrDrop()
+      } else if (code >= 0x30 && code <= 0x7e) {
+        reset()
+      } else if (code === 0x1b) {
+        state = STATE_ESC
+        seqLen = 1
+      } else {
+        reset()
+        i -= 1
+      }
+      continue
+    }
+
+    if (state === STATE_CSI) {
+      if (code >= 0x20 && code <= 0x3f) {
+        advanceOrDrop()
+      } else if (code >= 0x40 && code <= 0x7e) {
+        reset()
+      } else if (code === 0x1b) {
+        state = STATE_ESC
+        seqLen = 1
+      } else {
+        reset()
+        i -= 1
+      }
+      continue
+    }
+
+    if (state === STATE_STRING) {
+      if (code === 0x07 || code === 0x9c || code === 0x18 || code === 0x1a) {
+        reset()
+      } else if (code === 0x1b) {
+        state = STATE_ST_MAYBE
+        advanceOrDrop()
+      } else {
+        i = consumeStringChar(code, i)
+      }
+      continue
+    }
+
+    if (state === STATE_ST_MAYBE) {
+      if (code === 0x5c || code === 0x07 || code === 0x9c || code === 0x18 || code === 0x1a) {
+        reset()
+      } else if (code === 0x1b) {
+        advanceOrDrop()
+      } else {
+        state = STATE_STRING
+        i = consumeStringChar(code, i)
+      }
+    }
+  }
+
+  flushRun(text.length)
+  return out
+}
+
 /** The escape sequence itself, base64 of the UTF-8 text. */
 export function osc52(text) {
-  const body = Buffer.from(String(text ?? ''), 'utf8').toString('base64')
+  const body = Buffer.from(toText(text), 'utf8').toString('base64')
   return '\u001b]52;c;' + body + '\u0007'
 }
 
 /**
  * @returns {{ ok: true, bytes: number } | { ok: false, reason: string, bytes?: number }}
  */
-export function copyText(text, { write, limit = MAX_OSC52_BYTES } = {}) {
-  const value = String(text ?? '')
-  const bytes = Buffer.byteLength(value, 'utf8')
+export function copyText(text, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const maxBytes = typeof opts.limit === 'number' && Number.isFinite(opts.limit)
+    ? Math.max(0, opts.limit)
+    : MAX_OSC52_BYTES
+  const value = stripClipboardControls(toText(text))
   if (value.trim() === '') return { ok: false, reason: 'empty' }
-  if (bytes > limit) return { ok: false, reason: 'too-long', bytes }
-  const emit = write ?? (chunk => process.stdout.write(chunk))
-  emit(osc52(value))
+  const bytes = Buffer.byteLength(value, 'utf8')
+  if (bytes > maxBytes) return { ok: false, reason: 'too-long', bytes }
+  if (opts.write !== undefined && typeof opts.write !== 'function') {
+    return { ok: false, reason: 'write-failed' }
+  }
+  const emit = opts.write ?? (chunk => process.stdout.write(chunk))
+  try {
+    emit(osc52(value))
+  } catch {
+    return { ok: false, reason: 'write-failed' }
+  }
   return { ok: true, bytes }
 }

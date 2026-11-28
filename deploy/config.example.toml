@@ -1,0 +1,48 @@
+# dsh-trail 通用配置模板
+base = "http://127.0.0.1:3080"
+
+[[hosts]]
+name = "local"
+base = "http://127.0.0.1:3080"
+
+# 远程：程序自己起 ssh 隧道，退出时收掉（推荐方式）
+# [[hosts]]
+# name = "cloud"
+# base = "http://127.0.0.1:13080"
+# authority = "127.0.0.1:3080"
+# cookie_file = "cookies/cloud.cookie"
+# ssh = "<remote-ssh-alias>"
+# ssh_remote_port = 3080
+# ssh_local_port = 13080
+# 安全边界：非回环地址（非 127.0.0.1 / 127.0.0.0/8 / ::1 / localhost，含 LAN / Tailscale / WireGuard IP）
+# 使用明文 http:/ws: 时默认一律拒发 Cookie 并抛错阻断；仅受控内网测试时显式设为 true 才放行并输出警告
+# allow_insecure = false
+
+# 界面与主题：支持 4 级色彩自动降级，并兼容旧预设名（default / dark / light / mono）
+# 现代预设：midnight / nord-mist / catppuccin-mocha / paper-light / violet-frost / mono
+# theme = "midnight"
+# theme = { preset = "midnight", user = "36", tool = "33" }
+# colorMode = "auto"           # auto / truecolor / 256 / 16 / none
+# syntaxHighlight = true       # 控制可选模块 src/ui/syntax.mjs 代码块关键字着色
+# codeBlockPrefix = true       # 代码块左侧柔和竖轨前缀（false 可获得零前缀纯净复制）
+# sidepanelWorkState = true    # 宽屏右侧栏是否展示 [work-state] 进展摘要
+
+# 分屏前缀键与方向：tmux（Ctrl+B）或 alt；vertical 或 horizontal
+# splitKeys = "tmux"
+# orientation = "vertical"
+
+# 键位覆盖：动作 = 按键规格（写 null / false 解绑）
+# [keybindings]
+# "app:prefix" = "ctrl+t"
+
+# 详细程度：按类别分档（运行期亦可用 /details <类别> <档位> 即时切换）
+# [details]
+# system = "collapsed"      # hidden / collapsed / full（控制 [work-state] 与 [acp:observation] 等后台注入）
+# job = "line"              # hidden / line / full
+# approval = "line"         # hidden / line / full
+# reasoning = "summary"     # hidden / summary / full
+# toolCall = "line"         # hidden / line / full
+# toolResult = "collapsed"  # collapsed / summary / full
+# error = "line"            # line / full
+# attachment = "line"       # line / full
+# subagent = "collapsed"    # collapsed / inline

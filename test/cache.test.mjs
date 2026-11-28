@@ -5,7 +5,19 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { cachePath, encodeFrame, decodeLine, appendFrame, readCache, compact } from '../src/daemon/cache.mjs'
+import {
+  MAX_LINE_BYTES,
+  cachePath,
+  encodeFrame,
+  decodeLine,
+  appendFrame,
+  readCache,
+  compact,
+  compactAsync,
+  scanCacheSync,
+  createCacheWriter,
+} from '../src/daemon/cache.mjs'
+import { cacheDigest } from '../src/daemon/digest.mjs'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'trail-cache-'))
 
@@ -95,5 +107,189 @@ test('compaction of a single snapshot keeps it and writes nothing', () => {
 
 test('compaction does not mistake a missing file for an empty one', () => {
   assert.deepEqual(compact(cachePath(tmp(), 'never-written')), { kept: 0, dropped: 0, missing: true })
+})
+
+test('UT-SEC-13: decodeLine rejects arrays, non-object frame, invalid at, and >16 MiB lines', () => {
+  assert.equal(decodeLine('[]'), null)
+  assert.equal(decodeLine('{"v":1,"type":"event"}'), null)
+  assert.equal(decodeLine('{"v":1,"type":"event","frame":"str"}'), null)
+  assert.equal(decodeLine('{"v":1,"type":"event","frame":[]}'), null)
+  assert.equal(decodeLine('{"v":1,"type":"","frame":{}}'), null)
+
+  const badAt = decodeLine('{"v":1,"at":null,"type":"event","frame":{"event":{"seq":1}}}')
+  assert.equal(badAt.at, 0)
+
+  const overBuf = Buffer.alloc(MAX_LINE_BYTES + 1, 0x61)
+  assert.equal(decodeLine(overBuf), null)
+  const overStr = 'a'.repeat(MAX_LINE_BYTES + 1)
+  assert.equal(decodeLine(overStr), null)
+})
+
+test('UT-SEC-05: cache files enforce 0o700 dir and 0o600 file permissions on POSIX', () => {
+  const base = tmp()
+  const sub = path.join(base, 'caches')
+  const file = cachePath(sub, 'perm-session')
+  appendFrame(file, { type: 'snapshot', cursor: 1 }, 10)
+  appendFrame(file, { type: 'snapshot', cursor: 2 }, 20)
+  const res = compact(file)
+  assert.deepEqual(res, { kept: 1, dropped: 1, missing: false })
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(sub).mode & 0o777, 0o700)
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  }
+  const leftovers = fs.readdirSync(sub).filter(name => name.includes('.tmp'))
+  assert.deepEqual(leftovers, [])
+})
+
+test('UT-SEC-13: oversized >16 MiB line is skipped by scanCacheSync, readCache, compact, and compactAsync', async () => {
+  const dir = tmp()
+  const file = cachePath(dir, 'oversized')
+  appendFrame(file, { type: 'snapshot', cursor: 1 }, 10)
+  appendFrame(file, { type: 'event', event: { seq: 2 } }, 20)
+
+  const huge = Buffer.alloc(MAX_LINE_BYTES + 64, 0x78)
+  const fd = fs.openSync(file, 'a')
+  try {
+    fs.writeSync(fd, huge)
+    fs.writeSync(fd, Buffer.from('\n', 'utf8'))
+  } finally {
+    fs.closeSync(fd)
+  }
+
+  appendFrame(file, { type: 'snapshot', cursor: 5 }, 30)
+  appendFrame(file, { type: 'event', event: { seq: 6 } }, 40)
+
+  const seen = []
+  const scan = scanCacheSync(file, entry => seen.push(entry))
+  assert.equal(scan.missing, false)
+  assert.equal(scan.total, 4)
+  assert.equal(scan.bad, 1)
+
+  const readRes = readCache(file)
+  assert.equal(readRes.bad, 1)
+  assert.equal(readRes.frames.length, 4)
+
+  const compactRes = compact(file)
+  assert.deepEqual(compactRes, { kept: 2, dropped: 2, missing: false })
+  const afterSync = readCache(file)
+  assert.equal(afterSync.bad, 0)
+  assert.deepEqual(afterSync.frames.map(e => e.type), ['snapshot', 'event'])
+
+  // Also verify compactAsync on a fresh multi-snapshot file
+  const asyncFile = cachePath(dir, 'oversized-async')
+  appendFrame(asyncFile, { type: 'snapshot', cursor: 1 }, 10)
+  const fd2 = fs.openSync(asyncFile, 'a')
+  try {
+    fs.writeSync(fd2, huge)
+    fs.writeSync(fd2, Buffer.from('\n', 'utf8'))
+  } finally {
+    fs.closeSync(fd2)
+  }
+  appendFrame(asyncFile, { type: 'snapshot', cursor: 9 }, 50)
+  const asyncRes = await compactAsync(asyncFile)
+  assert.deepEqual(asyncRes, { kept: 1, dropped: 1, missing: false })
+  const afterAsync = readCache(asyncFile)
+  assert.equal(afterAsync.bad, 0)
+  assert.equal(afterAsync.frames[0].frame.cursor, 9)
+})
+
+test('UT-SEC-13: createCacheWriter lazy-opens, repairs missing newline, compacts cleanly, and closes fd', async () => {
+  const dir = tmp()
+  const file = cachePath(dir, 'writer-session')
+  const writer = createCacheWriter(file)
+
+  // Invalid frame without type must not open/create file
+  const invalid = await writer.append({ noType: true })
+  assert.equal(invalid, null)
+  assert.equal(fs.existsSync(file), false)
+
+  // Seed torn line without trailing newline
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(file, '{"v":1,"at":1,"type":"ev')
+
+  await writer.append({ type: 'snapshot', cursor: 1 }, 10)
+  await writer.append({ type: 'event', event: { seq: 2 } }, 20)
+  await writer.append({ type: 'snapshot', cursor: 3 }, 30)
+  await writer.flush()
+
+  // Compact closes handle before renaming and next append reopens cleanly
+  const compacted = await writer.compact()
+  assert.deepEqual(compacted, { kept: 1, dropped: 2, missing: false })
+
+  await writer.append({ type: 'event', event: { seq: 4 } }, 40)
+  await writer.close()
+  await writer.close() // idempotent
+
+  const { frames, bad } = readCache(file)
+  assert.equal(bad, 0)
+  assert.deepEqual(frames.map(e => e.type), ['snapshot', 'event'])
+  assert.equal(frames[0].frame.cursor, 3)
+  assert.equal(frames[1].frame.event.seq, 4)
+})
+
+test('UT-SEC-13: cacheDigest validates positive finite timestamps in streaming scan', () => {
+  const dir = tmp()
+  const file = cachePath(dir, 'digest-edge')
+  appendFrame(file, { type: 'event', event: { seq: 1, type: 'turn/start' } }, 0)
+  assert.equal(cacheDigest(file, 1000), null)
+
+  appendFrame(file, { type: 'event', event: { seq: 2, type: 'tool/call' } }, 500)
+  const d = cacheDigest(file, 1500)
+  assert.deepEqual(d, {
+    first: 500,
+    last: 500,
+    age: 1000,
+    frames: 2,
+    turns: 1,
+    tools: 1,
+    failures: 0,
+  })
+})
+
+test('UT-SEC-13: compact and compactAsync drop garbage and oversized prefix before the first valid snapshot', async () => {
+  const dir = tmp()
+  const huge = Buffer.alloc(MAX_LINE_BYTES + 64, 0x78)
+
+  const syncFile = cachePath(dir, 'prefix-sync')
+  fs.mkdirSync(dir, { recursive: true })
+  const fd1 = fs.openSync(syncFile, 'w')
+  try {
+    fs.writeSync(fd1, Buffer.from('corrupt-prefix-line\n', 'utf8'))
+    fs.writeSync(fd1, huge)
+    fs.writeSync(fd1, Buffer.from('\n', 'utf8'))
+  } finally {
+    fs.closeSync(fd1)
+  }
+  appendFrame(syncFile, { type: 'snapshot', cursor: 11 }, 10)
+  appendFrame(syncFile, { type: 'event', event: { seq: 12 } }, 20)
+
+  assert.equal(readCache(syncFile).bad, 2)
+  const syncRes = compact(syncFile)
+  assert.deepEqual(syncRes, { kept: 2, dropped: 0, missing: false })
+  const afterSync = readCache(syncFile)
+  assert.equal(afterSync.bad, 0)
+  assert.deepEqual(afterSync.frames.map(e => e.type), ['snapshot', 'event'])
+  assert.equal(afterSync.frames[0].frame.cursor, 11)
+
+  const asyncFile = cachePath(dir, 'prefix-async')
+  const fd2 = fs.openSync(asyncFile, 'w')
+  try {
+    fs.writeSync(fd2, Buffer.from('torn-prefix', 'utf8'))
+    fs.writeSync(fd2, Buffer.from('\n', 'utf8'))
+    fs.writeSync(fd2, huge)
+    fs.writeSync(fd2, Buffer.from('\n', 'utf8'))
+  } finally {
+    fs.closeSync(fd2)
+  }
+  appendFrame(asyncFile, { type: 'snapshot', cursor: 21 }, 30)
+  appendFrame(asyncFile, { type: 'event', event: { seq: 22 } }, 40)
+
+  assert.equal(readCache(asyncFile).bad, 2)
+  const asyncRes = await compactAsync(asyncFile)
+  assert.deepEqual(asyncRes, { kept: 2, dropped: 0, missing: false })
+  const afterAsync = readCache(asyncFile)
+  assert.equal(afterAsync.bad, 0)
+  assert.deepEqual(afterAsync.frames.map(e => e.type), ['snapshot', 'event'])
+  assert.equal(afterAsync.frames[0].frame.cursor, 21)
 })
 

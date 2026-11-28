@@ -107,4 +107,70 @@ test('an empty replacement cancels the edit without touching the Host', async ()
   await actions.submit()
   assert.equal(calls.length, 0)
   assert.equal(ui.editing, null)
+  assert.equal(ui.cursor, 0)
+})
+
+test('submit keeps ui.cursor synchronized on completion, clear, and failed-send restore', async () => {
+  const ui = {
+    input: '/st',
+    cursor: 3,
+    completions: [{ text: '/steer', replace: '/steer ' }],
+    completionIndex: 0,
+    steer: false,
+  }
+  const extra = { note: '', running: false, queueSize: 0 }
+  const actions = createActions({
+    rpc: async () => { throw new Error('boom\x1b]0;bad\x07\n' + '👨\u200d👩\u200d👧'.repeat(30)) },
+    ui,
+    panes: [{ sessionId: 'session-1', extra, refreshQueue: async () => {} }],
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    noteTimer: () => {}, redraw: () => {}, restore: () => {}, openInPane: () => () => {},
+    get focus() { return 0 }, get state() { return {} }, get extra() { return extra },
+  })
+  await actions.submit()
+  assert.equal(ui.steer, true)
+  assert.equal(ui.input, '')
+  assert.equal(ui.cursor, 0)
+
+  ui.input = 'hello 世界'
+  ui.cursor = 8
+  await actions.submit()
+  assert.equal(ui.input, 'hello 世界')
+  assert.equal(ui.cursor, 'hello 世界'.length)
+  assert.equal(ui.steer, false)
+  assert.equal(extra.note.includes('\x1b'), false)
+  assert.equal(extra.note.includes('\n'), false)
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(extra.note), false)
+})
+
+test('toast is used when provided and targetPane is captured before prompt RPC', async () => {
+  const ui = { input: 'go', cursor: 2, completions: [], completionIndex: 0, steer: false }
+  let focus = 0
+  const refreshed = []
+  const toasts = []
+  const panes = [
+    { sessionId: 's-0', extra: { note: '', running: true, queueSize: 0 }, refreshQueue: async () => { refreshed.push(0) } },
+    { sessionId: 's-1', extra: { note: '', running: false, queueSize: 0 }, refreshQueue: async () => { refreshed.push(1) } },
+  ]
+  const actions = createActions({
+    rpc: async () => {
+      // Focus changes mid-RPC; queue refresh and note should still reflect pane 0!
+      focus = 1
+      return { accepted: true }
+    },
+    ui,
+    panes,
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    toast: { show: (text, opts) => toasts.push({ text, opts }) },
+    noteTimer: () => {}, redraw: () => {}, restore: () => {}, openInPane: () => () => {},
+    get focus() { return focus },
+    get state() { return {} },
+    get extra() { return panes[focus].extra },
+  })
+
+  await actions.submit()
+  assert.deepEqual(refreshed, [0])
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].text, '已排队')
+  assert.equal(toasts[0].opts.level, 'success')
 })

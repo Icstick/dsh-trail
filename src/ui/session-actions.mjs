@@ -2,11 +2,35 @@
 // and the status note; those arrive through a context whose focus/state/extra
 // are getters so they always reflect the current pane.
 import { randomUUID } from 'node:crypto'
+import { stripTerminalControls } from '../render/sanitize.mjs'
+import { clipFlat } from './width.mjs'
 import { runCommand } from './commands-run.mjs'
 import { applyCompletion } from './commands.mjs'
 
 export function createActions(ctx) {
   const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq } = ctx
+
+  const setInput = value => {
+    const next = String(value ?? '')
+    ui.input = next
+    ui.cursor = next.length
+  }
+
+  const showNote = (text, level = 'info') => {
+    if (ctx.toast?.show) {
+      ctx.toast.show(text, { level, paneIndex: ctx.focus })
+    } else {
+      ctx.extra.note = text
+      noteTimer?.()
+    }
+  }
+
+  const formatErr = error =>
+    clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 50)
+
+  const exitHandler = typeof ctx.onExit === 'function'
+    ? ctx.onExit
+    : (typeof ctx.exit === 'function' ? ctx.exit : () => { restore?.(); process.exit(0) })
 
   const submit = async () => {
     // Enter while editing a queued item replaces that item instead of sending a
@@ -15,83 +39,91 @@ export function createActions(ctx) {
       const { itemId } = ui.editing
       const replacement = ui.input.trim()
       ui.editing = null
-      ui.input = ''
+      setInput('')
       if (replacement) {
         try {
           await rpc('session/updateQueue', { request: {
             sessionId: panes[ctx.focus].sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text: replacement }] },
           } })
-          ctx.extra.note = '已改写排队项'
+          showNote('已改写排队项', 'success')
         } catch (error) {
-          const message = String(error?.message ?? error)
+          const rawMsg = String(error?.message ?? error)
           // A queued item can start running while the panel is open; by the time
           // the replacement is typed the identity is gone.
-          ctx.extra.note = /queue-item-not-found/.test(message)
-            ? '这条已经不在队列里了（大概已经开始跑了）'
-            : '改写失败：' + message.slice(0, 50)
+          if (/queue-item-not-found/.test(rawMsg)) {
+            showNote('这条已经不在队列里了（大概已经开始跑了）', 'warn')
+          } else {
+            showNote('改写失败：' + formatErr(error), 'error')
+          }
         }
+      } else if (!ctx.toast?.show) {
+        noteTimer?.()
       }
-      noteTimer(); redraw(); return
+      redraw(); return
     }
     // Enter on an open command list picks what the cursor is on and runs it,
     // rather than submitting whatever half-typed text is in the box.
     if (ui.completions.length > 0) {
       const picked = ui.completions[ui.completionIndex]
       const completed = picked ? applyCompletion(ui.input, picked) : null
-      ui.input = completed ?? ui.input
+      setInput(completed ?? ui.input)
       ui.completions = []
       ui.completionIndex = 0
     }
     const raw = ui.input.trim()
     if (!raw) return
-    ui.input = ''
+    setInput('')
     ui.completions = []
     let text = raw
     let mode = ui.steer ? 'steer' : 'queue'
     if (raw === '/steer') {
       ui.steer = true
-      ctx.extra.note = '插话模式：回车插入当前轮，Esc 退出'
-      noteTimer(); redraw(); return
+      showNote('插话模式：回车插入当前轮，Esc 退出', 'info')
+      redraw(); return
     }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
     if (await runCommand(text, {
       state: ctx.state, details, rpc, ui, extra: ctx.extra, noteTimer, redraw,
+      toast: ctx.toast,
+      syntaxHighlight: ctx.syntaxHighlight,
+      codeBlockPrefix: ctx.codeBlockPrefix,
       sessionId: panes[ctx.focus].sessionId,
       workspaces, keymap, jumpToSeq,
       // Commands that produce a Session (fork) open it in the pane they came from.
       openInPane: nextId => openInPane(panes[ctx.focus])(nextId),
-      // /quit has to end the process. Restoring the terminal alone left a live
-      // process holding the Host connection with nowhere to type.
-      exit: () => { restore(); process.exit(0) },
+      exit: exitHandler,
+      onExit: exitHandler,
     })) return
     if (mode === 'steer') ui.steer = false
     redraw()
+    const targetPane = panes[ctx.focus]
+    const targetSessionId = targetPane.sessionId
+    const targetExtra = targetPane.extra
     try {
       const receipt = await rpc('session/prompt', { request: {
-        sessionId: panes[ctx.focus].sessionId, requestId: randomUUID(), mode, content: [{ type: 'text', text }],
+        sessionId: targetSessionId, requestId: randomUUID(), mode, content: [{ type: 'text', text }],
       } })
-      ctx.extra.note = mode === 'steer' ? '已插话' : (ctx.extra.running ? '已排队' : '已发送')
-      void panes[ctx.focus].refreshQueue()
-      if (receipt && receipt.accepted === false) ctx.extra.note = 'Host 未接受'
+      void targetPane.refreshQueue()
+      if (receipt && receipt.accepted === false) showNote('Host 未接受', 'warn')
+      else showNote(mode === 'steer' ? '已插话' : (targetExtra.running ? '已排队' : '已发送'), 'success')
     } catch (error) {
       // Put the draft back so a failed send does not cost the text. Anything the
       // user typed since is kept: only an empty composer is restored into.
-      if (!ui.input) ui.input = raw
-      ctx.extra.note = '发送失败：' + String(error.message).slice(0, 60)
+      if (!ui.input) setInput(raw)
+      showNote('发送失败：' + formatErr(error), 'error')
     }
-    noteTimer()
     redraw()
   }
 
   const cancel = async () => {
-    if (!ctx.extra.running) { ctx.extra.note = '当前没有在跑的回合'; noteTimer(); redraw(); return }
+    if (!ctx.extra.running) { showNote('当前没有在跑的回合', 'info'); redraw(); return }
     try {
       await rpc('session/cancel', { request: { sessionId: panes[ctx.focus].sessionId } })
-      ctx.extra.note = '已请求取消'
+      showNote('已请求取消', 'info')
     } catch (error) {
-      ctx.extra.note = '取消失败：' + String(error.message).slice(0, 50)
+      showNote('取消失败：' + formatErr(error), 'error')
     }
-    noteTimer(); redraw()
+    redraw()
   }
 
   return { submit, cancel }

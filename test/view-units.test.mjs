@@ -38,12 +38,12 @@ const stripAnsi = text => String(text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 
 const GOLDEN = [
   '',
-  '\u001b[36m▎ ❯ 先看下 src/main.mjs\u001b[0m',
+  '\u001b[36m▎ 先看下 src/main.mjs\u001b[0m',
   '',
   '\u001b[90m  ' + S.reasoning + ' 先确认 import\u001b[0m',
-  '\u001b[1m\u001b[37m  结论\u001b[0m',
+  '\u001b[1;37m  结论\u001b[0m',
   '\u001b[37m  跑得通\u001b[0m',
-  '\u001b[33m  ' + S.tool + ' read · src/main.mjs\u001b[0m',
+  '\u001b[33m  ' + S.tool + '  read · src/main.mjs\u001b[0m',
   '\u001b[2m  ↳ 2 行结果已折叠（/details toolResult summary 展开）  500ms\u001b[0m',
   '\u001b[35m  ⧗ pwsh · npm test\u001b[0m',
   '\u001b[35m  ⧗ pwsh 完成 · npm test\u001b[0m',
@@ -103,7 +103,6 @@ test('folding an empty unit or an unknown id changes nothing', () => {
   assert.deepEqual(buildUnits(state, { ...options, folded: new Set(['e1']) })[0].lines, [])
 })
 
-
 test('the anchored unit is marked on its first line only', () => {
   const units = buildUnits(fixture(), { ...options, anchor: 'e2' })
   const anchored = units.find(unit => unit.id === 'e2')
@@ -115,4 +114,22 @@ test('the anchored unit is marked on its first line only', () => {
 
 test('an anchor that does not exist leaves the transcript alone', () => {
   assert.deepEqual(buildLines(fixture(), { ...options, anchor: 'nope' }), GOLDEN)
+})
+
+test('6-key details object falls back cleanly to system/job/approval defaults', () => {
+  const state = {
+    events: [{
+      seq: 1,
+      type: 'agent/inbox/spliced',
+      data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: ship it' }] }] },
+    }],
+    header: null,
+    projections: {},
+    hasMore: false,
+    streaming: new Map(),
+  }
+  const units = buildUnits(state, options)
+  assert.equal(units[0].kind, 'system')
+  assert.equal(units[0].lines.length, 1)
+  assert.ok(stripAnsi(units[0].lines[0]).includes('状态快照'))
 })

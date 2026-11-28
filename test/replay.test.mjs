@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { appendFrame, cachePath } from '../src/daemon/cache.mjs'
+import { MAX_LINE_BYTES, appendFrame, cachePath } from '../src/daemon/cache.mjs'
 import { readReplayFrames, withReplay } from '../src/daemon/replay.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 
@@ -127,7 +127,9 @@ test('replayed frames fold into a store without duplicating a seq', async () => 
     records: [{ event: { seq: 1 } }, { event: { seq: 2 } }],
   })
   for (const seq of [3, 4, 5]) appendFrame(file, { type: 'event', event: { seq } })
-  const follow = async function* () {
+  const seen = []
+  const follow = async function* (options) {
+    seen.push(options)
     for (const seq of [3, 4, 5]) yield { type: 'event', event: { seq } }
   }
   const state = createSessionState()
@@ -137,5 +139,86 @@ test('replayed frames fold into a store without duplicating a seq', async () => 
   const seqs = state.events.map(event => event.seq)
   assert.deepEqual(seqs, [1, 2, 3, 4, 5])
   assert.equal(new Set(seqs).size, seqs.length)
-  assert.equal(state.cursor, 2)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].throughSeq, 2)
+  assert.equal(state.openCursor, 2)
+  assert.equal(state.cursor, 5)
+})
+
+test('UT-SEC-13: replay skips oversized lines and handles non-numeric snapshot cursor safely', () => {
+  const dir = tmp()
+  const file = cachePath(dir, 'session-oversized-replay')
+  appendFrame(file, { type: 'snapshot', cursor: 'bad-cursor', records: [] })
+  const fd = fs.openSync(file, 'a')
+  try {
+    fs.writeSync(fd, Buffer.alloc(MAX_LINE_BYTES + 16, 0x7a))
+    fs.writeSync(fd, Buffer.from('\n', 'utf8'))
+  } finally {
+    fs.closeSync(fd)
+  }
+  appendFrame(file, { type: 'event', event: { seq: 8 } })
+  const { frames, bad, missing, cursor } = readReplayFrames(file)
+  assert.equal(missing, false)
+  assert.equal(bad, 1)
+  assert.equal(cursor, null)
+  assert.deepEqual(frames.map(entry => entry.type), ['snapshot', 'event'])
+})
+
+test('withReplay overlap after canTrim eviction does not re-append older seqs at tail and preserves loadOlder prepend', async () => {
+  const dir = tmp()
+  try {
+    const file = cachePath(dir, 'session-trim-replay')
+    const snapshotRecords = []
+    for (let seq = 1; seq <= 50; seq += 1) {
+      snapshotRecords.push({ event: { seq, type: 'user/message', data: {} } })
+    }
+    appendFrame(file, {
+      type: 'snapshot',
+      cursor: 50,
+      hasMore: false,
+      header: { id: 'session-trim-replay' },
+      records: snapshotRecords,
+    })
+    for (let seq = 51; seq <= 110; seq += 1) {
+      appendFrame(file, { type: 'event', event: { seq, type: 'user/message', data: {} } })
+    }
+
+    const followCalls = []
+    const follow = async function* (options) {
+      followCalls.push(options)
+      const start = (options.throughSeq ?? 0) + 1
+      for (let seq = start; seq <= 65; seq += 1) {
+        yield { type: 'event', event: { seq, type: 'user/message', data: {} } }
+      }
+    }
+
+    const state = createSessionState({ maxEvents: 40 })
+    const stream = withReplay({ follow, cacheRoot: dir })
+    for await (const frame of stream({ sessionId: 'session-trim-replay', maxMessages: 200, throughSeq: null })) {
+      state.ingest(frame, { canTrim: true, maxEvents: 40 })
+    }
+
+    assert.equal(followCalls.length, 1)
+    assert.equal(followCalls[0].throughSeq, 50)
+    assert.equal(state.hasMore, true)
+    assert.equal(state.cursor, 110)
+
+    const seqs = state.events.map(event => event.seq)
+    const expected = Array.from({ length: 40 }, (_, index) => index + 71)
+    assert.deepEqual(seqs, expected)
+
+    // loadOlder() / prepend(1..70) must still re-insert the evicted records cleanly.
+    const olderRecords = Array.from({ length: 70 }, (_, index) => ({
+      seq: index + 1,
+      type: 'user/message',
+      data: {},
+    }))
+    const prepended = state.prepend(olderRecords)
+    assert.equal(prepended, 70)
+    const allSeqs = state.events.map(event => event.seq)
+    assert.deepEqual(allSeqs, Array.from({ length: 110 }, (_, index) => index + 1))
+    assert.equal(new Set(allSeqs).size, 110)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

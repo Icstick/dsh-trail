@@ -4,22 +4,24 @@
 // sent when the follow started. Only the last snapshot matters: it is a complete
 // state, so replaying the ones before it would refold the same events and fire
 // the same side effects (a queue refresh per snapshot) for nothing.
-import { cachePath, readCache } from './cache.mjs'
+import { cachePath, scanCacheSync } from './cache.mjs'
 
 /**
  * Frames worth replaying, oldest first, and the cursor they were taken at.
+ * Retains only the active [last snapshot .. EOF] window in memory.
  * `missing` means the writer never ran; that is not an error, it is a reader
  * with nothing to catch up on.
  */
 export function readReplayFrames(file) {
-  const { frames, bad, missing } = readCache(file)
-  if (missing || frames.length === 0) return { frames: [], bad, missing, cursor: null }
-  let start = 0
-  for (let index = frames.length - 1; index >= 0; index -= 1) {
-    if (frames[index].type === 'snapshot') { start = index; break }
-  }
-  const window = frames.slice(start)
-  const cursor = window[0].type === 'snapshot' && typeof window[0].frame.cursor === 'number'
+  let window = []
+  let total = 0
+  const { bad, missing } = scanCacheSync(file, entry => {
+    total += 1
+    if (entry.type === 'snapshot') window = [entry]
+    else window.push(entry)
+  })
+  if (missing || total === 0) return { frames: [], bad, missing, cursor: null }
+  const cursor = window[0]?.type === 'snapshot' && typeof window[0].frame.cursor === 'number'
     ? window[0].frame.cursor
     : null
   return { frames: window, bad, missing: false, cursor }

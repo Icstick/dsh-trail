@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.dsh-trail.serve</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/dsh-trail</string>
+    <string>serve</string>
+    <string>--recent</string>
+    <string>5</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Restart only on non-zero exit so an explicit stop stays stopped -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- Replace __USER__ with your macOS username and pre-create ~/Library/Logs/dsh-trail (0700) -->
+  <key>StandardOutPath</key>
+  <string>/Users/__USER__/Library/Logs/dsh-trail/serve.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/__USER__/Library/Logs/dsh-trail/serve.err.log</string>
+</dict>
+</plist>

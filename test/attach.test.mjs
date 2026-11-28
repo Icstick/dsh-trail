@@ -1,0 +1,223 @@
+// Offline unit tests for src/connect/attach.mjs: auto-probe rules, dynamic authority
+// rebinding, honest disconnected/auth_failed/connected verification, switchHost, and bootLocalHost.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createConnectionManager, shouldAutoProbe } from '../src/connect/attach.mjs'
+
+test('shouldAutoProbe enables default loopback and skips explicit overrides or env disable', () => {
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', env: {} }), true)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://localhost:2830', env: {} }), true)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://[::1]:3080', env: {} }), true)
+
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', explicitProbe: true }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', baseFromEnv: 'http://127.0.0.1:9' }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', hostName: 'local' }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', bootProfile: 'headless' }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', hostEntry: { ssh: 'cloud' } }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', cookieFile: '/tmp/c' }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://127.0.0.1:3080', env: { DSH_TRAIL_AUTO_PROBE: '0' } }), false)
+  assert.equal(shouldAutoProbe({ resolvedBase: 'http://192.168.1.2:3080', env: {} }), false)
+})
+
+test('auto-probe discovers a running Host on another port and signs cookies for discovered authority', async () => {
+  const signedAuthorities = []
+  let probeAllCalled = 0
+
+  const conn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [] },
+    hostEntry: { name: 'local', base: 'http://127.0.0.1:3080', authority: 'stale:1234', allow_insecure: false },
+    base: 'http://127.0.0.1:3080',
+    allowUnauthenticated: true,
+    deps: {
+      looksLikeHost: async target => target === 'http://127.0.0.1:51234',
+      probeHost: async () => {
+        probeAllCalled += 1
+        return 'http://127.0.0.1:51234'
+      },
+      signCookie: authority => {
+        signedAuthorities.push(authority)
+        return `dsh-auth-mock=cookie-for-${authority}`
+      },
+      createRpc: ({ base, authority, cookie }) => async method => {
+        assert.equal(base, 'http://127.0.0.1:51234')
+        assert.equal(authority, '127.0.0.1:51234')
+        assert.equal(cookie, 'dsh-auth-mock=cookie-for-127.0.0.1:51234')
+        if (method === 'session/list') {
+          return {
+            items: [
+              { sessionId: 'session-sub', origin: 'subagent', updatedAt: 300, title: 'sub' },
+              { sessionId: 'session-main', running: true, updatedAt: 200, cwd: '/app', title: 'Main Task' },
+            ],
+          }
+        }
+        return {}
+      },
+    },
+  })
+
+  await conn.init()
+  assert.equal(probeAllCalled, 1)
+  assert.equal(conn.base, 'http://127.0.0.1:51234')
+  assert.equal(conn.authority, '127.0.0.1:51234')
+  assert.deepEqual(signedAuthorities, ['127.0.0.1:51234'])
+
+  const status = await conn.checkStatus()
+  assert.equal(status.status, 'connected')
+  assert.equal(status.sourceLabel, '自动发现')
+  assert.equal(status.totalCount, 2)
+  assert.equal(status.runningCount, 1)
+  assert.equal(status.recentSession.id, 'session-main')
+})
+
+test('fast-path skips full port scan when default 3080 answers directly', async () => {
+  let probeAllCalled = 0
+  const conn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [] },
+    base: 'http://127.0.0.1:3080',
+    deps: {
+      looksLikeHost: async target => target === 'http://127.0.0.1:3080',
+      probeHost: async () => { probeAllCalled += 1; return null },
+      signCookie: authority => `cookie-${authority}`,
+      createRpc: () => async () => ({ items: [] }),
+      openStream: async function* () {
+        yield {
+          type: 'baseline',
+          value: {
+            items: [{ workspaceId: 'ws-1', title: 'Space', path: '/work/space', sessionIds: ['s1', 's2'] }],
+            archivedSessionIds: ['s2'],
+          },
+        }
+      },
+    },
+  })
+
+  await conn.init()
+  assert.equal(probeAllCalled, 0)
+  assert.equal(conn.base, 'http://127.0.0.1:3080')
+  const st = await conn.checkStatus()
+  assert.equal(st.status, 'connected')
+  assert.equal(st.totalCount, 0)
+  assert.deepEqual(st.workspaces, [{
+    workspaceId: 'ws-1',
+    title: 'Space',
+    path: '/work/space',
+    shortPath: 'work/space',
+    sessionCount: 1,
+  }])
+})
+
+test('checkStatus honestly reports disconnected and auth_failed states instead of pretending attached', async () => {
+  // Case 1: Missing .credentials.yaml with Host offline -> disconnected
+  const offConn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [] },
+    base: 'http://127.0.0.1:3080',
+    allowUnauthenticated: true,
+    deps: {
+      looksLikeHost: async () => false,
+      probeHost: async () => null,
+      signCookie: () => { throw new Error('no credentials') },
+      credentialsFile: () => '/tmp/missing/.credentials.yaml',
+      createRpc: () => async () => { throw new Error('should not rpc without cookie') },
+    },
+  })
+  await offConn.init()
+  const offSt = await offConn.checkStatus()
+  assert.equal(offSt.status, 'disconnected')
+  assert.match(offSt.error, /未检测到运行中的 DSH Host/)
+
+  // Case 2: Port answers looksLikeHost but .credentials.yaml missing -> auth_failed
+  const noCredConn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [] },
+    base: 'http://127.0.0.1:3080',
+    allowUnauthenticated: true,
+    deps: {
+      looksLikeHost: async () => true,
+      signCookie: () => { throw new Error('no credentials') },
+      credentialsFile: () => '/tmp/missing/.credentials.yaml',
+      createRpc: () => async () => ({ items: [] }),
+    },
+  })
+  await noCredConn.init()
+  const noCredSt = await noCredConn.checkStatus()
+  assert.equal(noCredSt.status, 'auth_failed')
+  assert.match(noCredSt.error, /未找到本地凭据/)
+
+  // Case 3: Host responds HTTP 401 on session/list (web profile) -> auth_failed
+  const web401Conn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [] },
+    base: 'http://127.0.0.1:3080',
+    allowUnauthenticated: true,
+    deps: {
+      looksLikeHost: async () => true,
+      signCookie: () => 'cookie-1',
+      createRpc: () => async () => { throw new Error('HTTP 401 unauthorized') },
+    },
+  })
+  await web401Conn.init()
+  const webSt = await web401Conn.checkStatus()
+  assert.equal(webSt.status, 'auth_failed')
+  assert.match(webSt.error, /401/)
+})
+
+test('interactive reprobe, switchHost, connectCustomBase, and bootLocalHost rebind live targets cleanly', async () => {
+  let probeReturn = null
+  const tunnelStops = []
+  const liveBases = new Set(['http://127.0.0.1:59999', 'http://127.0.0.1:13080', 'http://127.0.0.1:4444'])
+
+  const conn = createConnectionManager({
+    config: {
+      base: 'http://127.0.0.1:3080',
+      hosts: [
+        { name: 'local', base: 'http://127.0.0.1:3080' },
+        { name: 'remote', base: 'http://127.0.0.1:13080', ssh: 'cloud', ssh_remote_port: 3080 },
+      ],
+    },
+    base: 'http://127.0.0.1:3080',
+    allowUnauthenticated: true,
+    deps: {
+      looksLikeHost: async target => liveBases.has(target),
+      probeHost: async cands => {
+        if (Array.isArray(cands)) return liveBases.has(cands[0]) ? cands[0] : null
+        return probeReturn
+      },
+      signCookie: auth => 'cookie-' + auth,
+      createTunnel: ({ ssh }) => ({ ready: Promise.resolve(), stop: () => tunnelStops.push(ssh) }),
+      bootHost: ({ profile, port }) => ({
+        pid: 4242,
+        describe: () => `dsh --profile ${profile} --port ${port}`,
+        ready: async () => { liveBases.add('http://127.0.0.1:3080'); return true },
+        launchUrl: async () => 'http://127.0.0.1:3080/?token=abc',
+      }),
+      cookieFromLaunch: async () => 'dsh-auth-launch=ok',
+      createRpc: ({ base, cookie }) => async () => {
+        if (!liveBases.has(base)) throw new Error('connect ECONNREFUSED')
+        return { items: [{ sessionId: `s-on-${base}-${cookie}`, title: 'Active', updatedAt: 10 }] }
+      },
+    },
+  })
+
+  await conn.init()
+  assert.equal((await conn.checkStatus()).status, 'disconnected')
+
+  // Later, user opens DSH desktop on random port 59999 and presses `r`
+  probeReturn = 'http://127.0.0.1:59999'
+  const reprobed = await conn.reprobe()
+  assert.equal(reprobed.status, 'connected')
+  assert.equal(conn.base, 'http://127.0.0.1:59999')
+
+  // Switch to SSH tunnel host, then switch to manual URL -> previous tunnel is stopped
+  const swRemote = await conn.switchHost('remote')
+  assert.equal(swRemote.status, 'connected')
+  assert.equal(conn.base, 'http://127.0.0.1:13080')
+
+  await assert.rejects(() => conn.connectCustomBase('http://192.168.1.50:3080'), /allow_insecure/)
+  const manual = await conn.connectCustomBase('127.0.0.1:4444')
+  assert.equal(manual.status, 'connected')
+  assert.equal(conn.base, 'http://127.0.0.1:4444')
+  assert.deepEqual(tunnelStops, ['cloud'])
+
+  // bootLocalHost exchanges launch cookie cleanly
+  const booted = await conn.bootLocalHost({ profile: 'web', port: 3080 })
+  assert.equal(booted.status, 'connected')
+  assert.equal(conn.cookie, 'dsh-auth-launch=ok')
+})

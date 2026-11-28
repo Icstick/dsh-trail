@@ -1,0 +1,233 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { renderCard, cardDimensions } from '../src/ui/card.mjs'
+import { createToast } from '../src/ui/toast.mjs'
+import { createPendingLayer } from '../src/ui/pending-layer.mjs'
+import { createPending } from '../src/session/pending.mjs'
+import { createLayers } from '../src/ui/layers.mjs'
+import { openList, createListLayer } from '../src/ui/list-layer.mjs'
+import { Screen } from '../src/ui/screen.mjs'
+import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
+import { S } from '../src/render/symbols.mjs'
+
+const palette = paletteOf(createTheme('midnight', { capability: 'ansi256' }), 'ansi256')
+
+test('renderCard draws rounded borders with outer/inner margins, wraps, and sanitizes header/hint', () => {
+  const { outerMargin, cardWidth, innerWidth } = cardDimensions(50, 84)
+  assert.equal(outerMargin, 1)
+  assert.equal(cardWidth, 48)
+  assert.equal(innerWidth, 44)
+
+  const lines = renderCard({
+    title: '审批\x1b[31m\x07标题',
+    badge: '#call_1\x1b]0;x\x07',
+    rows: ['这是一段超长的测试内容需要按照内框宽度安全折行并且不能超出右边框'],
+    hint: 'y 允许 · \x1b[2KEsc 退出',
+    width: 50,
+    palette,
+  })
+  assert.ok(stripAnsi(lines[0]).startsWith(' \u256d\u2500 审批标题'))
+  assert.ok(stripAnsi(lines[0]).includes('#call_1'))
+  assert.ok(stripAnsi(lines[lines.length - 1]).startsWith(' \u2570\u2500 y 允许'))
+  for (const line of lines) {
+    assert.ok(visibleWidth(line) <= 50, 'overflow: ' + visibleWidth(line))
+    assert.equal(/\x1b\]0;/.test(line), false)
+    assert.equal(/\x1b\[2K/.test(line), false)
+  }
+})
+
+test('createToast replaces timers cleanly, unrefs timer, clears per-pane, and renders single-line pill', async () => {
+  let redraws = 0
+  const toast = createToast(() => { redraws += 1 })
+  const first = toast.show('first\x1b]0;bad\x07', { level: 'info', durationMs: 40, paneIndex: 0 })
+  assert.equal(first.text, 'first')
+  const second = toast.show('已复制 128B', { level: 'success', durationMs: 80, paneIndex: 1 })
+  assert.equal(second.text, '已复制 128B')
+  assert.equal(redraws, 2)
+
+  // Waiting past first timer (50ms) does NOT clear second timer (80ms)
+  await new Promise(resolve => setTimeout(resolve, 45))
+  assert.equal(toast.current()?.text, '已复制 128B')
+
+  const pill = toast.render(60, palette)
+  assert.ok(pill)
+  assert.equal(pill.includes('\n'), false)
+  assert.equal(stripAnsi(pill).includes('\u256d'), false, 'no 3-row box')
+  assert.ok(stripAnsi(pill).includes('\u2713 已复制 128B'))
+  assert.ok(visibleWidth(pill) <= 60)
+
+  // clearForPane ignores mismatched paneIndex and clears matching paneIndex
+  assert.equal(toast.clearForPane(0), false)
+  assert.equal(toast.current()?.text, '已复制 128B')
+  assert.equal(toast.clearForPane(1), true)
+  assert.equal(toast.current(), null)
+
+  // error level uses S.error with U+FE0E
+  toast.show('boom', { level: 'error', durationMs: 0 })
+  const errPill = toast.render(60, palette)
+  assert.ok(errPill.includes(S.error))
+  toast.dispose()
+})
+
+test('createPendingLayer renders approval & question cards with callId/pane badges and gates keys on empty composer', () => {
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-1',
+    agentId: 'session-12345678abcd',
+    event: 'approval/request',
+    request: {
+      toolName: '\x1b[31mrun_code\x1b[0m',
+      reason: '需要写入路径\x1b]0;evil\x07',
+      callId: 'Wjdx9Zc',
+      destructive: true,
+    },
+  })
+  const ui = { input: 'drafting reply' }
+  const settled = []
+  const layer = createPendingLayer({
+    pending,
+    ui,
+    panes: [{ sessionId: 'session-12345678abcd' }, { sessionId: 'session-other' }],
+    onSettle: outcome => settled.push(outcome),
+    isSplit: () => true,
+  })
+  assert.equal(layer.id, 'pending')
+  assert.equal(layer.priority, 30)
+
+  const lines = layer.lines({ width: 80, palette })
+  const plain = lines.map(stripAnsi).join('\n')
+  assert.ok(plain.includes('\u256d\u2500'))
+  assert.ok(plain.includes('[授权] run_code'))
+  assert.ok(plain.includes('窗格 1/2'))
+  assert.ok(plain.includes('#Wjdx9Zc'))
+  assert.ok(lines[0].includes(palette.error), 'destructive approval uses error border')
+  assert.equal(/\x1b\]0;/.test(lines.join('\n')), false)
+
+  // While composer is non-empty, y/n/Ctrl+C are NOT hijacked; Esc still defers to 'next'
+  assert.equal(layer.handleKey('y'), false)
+  assert.equal(layer.handleKey('n'), false)
+  assert.equal(layer.handleKey('\u0003'), false)
+  assert.equal(layer.handleKey('\u001b'), true)
+  assert.deepEqual(settled.pop(), { kind: 'next' })
+
+  // When composer is empty, y/n and Ctrl+C work
+  ui.input = ''
+  assert.equal(layer.handleKey('y'), true)
+  assert.deepEqual(settled.pop(), { kind: 'result', value: 'allowed-once' })
+  assert.equal(layer.handleKey('\u0003'), true)
+  assert.deepEqual(settled.pop(), { kind: 'next' })
+
+  // Switch to question card
+  pending.remove('ev-1')
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-2',
+    agentId: 'session-12345678abcd',
+    event: 'user-questions/request',
+    request: {
+      questions: [{
+        id: 'q1',
+        question: '选哪一个？',
+        options: [{ label: '方案A' }, { label: '方案B' }],
+      }],
+    },
+  })
+  const qLines = layer.lines({ width: 80, palette })
+  assert.ok(qLines[0].includes(palette.accent), 'question card uses accent border')
+  assert.equal(layer.handleKey('2'), true)
+  assert.equal(pending.first.selected.has('方案B'), true)
+  assert.equal(layer.handleKey('\r'), true)
+  assert.deepEqual(settled.pop(), { kind: 'result', value: { answers: [{ id: 'q1', selected: ['方案B'] }] } })
+})
+
+test('layers + list-layer + pending-layer + completion route keys top-down and Screen.layerRows preserves bottom layers', () => {
+  const ui = { input: '', completions: [{ text: '/help', description: 'help' }], list: null }
+  openList(ui, { title: '列表', rows: [{ label: 'A' }, { label: 'B' }] })
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-3',
+    agentId: 's1',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'ok' },
+  })
+
+  const layers = createLayers()
+  const compSeen = []
+  layers.push({
+    id: 'completion',
+    priority: 40,
+    lines: () => ['── 补全 1-1/1 ──', ' ▸ /help'],
+    handleKey: k => {
+      if (k === '\u001b[B' && ui.completions.length > 0) { compSeen.push(k); return true }
+      return false
+    },
+  })
+  layers.push(createListLayer(ui))
+  layers.push(createPendingLayer({ pending, ui, settlePending: () => {} }))
+
+  // Draw order: list (20) -> pending (30) -> completion (40)
+  assert.deepEqual(layers.entries({ width: 70 }).map(e => e.id), ['list', 'pending', 'completion'])
+
+  // Down arrow goes to completion first, not list!
+  assert.equal(layers.handleKey('\u001b[B', {}), true)
+  assert.deepEqual(compSeen, ['\u001b[B'])
+  assert.equal(ui.list.index, 0)
+
+  // Screen.layerRows keeps completion & pending intact when height is tight
+  const screen = new Screen({ columns: 70, rows: 14, write() {} })
+  const entries = layers.entries({ width: 70, palette })
+  const rows = screen.layerRows(entries, 70, 14, 3, 0) // cap = 9
+  const text = rows.map(stripAnsi).join('\n')
+  assert.ok(text.includes('/help'), 'completion preserved')
+  assert.ok(text.includes('[授权] bash'), 'pending preserved')
+})
+
+test('renderCard splits embedded newlines cleanly and closes unclosed OSC 8 without SGR', () => {
+  const lines = renderCard({
+    title: 'T',
+    rows: ['first\nsecond\r\nthird', '\x1b]8;;https://example.com\x07click'],
+    width: 24,
+    palette: null,
+  })
+  for (const line of lines) {
+    assert.equal(line.includes('\n'), false, 'raw newline inside card row: ' + JSON.stringify(line))
+    assert.equal(line.includes('\r'), false, 'raw CR inside card row: ' + JSON.stringify(line))
+    assert.ok(visibleWidth(line) <= 24)
+  }
+  const plain = lines.map(stripAnsi).join('\n')
+  assert.ok(plain.includes('first') && plain.includes('second') && plain.includes('third'))
+  const linkRow = lines.find(l => l.includes('https://example.com'))
+  assert.ok(linkRow.includes('\x1b]8;;\x07'), 'OSC 8 closed inside card row: ' + JSON.stringify(linkRow))
+})
+
+test('pending-layer does not falsely match pane 1 when agentId and sessionId are missing', () => {
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-missing-agent',
+    event: 'approval/request',
+    request: { toolName: 't', reason: 'r' },
+  })
+  const layer = createPendingLayer({
+    pending,
+    ui: { input: '' },
+    panes: [{}, { sessionId: 's2' }],
+    isSplit: () => true,
+  })
+  const plain = layer.lines({ width: 60 }).map(stripAnsi).join('\n')
+  assert.equal(plain.includes('窗格 1/2'), false, 'must not match empty sessionId with missing agentId: ' + plain)
+})
+
+test('toast.render strictly obeys narrow widths < 10 down to width=1', () => {
+  const toast = createToast()
+  toast.show('非常长的提示消息测试内容', { level: 'error', durationMs: 0 })
+  for (let w = 1; w <= 12; w += 1) {
+    const out = toast.render(w, palette)
+    assert.ok(visibleWidth(out) <= w, `width=${w} overflowed: vw=${visibleWidth(out)} out=${JSON.stringify(out)}`)
+  }
+  toast.dispose()
+})

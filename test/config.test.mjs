@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { parse } from 'smol-toml'
 
 // config.mjs reads the environment at import time, so each case imports a fresh
 // copy by busting the module cache with a query string.
@@ -10,6 +12,8 @@ const load = async () => {
   url.search = '?t=' + Math.random()
   return import(url.href)
 }
+
+const sandbox = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-cfg-'))
 
 test('the default config path lives under ~/.dsh-trail', async () => {
   delete process.env.DSH_TRAIL_CONFIG
@@ -42,4 +46,153 @@ test('the new name wins when both are set', async () => {
   assert.equal(config.CONFIG_FILE, 'C:\\tmp\\new.toml')
   delete process.env.DSH_TRAIL_CONFIG
   delete process.env.DSH_TUI_CONFIG
+})
+
+test('loadConfig returns defaults when file does not exist and validates full Phase 2 schema when present', async () => {
+  const dir = sandbox()
+  const missing = path.join(dir, 'missing.toml')
+  const configMod = await load()
+
+  const defaults = configMod.loadConfig(missing)
+  assert.equal(defaults.base, 'http://127.0.0.1:3080')
+  assert.equal(defaults.theme, 'midnight')
+  assert.equal(defaults.colorMode, 'auto')
+  assert.equal(defaults.syntaxHighlight, true)
+  assert.equal(defaults.codeBlockPrefix, true)
+  assert.equal(defaults.sidepanelWorkState, true)
+  assert.deepEqual(defaults.hosts, [])
+
+  const fullFile = path.join(dir, 'full.toml')
+  fs.writeFileSync(fullFile, [
+    'base = "http://127.0.0.1:2830"',
+    'splitKeys = "alt"',
+    'orientation = "horizontal"',
+    'theme = "violet-frost"',
+    'colorMode = "256"',
+    'syntaxHighlight = false',
+    'codeBlockPrefix = false',
+    'sidepanelWorkState = false',
+    '',
+    '[[hosts]]',
+    'name = "lan"',
+    'base = "http://192.168.1.10:3080"',
+    'authority = "127.0.0.1:3080"',
+    'cookie_file = "cookies/lan.cookie"',
+    'allow_insecure = true',
+    '',
+    '[[hosts]]',
+    'name = "tunnel"',
+    'base = "http://127.0.0.1:13080"',
+    'ssh = "cloud-box"',
+    'ssh_local_port = 13080',
+    'ssh_remote_port = 3080',
+    '',
+    '[details]',
+    'system = "hidden"',
+    'job = "full"',
+    'approval = "line"',
+    'reasoning = "full"',
+    '',
+    '[keybindings]',
+    '"app:prefix" = "ctrl+t"',
+    '"app:cancel" = false',
+  ].join('\n'))
+
+  const loaded = configMod.loadConfig(fullFile)
+  assert.equal(loaded.splitKeys, 'alt')
+  assert.equal(loaded.orientation, 'horizontal')
+  assert.equal(loaded.theme, 'violet-frost')
+  assert.equal(loaded.colorMode, 'ansi256')
+  assert.equal(loaded.syntaxHighlight, false)
+  assert.equal(loaded.codeBlockPrefix, false)
+  assert.equal(loaded.sidepanelWorkState, false)
+  assert.equal(loaded.hosts.length, 2)
+  assert.equal(loaded.hosts[0].allow_insecure, true)
+  assert.equal(loaded.hosts[1].allow_insecure, false)
+  assert.equal(loaded.details.system, 'hidden')
+  assert.equal(loaded.details.job, 'full')
+  assert.equal(loaded.details.approval, 'line')
+  assert.equal(loaded.keybindings['app:prefix'], 'ctrl+t')
+  assert.equal(loaded.keybindings['app:cancel'], false)
+})
+
+test('loadConfig rejects oversized config and invalid schema values', async () => {
+  const dir = sandbox()
+  const configMod = await load()
+
+  const bigFile = path.join(dir, 'big.toml')
+  fs.writeFileSync(bigFile, '# ' + 'x'.repeat(configMod.MAX_CONFIG_BYTES + 100) + '\n')
+  assert.throws(() => configMod.loadConfig(bigFile), /exceeds 262144 bytes/)
+
+  const badCases = [
+    ['invalid base protocol', 'base = "ftp://127.0.0.1:21"\n'],
+    ['invalid host name control chars', '[[hosts]]\nname = "bad\\u001b]2;title\\u0007host"\n'],
+    ['invalid ssh leading dash', '[[hosts]]\nname = "a"\nssh = "-oProxyCommand=evil"\n'],
+    ['invalid ssh whitespace', '[[hosts]]\nname = "a"\nssh = "host name"\n'],
+    ['invalid ssh_local_port', '[[hosts]]\nname = "a"\nssh_local_port = 70000\n'],
+    ['invalid allow_insecure type', '[[hosts]]\nname = "a"\nallow_insecure = "yes"\n'],
+    ['unknown theme preset', 'theme = "unknown-theme"\n'],
+    ['invalid theme SGR', 'theme = { user = "not-sgr" }\n'],
+    ['invalid colorMode', 'colorMode = "rainbow"\n'],
+    ['non-boolean syntaxHighlight', 'syntaxHighlight = "true"\n'],
+    ['invalid details category', '[details]\nbogus = "full"\n'],
+    ['invalid details level', '[details]\nsystem = "summary"\n'],
+    ['invalid keybinding', '[keybindings]\n"app:prefix" = "not-a-valid-key-spec"\n'],
+    ['invalid splitKeys', 'splitKeys = "emacs"\n'],
+    ['invalid orientation', 'orientation = "diagonal"\n'],
+  ]
+
+  for (const [label, toml] of badCases) {
+    assert.throws(() => configMod.parseConfigText(toml, 'test.toml'), /config:/, label)
+  }
+})
+
+test('resolveHost and cookiePathFor handle defaults, names, and safe tilde expansion', async () => {
+  const configMod = await load()
+  const cfg = configMod.parseConfigText([
+    'base = "http://127.0.0.1:2830"',
+    '[[hosts]]',
+    'name = "local"',
+    '[[hosts]]',
+    'name = "remote"',
+    'base = "http://127.0.0.1:13080"',
+    'allow_insecure = true',
+  ].join('\n'))
+
+  const first = configMod.resolveHost(cfg, undefined)
+  assert.equal(first.name, 'local')
+  assert.equal(first.base, 'http://127.0.0.1:2830')
+  assert.equal(first.allow_insecure, false)
+
+  const second = configMod.resolveHost(cfg, 'remote')
+  assert.equal(second.allow_insecure, true)
+
+  assert.throws(() => configMod.resolveHost(cfg, 'missing'), /no host named "missing"/)
+
+  assert.equal(configMod.cookiePathFor(null), undefined)
+  assert.equal(configMod.cookiePathFor({}), undefined)
+  assert.equal(configMod.cookiePathFor({ cookie_file: '~' }), os.homedir())
+  assert.equal(configMod.cookiePathFor({ cookie_file: '~/cookies/a' }), path.join(os.homedir(), 'cookies/a'))
+  assert.equal(configMod.cookiePathFor({ cookie_file: '~\\cookies\\a' }), path.join(os.homedir(), 'cookies\\a'))
+  assert.equal(
+    configMod.cookiePathFor({ cookie_file: '~other/x' }),
+    path.join(configMod.CONFIG_DIR, '~other/x'),
+    '~other/x must NOT expand to current user homedir',
+  )
+})
+
+test('sampleConfig produces valid TOML accepted by smol-toml and validateConfig', async () => {
+  const configMod = await load()
+  const text = configMod.sampleConfig()
+  const parsed = parse(text)
+  assert.equal(parsed.base, 'http://127.0.0.1:3080')
+  assert.equal(parsed.hosts[0].name, 'local')
+  const validated = configMod.parseConfigText(text, 'sample.toml')
+  assert.equal(validated.hosts.length, 1)
+  assert.match(text, /allow_insecure = false/)
+  assert.match(text, /violet-frost/)
+  assert.match(text, /catppuccin-mocha/)
+  assert.match(text, /codeBlockPrefix/)
+  assert.match(text, /sidepanelWorkState/)
+  assert.match(text, /system = "collapsed"/)
 })

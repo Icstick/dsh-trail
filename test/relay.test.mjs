@@ -19,9 +19,16 @@ const settle = async () => {
   for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve))
 }
 const until = async (predicate, label) => {
-  for (let attempt = 0; attempt < 1000; attempt += 1) {
+  const deadline = Date.now() + 2000
+  let attempt = 0
+  while (Date.now() < deadline) {
     if (predicate()) return
-    await new Promise(resolve => setImmediate(resolve))
+    attempt += 1
+    if (attempt <= 25) {
+      await new Promise(resolve => setImmediate(resolve))
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 2))
+    }
   }
   throw new Error('timed out waiting for ' + label)
 }
@@ -303,4 +310,174 @@ test('a fresh snapshot replaces the cached one instead of stacking up', async ()
     { type: 'snapshot', cursor: 3, records: [] },
     { type: 'event', event: { seq: 4 } },
   ])
+})
+
+test('UT-SEC-11: stop() aborts default backoff sleep immediately without waiting 10s', async () => {
+  const dir = tmp()
+  const file = cacheFile(dir)
+  let calls = 0
+  const follow = async function* () {
+    calls += 1
+    throw Object.assign(new Error('dropped'), { code: 'E_WAIT' })
+  }
+  const relay = createRelay({ sessionId: 'session-abort-sleep', follow, file, maxBackoff: 10_000, log: () => {} })
+  const startedAt = Date.now()
+  const donePromise = relay.start()
+  await until(() => calls >= 1, 'first failure before long sleep')
+  await settle()
+  relay.stop()
+  const summary = await donePromise
+  const elapsed = Date.now() - startedAt
+  assert.ok(elapsed < 1000, 'stop should abort sleep immediately, took ' + elapsed + 'ms')
+  assert.equal(summary.gaveUp, false)
+  assert.equal(relay.gaveUp, false)
+})
+
+test('UT-SEC-13: transient EBUSY retries and isolates disk errors from Host repeated failure counter', async () => {
+  const dir = tmp()
+  const file = cacheFile(dir)
+  const writtenFrames = []
+  let ebusyRemaining = 2
+  const mockWriter = {
+    async append(frame) {
+      if (ebusyRemaining > 0) {
+        ebusyRemaining -= 1
+        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+      }
+      writtenFrames.push(frame)
+      return file
+    },
+    async compact() { return { kept: writtenFrames.length, dropped: 0, missing: false } },
+    async close() {},
+  }
+  let relay
+  const follow = async function* () {
+    yield { type: 'event', event: { seq: 1 } }
+    relay.stop()
+  }
+  relay = createRelay({
+    sessionId: 'session-ebusy-recover',
+    follow,
+    file,
+    writer: mockWriter,
+    wait: async () => {},
+    log: () => {},
+  })
+  const summary = await relay.start()
+  assert.equal(summary.gaveUp, false)
+  assert.equal(relay.failures, 0)
+  assert.equal(writtenFrames.length, 1)
+})
+
+test('UT-SEC-13: persistent disk errors respect maxDiskFailures and never trigger premature Host give-up', async () => {
+  const dir = tmp()
+  const file = cacheFile(dir)
+  const logs = []
+  let closeCalls = 0
+  const mockWriter = {
+    async append() {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    },
+    async compact() { return { kept: 0, dropped: 0, missing: true } },
+    async close() { closeCalls += 1 },
+  }
+  const follow = async function* () {
+    yield { type: 'event', event: { seq: 1 } }
+  }
+  const relay = createRelay({
+    sessionId: 'session-enospc',
+    follow,
+    file,
+    writer: mockWriter,
+    maxDiskFailures: 3,
+    wait: async () => {},
+    log: line => logs.push(line),
+  })
+  const summary = await relay.start()
+  assert.equal(summary.gaveUp, true)
+  assert.equal(relay.gaveUp, true)
+  assert.equal(relay.failures, 0)
+  assert.equal(closeCalls, 1)
+  assert.ok(logs.some(line => line.includes('3 disk write failures (ENOSPC)')))
+})
+
+test('UT-SEC-13: compact error during snapshot is logged as warning without counting as Host failure', async () => {
+  const dir = tmp()
+  const file = cacheFile(dir)
+  const logs = []
+  let relay
+  const mockWriter = {
+    async append() { return file },
+    async compact() { throw Object.assign(new Error('locked'), { code: 'EBUSY' }) },
+    async close() {},
+  }
+  const follow = async function* () {
+    yield { type: 'snapshot', cursor: 9, records: [] }
+    relay.stop()
+  }
+  relay = createRelay({
+    sessionId: 'session-compact-warn',
+    follow,
+    file,
+    writer: mockWriter,
+    wait: async () => {},
+    log: line => logs.push(line),
+  })
+  const summary = await relay.start()
+  assert.equal(summary.gaveUp, false)
+  assert.equal(summary.written, 1)
+  assert.equal(relay.failures, 0)
+  assert.ok(logs.some(line => line.includes('cache compact failed')))
+})
+
+test('UT-SEC-11: relay resets consecutive refusal counter on stream progress and only gives up after 5 zero-progress refusals', async () => {
+  // Phase 1: 6 attempts that each yield a frame before ECONNRESET must NOT trigger gaveUp.
+  const dir1 = tmp()
+  const file1 = cacheFile(dir1)
+  let attempts1 = 0
+  let relay1
+  const follow1 = async function* () {
+    attempts1 += 1
+    yield { type: 'event', event: { seq: attempts1 } }
+    if (attempts1 >= 6) {
+      relay1.stop()
+      return
+    }
+    throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+  }
+  relay1 = createRelay({
+    sessionId: 'session-progress-reset',
+    follow: follow1,
+    file: file1,
+    wait: async () => {},
+    log: () => {},
+  })
+  const summary1 = await relay1.start()
+  assert.equal(summary1.gaveUp, false)
+  assert.equal(summary1.written, 6)
+  assert.equal(summary1.failures, 5)
+
+  // Phase 2: progress for 3 attempts (3rd closes cleanly), then 5 consecutive zero-progress ECONNRESETs triggers gaveUp.
+  const dir2 = tmp()
+  const file2 = cacheFile(dir2)
+  let attempts2 = 0
+  const follow2 = async function* () {
+    attempts2 += 1
+    if (attempts2 <= 3) {
+      yield { type: 'event', event: { seq: attempts2 } }
+      if (attempts2 === 3) return
+    }
+    throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+  }
+  const relay2 = createRelay({
+    sessionId: 'session-progress-then-giveup',
+    follow: follow2,
+    file: file2,
+    wait: async () => {},
+    log: () => {},
+  })
+  const summary2 = await relay2.start()
+  assert.equal(summary2.gaveUp, true)
+  assert.equal(summary2.written, 3)
+  assert.equal(summary2.failures, 7)
 })

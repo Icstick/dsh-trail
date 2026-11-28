@@ -2,9 +2,41 @@
 // Split out of commands-run when that file passed 500 lines.
 import { shortCwd } from '../render/text.mjs'
 import { openList, closeList } from './list-layer.mjs'
+import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
+import { stripTerminalControls } from '../render/sanitize.mjs'
+
+const cleanInline = value =>
+  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
+
+const localFormatNoteError = (prefix, error, maxCols = 60) => {
+  const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
+  const cleanPrefix = stripTerminalControls(String(prefix ?? ''), { preserveNewlines: false })
+    .replace(/\s+/gu, ' ')
+    .trimStart()
+  const cleanMsg = cleanInline(raw)
+  if (!Number.isFinite(maxCols) || maxCols <= 0) return cleanPrefix + cleanMsg
+  const budget = maxCols - visibleWidth(cleanPrefix)
+  if (budget <= 0) return clipWithEllipsis(cleanPrefix + cleanMsg, maxCols)
+  return cleanPrefix + (cleanMsg ? clipWithEllipsis(cleanMsg, budget) : '')
+}
+
+const localNotifyNote = (ctx, message, { level = 'info', durationMs } = {}) => {
+  const clean = cleanInline(message)
+  if (typeof ctx?.toast?.show === 'function') {
+    const opts = { level, paneIndex: ctx.paneIndex ?? null }
+    if (durationMs !== undefined) opts.durationMs = durationMs
+    ctx.toast.show(clean, opts)
+    return clean
+  }
+  if (ctx?.extra) ctx.extra.note = clean
+  ctx?.noteTimer?.()
+  return clean
+}
 
 export async function runWorkspace(text, ctx) {
-  const { rpc, ui, extra, noteTimer, redraw, openInPane, workspaces } = ctx
+  const { rpc, ui, noteTimer, redraw, openInPane, workspaces } = ctx
+  const fmtError = ctx.formatNoteError ?? localFormatNoteError
+  const notify = ctx.notifyNote ?? localNotifyNote
   const registry = workspaces?.state
 
     if (text === '/workspace' || text.startsWith('/workspace ')) {
@@ -25,17 +57,17 @@ export async function runWorkspace(text, ctx) {
             .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
           if (inWorkspace.length > 0) {
             openInPane(inWorkspace[0].sessionId)
-            extra.note = '已切到 ' + item.title + ' · ' + shortCwd(item.path)
+            notify(ctx, '已切到 ' + clipFlat(item.title ?? '', 40) + ' · ' + shortCwd(item.path), { level: 'info' })
           } else {
             const created = await rpc('session/create', { request: { workspaceId: item.workspaceId } })
             if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
             openInPane(created.sessionId)
-            extra.note = '在 ' + item.title + ' 里新建了会话'
+            notify(ctx, '在 ' + clipFlat(item.title ?? '', 40) + ' 里新建了会话', { level: 'success' })
           }
         } catch (error) {
-          extra.note = '打开工作区失败：' + String(error?.message ?? error).slice(0, 60)
+          notify(ctx, fmtError('打开工作区失败：', error, 60), { level: 'error' })
         }
-        noteTimer(); redraw()
+        redraw()
       }
       const showWorkspaceList = (index = 0) => {
         ui.popupOverride = null
@@ -45,7 +77,7 @@ export async function runWorkspace(text, ctx) {
           const total = item.sessionIds?.length ?? 0
           const archived = (item.sessionIds ?? []).filter(id => registry.isArchived(id)).length
           return {
-            label: item.title + '  ' + shortCwd(item.path) + '  ' +
+            label: cleanInline(item.title) + '  ' + shortCwd(item.path) + '  ' +
               (total - archived) + ' 个会话' + (archived ? ' · ' + archived + ' 归档' : ''),
             onEnter: () => switchTo(item),
           }
@@ -61,64 +93,74 @@ export async function runWorkspace(text, ctx) {
       // new / rename / delete work on the registry itself, so they run before the
       // "nothing here yet" guard: creating the first workspace has to be possible.
       if (args === 'new' || args.startsWith('new ')) {
-        const path = args.slice(3).trim()
-        if (!path) {
-          extra.note = '用法：/workspace new <目录>'
+        const targetPath = args.slice(3).trim()
+        if (!targetPath) {
+          notify(ctx, '用法：/workspace new <目录>', { level: 'warn' })
         } else {
           try {
-            const value = await rpc('workspace/create', { request: { path } })
+            const value = await rpc('workspace/create', { request: { path: targetPath } })
             const workspace = value?.workspace
-            extra.note = (value?.created ? '已建工作区：' : '这个目录已经在册：') + (workspace?.title ?? shortCwd(path))
+            const titleText = workspace?.title ? clipFlat(workspace.title, 40) : shortCwd(targetPath)
+            notify(ctx, (value?.created ? '已建工作区：' : '这个目录已经在册：') + titleText, { level: 'success' })
           } catch (error) {
-            extra.note = '建工作区失败：' + String(error?.message ?? error).slice(0, 60)
+            notify(ctx, fmtError('建工作区失败：', error, 60), { level: 'error' })
           }
         }
         // A panel that is already open must show the change, not the old rows.
         if (ui.list) showWorkspaceList(ui.list.index)
-        noteTimer(); redraw(); return true
+        redraw(); return true
       }
 
       if (args === 'rename' || args.startsWith('rename ')) {
         const match = /^rename\s+(\d+)\s+(.+)$/u.exec(args)
         const chosen = match ? pick(match[1]) : null
         if (!chosen) {
-          extra.note = '用法：/workspace rename <序号> <新标题>'
+          notify(ctx, '用法：/workspace rename <序号> <新标题>', { level: 'warn' })
         } else {
+          const newTitle = cleanInline(match[2])
           try {
-            await rpc('workspace/rename', { request: { workspaceId: chosen.workspaceId, title: match[2].trim() } })
-            extra.note = '已改名：' + match[2].trim()
+            await rpc('workspace/rename', { request: { workspaceId: chosen.workspaceId, title: newTitle } })
+            notify(ctx, '已改名：' + clipFlat(newTitle, 40), { level: 'success' })
           } catch (error) {
-            extra.note = '改名失败：' + String(error?.message ?? error).slice(0, 60)
+            notify(ctx, fmtError('改名失败：', error, 60), { level: 'error' })
           }
         }
         // A panel that is already open must show the change, not the old rows.
         if (ui.list) showWorkspaceList(ui.list.index)
-        noteTimer(); redraw(); return true
+        redraw(); return true
       }
 
       if (args === 'delete' || args.startsWith('delete ')) {
         const match = /^delete\s+(\d+)(\s+yes)?$/u.exec(args)
         const chosen = match ? pick(match[1]) : null
         if (!chosen) {
-          extra.note = '用法：/workspace delete <序号> yes'
+          notify(ctx, '用法：/workspace delete <序号> yes', { level: 'warn' })
         } else if (!match[2]) {
           // Deleting a workspace is not undoable from here, so the first ask only
           // names what is at stake and does nothing.
           // The Host keeps files and Sessions and drops only the registration, so
           // say that here: "delete a workspace" sounds like it takes Sessions with it.
-          extra.note = '「' + chosen.title + '」（' + chosen.path + ' · ' +
-            (chosen.sessionIds?.length ?? 0) + ' 个会话）只是取消分组，会话和文件都留着。确认请再敲：/workspace delete ' + match[1] + ' yes'
+          notify(
+            ctx,
+            '「' + clipFlat(chosen.title ?? '', 30) + '」（' + cleanInline(chosen.path) + ' · ' +
+              (chosen.sessionIds?.length ?? 0) + ' 个会话）只是取消分组，会话和文件都留着。确认请再敲：/workspace delete ' + match[1] + ' yes',
+            { level: 'warn' },
+          )
         } else {
           try {
             await rpc('workspace/delete', { request: { workspaceId: chosen.workspaceId } })
-            extra.note = '已取消分组：' + chosen.title + '（' + (chosen.sessionIds?.length ?? 0) + ' 个会话仍在，只是不再分组）'
+            notify(
+              ctx,
+              '已取消分组：' + clipFlat(chosen.title ?? '', 30) + '（' + (chosen.sessionIds?.length ?? 0) + ' 个会话仍在，只是不再分组）',
+              { level: 'info' },
+            )
           } catch (error) {
-            extra.note = '删除失败：' + String(error?.message ?? error).slice(0, 60)
+            notify(ctx, fmtError('删除失败：', error, 60), { level: 'error' })
           }
         }
         // A panel that is already open must show the change, not the old rows.
         if (ui.list) showWorkspaceList(ui.list.index)
-        noteTimer(); redraw(); return true
+        redraw(); return true
       }
 
       if (args === 'up' || args === 'down' || args.startsWith('up ') || args.startsWith('down ')) {
@@ -126,9 +168,9 @@ export async function runWorkspace(text, ctx) {
         const here = pick(indexText)
         const anchor = verb === 'up' ? items[Number(indexText) - 2] : items[Number(indexText)]
         if (!here) {
-          extra.note = '用法：/workspace up|down <序号>'
+          notify(ctx, '用法：/workspace up|down <序号>', { level: 'warn' })
         } else if (!anchor) {
-          extra.note = verb === 'up' ? '它已经在最上面了' : '它已经在最下面了'
+          notify(ctx, verb === 'up' ? '它已经在最上面了' : '它已经在最下面了', { level: 'info' })
         } else {
           try {
             // insertBefore(a, b) puts a in front of b. Moving up means putting this
@@ -136,27 +178,28 @@ export async function runWorkspace(text, ctx) {
             await rpc('workspace/insertBefore', { request: verb === 'up'
               ? { workspaceId: here.workspaceId, beforeWorkspaceId: anchor.workspaceId }
               : { workspaceId: anchor.workspaceId, beforeWorkspaceId: here.workspaceId } })
-            extra.note = '已' + (verb === 'up' ? '上移' : '下移') + '：' + here.title
+            notify(ctx, '已' + (verb === 'up' ? '上移' : '下移') + '：' + clipFlat(here.title ?? '', 40), { level: 'info' })
           } catch (error) {
-            extra.note = '排序失败：' + String(error?.message ?? error).slice(0, 60)
+            notify(ctx, fmtError('排序失败：', error, 60), { level: 'error' })
           }
         }
         if (ui.list) showWorkspaceList(ui.list.index)
-        noteTimer(); redraw(); return true
+        redraw(); return true
       }
 
       if (items.length === 0) {
-        extra.note = '还没有工作区：/workspace new <目录> 建一个，或者用 /new <目录> 直接开会话'
-        noteTimer(); redraw(); return true
+        notify(ctx, '还没有工作区：/workspace new <目录> 建一个，或者用 /new <目录> 直接开会话', { level: 'info' })
+        redraw(); return true
       }
       if (!args) {
         showWorkspaceList()
-        noteTimer(); redraw(); return true
+        if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+        redraw(); return true
       }
       const chosen = pick(args)
       if (!chosen) {
-        extra.note = '没有第 ' + args + ' 个工作区'
-        noteTimer(); redraw(); return true
+        notify(ctx, '没有第 ' + clipFlat(args, 20) + ' 个工作区', { level: 'warn' })
+        redraw(); return true
       }
       await switchTo(chosen)
       return true

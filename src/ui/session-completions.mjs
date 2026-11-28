@@ -1,9 +1,12 @@
-// Completion for the composer: `@` paths and `/` commands. The view only asks
-// for a refresh; what belongs in the list lives here.
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
+// Completion for the composer: `@` file/directory mentions (Host RPC `fileReferences/list`
+// with local workspace fallback) and `/` commands.
 import { completionFor } from './commands.mjs'
+import {
+  extractAtMention,
+  isExplicitOsPath,
+  listLocalFileCandidates,
+  buildCompletionItemsFromCandidates,
+} from './file-reference.mjs'
 
 /** The `@token` at the end of the composer, or null when there is not one. */
 export function trailingFileToken(input) {
@@ -12,39 +15,64 @@ export function trailingFileToken(input) {
   return { prefix: input.slice(0, match.index + match[1].length), raw: match[2] }
 }
 
-export function createCompletions(ui) {
-  /** `@` paths: list the current directory (and its subdirectories) matching the tail. */
-  const fileCompletions = raw => {
-    const expanded = raw.startsWith('~') ? path.join(os.homedir(), raw.slice(1)) : raw
-    const dir = expanded.endsWith('/') || expanded.endsWith('\\') || expanded === '' ? (expanded || '.') : path.dirname(expanded)
-    const stem = expanded.endsWith('/') || expanded.endsWith('\\') || expanded === '' ? '' : path.basename(expanded)
-    try {
-      return fs.readdirSync(dir, { withFileTypes: true })
-        .filter(entry => entry.name.toLowerCase().startsWith(stem.toLowerCase()))
-        .slice(0, 12)
-        .map(entry => {
-          const joined = path.join(dir, entry.name)
-          const shown = joined.startsWith(os.homedir()) ? '~' + joined.slice(os.homedir().length) : joined
-          return {
-            text: entry.name + (entry.isDirectory() ? '/' : ''),
-            description: entry.isDirectory() ? '目录' : '文件',
-            replace: '@' + shown + (entry.isDirectory() ? path.sep : ' '),
-          }
-        })
-    } catch { return [] }
+export function createCompletions(ui, opts = {}) {
+  const {
+    rpc = null,
+    getSessionId = null,
+    getCwd = null,
+    getWorkspaces = null,
+    onUpdate = null,
+  } = opts ?? {}
+
+  let reqCounter = 0
+
+  const clampIndex = () => {
+    if (!Number.isInteger(ui.completionIndex) || ui.completionIndex < 0 || ui.completionIndex >= ui.completions.length) {
+      ui.completionIndex = 0
+    }
   }
 
+  const cursorPos = () => (typeof ui.cursor === 'number' && Number.isFinite(ui.cursor)
+    ? ui.cursor
+    : String(ui.input ?? '').length)
+
   const refresh = () => {
-    // An @ token completes wherever it is, not only at the start of the line:
-    // "看一下 @src/ma" is the way people actually reference a file.
-    const token = trailingFileToken(ui.input)
-    if (token) {
-      ui.completions = fileCompletions(token.raw).map(item => ({ ...item, replace: token.prefix + item.replace }))
-      if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
+    const myReq = ++reqCounter
+    const mention = extractAtMention(ui.input, cursorPos())
+    if (mention) {
+      const baseCwd = getCwd?.() || '.'
+      const localCands = listLocalFileCandidates(mention.raw, baseCwd)
+      ui.completions = buildCompletionItemsFromCandidates(localCands, mention)
+      clampIndex()
+
+      const sessionId = typeof getSessionId === 'function' ? getSessionId() : null
+      if (typeof rpc === 'function' && sessionId && !isExplicitOsPath(mention.raw)) {
+        Promise.resolve(rpc('fileReferences/list', { agentId: sessionId, query: mention.raw }))
+          .then(remote => {
+            if (myReq !== reqCounter) return
+            if (!Array.isArray(remote)) return
+            const nowMention = extractAtMention(ui.input, cursorPos())
+            if (!nowMention || nowMention.raw !== mention.raw || nowMention.tokenStart !== mention.tokenStart) return
+            const items = buildCompletionItemsFromCandidates(
+              remote.map(item => ({
+                path: String(item?.path ?? ''),
+                kind: item?.kind === 'directory' ? 'directory' : 'file',
+                osSep: '/',
+              })),
+              nowMention,
+            )
+            ui.completions = items
+            clampIndex()
+            onUpdate?.()
+          })
+          .catch(() => {})
+      }
       return
     }
-    ui.completions = completionFor(ui.input)
-    if (ui.completionIndex >= ui.completions.length) ui.completionIndex = 0
+
+    const wsItems = typeof getWorkspaces === 'function' ? getWorkspaces() : undefined
+    ui.completions = completionFor(ui.input, { workspaces: wsItems })
+    clampIndex()
   }
 
   return { refresh }
