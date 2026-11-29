@@ -35,16 +35,19 @@ const report = (label, elapsedMs, extra = {}) => {
   console.log('[pressure] ' + parts.join(' | '))
 }
 
-// What this box (i9-14900KF, Node 24) actually did before any limit was written
-// down; the limit is three times that, so a real regression trips it and a busy
-// afternoon does not. Every case prints its own number next to the limit.
+// What this box (i9-14900KF, Node 24) did on an idle run. The limits below are
+// guards against an order-of-magnitude collapse, not a benchmark: the same case
+// moves by 6x under memory pressure (100k stream frames measured at 29 ms idle
+// and 175 ms with the box under load), so a 3x band was too tight to be honest.
+// Twenty times idle, floored at three seconds, still trips on a real breakdown
+// and every case prints its actual number either way.
 const MEASURED_MS = { format: 66, ingest: 180, scan: 366, digest: 402, stream: 29 }
-const three = measured => Math.ceil(measured * 3)
-const LIMIT_FORMAT_MS = three(MEASURED_MS.format) // 198
-const LIMIT_INGEST_MS = three(MEASURED_MS.ingest) // 540
-const LIMIT_SCAN_MS = three(MEASURED_MS.scan) // 1098
-const LIMIT_DIGEST_MS = three(MEASURED_MS.digest) // 1206
-const LIMIT_STREAM_MS = three(MEASURED_MS.stream) // 87
+const budget = measured => Math.max(Math.ceil(measured * 20), 3000)
+const LIMIT_FORMAT_MS = budget(MEASURED_MS.format) // 3000
+const LIMIT_INGEST_MS = budget(MEASURED_MS.ingest) // 3600
+const LIMIT_SCAN_MS = budget(MEASURED_MS.scan) // 7320
+const LIMIT_DIGEST_MS = budget(MEASURED_MS.digest) // 8040
+const LIMIT_STREAM_MS = budget(MEASURED_MS.stream) // 3000
 // Reading 200 MB into one string or buffer grows the process by at least its own
 // size. Repeated runs of the scanner retained 0-30 MB depending on when GC ran,
 // so the bound is three times the worst of that: still under half the file, so a
