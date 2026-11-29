@@ -194,6 +194,8 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
       psExe,
       [
         '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
         '-Command',
         `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -HostName $env:TEST_HOST -CacheDir $env:TEST_CACHE | Out-Null; $global:capturedAction | ConvertTo-Json -Compress`,
       ],
@@ -218,6 +220,8 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
       psExe,
       [
         '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
         '-Command',
         `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -CacheDir $env:TEST_CACHE | Out-Null; Write-Output $global:capturedAction.Argument`,
       ],
@@ -252,6 +256,8 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
         psExe,
         [
           '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
           '-Command',
           `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -HostName $env:TEST_HOST -CacheDir $env:TEST_CACHE | Out-Null`,
         ],
@@ -325,7 +331,7 @@ test('sea-config.json, build-sea helpers, and 6-platform release workflow are va
 })
 
 test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in isolated sandbox', async () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-bundle-test-'))
+  const tmpRoot = fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-bundle-'))
   try {
     const outdir = path.join(tmpRoot, 'out')
     const built = await buildBundles({ root: ROOT, outdir, quiet: true })
