@@ -3,15 +3,60 @@
 // actions; this module only moves the cursor and forwards keys, so nothing about
 // the Host leaks in here.
 //
-// Row shape: { label, onEnter?, keystrokes?: { d: fn, s: fn, ... } }
+// Row shape: { label, parts?, onEnter?, keystrokes?: { d: fn, s: fn, ... } }
+// `parts` is [{ text, match? }] for a row that wants its match painted: the
+// panel clips the join and only then colours it. `label` stays the plain text.
 // Panel shape lives on ui.list: { title, index, scrollOffset, pageSize, rows, hint, onKey? }
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { clipWithEllipsis, padTo, visibleWidth } from './width.mjs'
+import { clipWithEllipsis, graphemeWidth, padTo, segmentGraphemes, visibleWidth } from './width.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { renderCard, cardDimensions } from './card.mjs'
+import { paintMatch } from './session-index.mjs'
 
 const cleanInline = value =>
   stripTerminalControls(value ?? '', { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
+
+// One part of a row: sanitized, folded to single spaces, but not trimmed -- the
+// seams between parts are the caller's spacing and they have to survive.
+const partText = value =>
+  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ')
+
+/**
+ * Clip a row that arrived as `parts` ([{ text, match? }]) and paint what is left.
+ *
+ * The parts are joined, measured and clipped as one plain string, and only the
+ * surviving graphemes are wrapped in colour. Clipping after colouring is what
+ * breaks here: the clip can cut the reset off the end and the colour then runs
+ * into whatever is drawn next. Returns null when the joined text would not
+ * sanitize to itself (a trim or a fold that moved the seams), so the caller can
+ * fall back to the plain label.
+ */
+const clipParts = (parts, budget, paint) => {
+  const joined = parts.map(part => partText(part?.text)).join('')
+  if (joined === '' || cleanInline(joined) !== joined) return null
+  const ellipsis = '\u2026'
+  const ellipsisWidth = visibleWidth(ellipsis)
+  // Same budget arithmetic as clipTo: the ellipsis is charged up front, and only
+  // a too-small budget spends it on text instead.
+  const width = visibleWidth(joined)
+  const inner = width > budget ? (ellipsisWidth <= budget ? budget - ellipsisWidth : budget) : budget
+  if (inner < 0) return null
+  let used = 0
+  let out = ''
+  let overflow = false
+  for (const part of parts) {
+    let kept = ''
+    for (const seg of segmentGraphemes(partText(part?.text))) {
+      const segWidth = graphemeWidth(seg, used)
+      if (used + segWidth > inner) { overflow = true; break }
+      kept += seg
+      used += segWidth
+    }
+    if (kept !== '') out += paint(kept, part?.match)
+    if (overflow) break
+  }
+  return width > inner ? out + ellipsis : out
+}
 
 const DEFAULT_VIEW_SIZE = 12
 
@@ -126,17 +171,30 @@ export function listLines(ui, options = {}) {
     bodyRows.push(dim + label + reset)
   }
 
+  const accent = palette?.accent || palette?.heading || ''
   visible.forEach((row, idx) => {
     const globalIdx = offset + idx
-    const cleanLabel = cleanInline(row?.label ?? '')
+    const parts = Array.isArray(row?.parts) && row.parts.length > 0 ? row.parts : null
+    const cleanLabel = parts
+      ? cleanInline(parts.map(part => partText(part?.text)).join(''))
+      : cleanInline(row?.label ?? '')
     const isSelected = globalIdx === list.index
     const prefix = innerWidth >= 4
       ? (isSelected ? ' \u25b8 ' : '   ')
       : (innerWidth >= 2 ? (isSelected ? '\u25b8' : ' ') : '')
     const textBudget = Math.max(0, innerWidth - visibleWidth(prefix))
-    const text = textBudget > 0
-      ? prefix + clipWithEllipsis(cleanLabel, textBudget)
-      : clipWithEllipsis(cleanLabel || prefix, innerWidth)
+    // The match is painted over whatever the row already carries, so when it
+    // ends it has to hand the row's own style back -- a bare reset on a selected
+    // row would drop the selection background for everything after the match.
+    const rowStyle = isSelected && (selBg || selFg) ? selBg + selFg : ''
+    const paint = (text, needle) =>
+      (needle && accent ? paintMatch(text, String(needle), accent, rowStyle || reset || '\x1b[0m') : text)
+    const clippedParts = parts && textBudget > 0 ? clipParts(parts, textBudget, paint) : null
+    const text = clippedParts !== null
+      ? prefix + clippedParts
+      : (textBudget > 0
+        ? prefix + clipWithEllipsis(cleanLabel, textBudget)
+        : clipWithEllipsis(cleanLabel || prefix, innerWidth))
     if (isSelected && (selBg || selFg)) {
       bodyRows.push(selBg + selFg + padTo(text, innerWidth) + reset)
     } else {

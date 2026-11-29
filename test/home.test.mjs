@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { home } from '../src/cli/home.mjs'
 import { Screen } from '../src/ui/screen.mjs'
+import { buildMenuPage } from '../src/cli/home-menu.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 
 function makeTty(columns = 80, rows = 24) {
@@ -537,3 +538,21 @@ test('home presents workspace picker when workspaces exist, supports @ file/dir 
     fsMod.rmSync(tmpWs, { recursive: true, force: true })
   }
 })
+
+test('the split-screen chooser hides subagent Sessions by default and says how many', () => {
+  const sessions = [
+    { id: 'session-real', title: 'real task', cwd: 'D:/a', updatedAt: Date.now() - 60_000 },
+    {
+      id: 'abc123', title: 'child task', cwd: 'D:/a', updatedAt: Date.now() - 30_000,
+      origin: 'subagent', parentSessionId: 'session-real',
+    },
+  ]
+  const page = buildMenuPage('split-first', { connStatus: { sessions } })
+  const labels = page.items.map(item => item.label).join('\n')
+  assert.ok(labels.includes('real task'), labels)
+  assert.equal(labels.includes('child task'), false, 'subagent row is hidden by default')
+  assert.match(page.title, /已隐藏 1 条子代理/)
+  // The back row is still there, and it is still the last one.
+  assert.equal(page.items[page.items.length - 1].id, 'back')
+})
+

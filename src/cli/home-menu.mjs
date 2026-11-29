@@ -3,6 +3,7 @@
 import { shortAge, shortCwd } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
+import { buildSessionIndex, sortSessions } from '../ui/session-index.mjs'
 
 export const THEME_OPTIONS = [
   { id: 'midnight', label: 'midnight', desc: '深蓝夜幕与青色强调（默认）' },
@@ -266,9 +267,14 @@ export function buildMenuPage(menuId, ctx) {
     const headerTitle = isSecond
       ? `选择第 2 格（已选 ${cleanInline(splitFirst?.title || splitFirst?.id).slice(0, 14)}）`
       : '选择第 1 格会话'
-    const candidateItems = sessions
+    // Same rows, same order, same sanitizing as the resume picker and /sessions:
+    // the shared index supplies the data, this menu keeps its own card layout.
+    // Subagent Sessions are hidden by default here too -- the shared index does
+    // it, and the count is named so nobody wonders where the rows went.
+    const { entries, hiddenSubagents } = buildSessionIndex(sessions)
+    const hiddenNote = hiddenSubagents > 0 ? '（已隐藏 ' + hiddenSubagents + ' 条子代理）' : ''
+    const candidateItems = sortSessions(entries)
       .filter(s => !isSecond || s.id !== splitFirst?.id)
-      .slice(0, 24)
       .map(s => ({
         id: 'split-' + s.id,
         label: (s.running ? '● ' : '  ') + (s.title || s.id),
@@ -286,7 +292,7 @@ export function buildMenuPage(menuId, ctx) {
     })
     return {
       id: menuId,
-      title: headerTitle,
+      title: headerTitle + hiddenNote,
       items: candidateItems,
     }
   }

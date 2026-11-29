@@ -1,16 +1,14 @@
 // The session picker: a list, arrow keys, live keyword filter, Enter to attach.
 import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
-import { titleOf, shortAge, shortCwd } from '../render/text.mjs'
-import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
+import { shortAge, shortCwd } from '../render/text.mjs'
+import { createControlStripper } from '../render/sanitize.mjs'
 import { segmentGraphemes, visibleWidth, clipTo, clipFlat, padTo } from '../ui/width.mjs'
 import { tokenizeKeys, normalizeKey } from '../ui/keymap.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
 import { paletteOf } from '../ui/palette.mjs'
 import { readWorkspaces } from '../ui/workspaces.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
+import { buildSessionIndex, filterSessions, sortSessions, cleanInline, paintMatch } from '../ui/session-index.mjs'
 
 const isPrintable = key => {
   if (typeof key !== 'string' || key.length === 0) return false
@@ -198,17 +196,15 @@ export const picker = async ({
       archived = registry.archived
     } catch { /* show everything rather than nothing */ }
   }
-  const items = (loaded?.items ?? [])
-    .filter(item => !archived.has(item.sessionId))
-    .map(item => ({
-      id: cleanInline(item.sessionId),
-      title: cleanInline(titleOf(item)),
-      running: Boolean(item.running),
-      cwd: cleanInline(shortCwd(item.cwd)),
-      updatedAt: item.updatedAt,
-    }))
-    .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-  if (items.length === 0) { await list(); return }
+  // Subagent Sessions are the Host's own bookkeeping and outnumber the real ones
+  // on a busy Host; the picker hides them until 'a' asks for them. Rows keep the
+  // full workspace path -- the filter matches the whole path, the layouts print
+  // shortCwd of it -- so a keyword that only exists above the last two segments
+  // still finds the Session.
+  let showSubagents = false
+  let hiddenArchive = 0
+  let hiddenSubagents = 0
+  let items = []
 
   const screen = injectedScreen ?? new Screen(stdout)
   const capability = detectColorCapability(env, stdout, colorMode)
@@ -216,6 +212,9 @@ export const picker = async ({
   const pal = paletteOf(themeObj, capability)
   const reset = pal.reset || ''
   const paint = (col, s) => (col && reset ? col + s + reset : s)
+  // The colour a matched substring gets. Same role the headings use, so a title
+  // hit reads as emphasis rather than as a second, unrelated palette.
+  const matchStyle = pal.accent || pal.heading || pal.bold || ''
 
   const safeBase = cleanInline(BASE)
   let filter = ''
@@ -223,15 +222,37 @@ export const picker = async ({
   let scrollOffset = 0
   let chosen = null
 
-  const getFiltered = () => {
-    const needle = filter.trim().toLowerCase()
-    if (!needle) return items
-    return items.filter(it =>
-      it.title.toLowerCase().includes(needle)
-      || it.cwd.toLowerCase().includes(needle)
-      || it.id.toLowerCase().includes(needle),
-    )
+  // One filter pass per frame. A keystroke that changes the query used to
+  // re-filter here and then again inside draw(), which the screen then threw
+  // away; both read the same cached list until the query moves on.
+  let filteredFor = null
+  let filteredCache = []
+  // Which field each row matched on, from the same filter pass: a title hit is
+  // what earns a highlight, a cwd or id hit only earns its place in the order.
+  let hitsCache = new Map()
+  const filteredNow = () => {
+    if (filteredFor === filter) return filteredCache
+    filteredFor = filter
+    const result = filterSessions(items, filter)
+    filteredCache = result.matched
+    hitsCache = result.hits instanceof Map ? result.hits : new Map()
+    return filteredCache
   }
+
+  // Same index the other surfaces build, one toggle apart.
+  const rebuildItems = () => {
+    const built = buildSessionIndex(loaded?.items ?? [], { archived, includeSubagents: showSubagents })
+    hiddenArchive = built.hidden
+    hiddenSubagents = built.hiddenSubagents
+    items = sortSessions(built.entries)
+    filteredFor = null
+    filteredCache = []
+    hitsCache = new Map()
+  }
+  rebuildItems()
+  // An empty Host list is still the plain list; an empty *view* (everything
+  // archived or everything a subagent) stays here, where 'a' can undo it.
+  if (items.length === 0 && hiddenArchive + hiddenSubagents === 0) { await list(); return }
 
   const clampViewport = (filtered, visible) => {
     if (filtered.length === 0) {
@@ -255,17 +276,30 @@ export const picker = async ({
     const bodyBudget = Math.max(rowsPerItem, rows - headerRows - chromeReserve)
     const visible = Math.max(1, Math.floor(bodyBudget / rowsPerItem))
 
-    const filtered = getFiltered()
+    const filtered = filteredNow()
     clampViewport(filtered, visible)
+    const needle = filter.trim()
 
     const posText = filtered.length > 0
       ? '第 ' + (index + 1) + '/' + filtered.length + ' 项'
       : '0/0 项'
     const headPrefix = '  dsh-trail  ·  '
     const headSep = '  ·  '
-    const fullHead = headPrefix + safeBase + headSep + posText
+    // What the default view is not showing, and whether the subagent filter is
+    // off. Both are state, not decoration: 'a' flips the second one.
+    const chips = []
+    if (hiddenArchive > 0) chips.push('隐藏 ' + hiddenArchive + ' 条归档')
+    if (hiddenSubagents > 0) chips.push('隐藏 ' + hiddenSubagents + ' 条子代理')
+    if (showSubagents) chips.push('子代理:全部')
+    const chipText = chips.length > 0 ? headSep + chips.join(headSep) : ''
+    const fullHead = headPrefix + safeBase + headSep + posText + chipText
     let headRaw = fullHead
     if (visibleWidth(fullHead) > columns) {
+      // The counts give way before the position: how many rows are here matters
+      // more than how many were hidden.
+      headRaw = headPrefix + safeBase + headSep + posText
+    }
+    if (visibleWidth(headRaw) > columns) {
       const posW = visibleWidth(posText)
       const baseAvail = columns - visibleWidth(headPrefix) - visibleWidth(headSep) - posW
       if (baseAvail >= 4 && safeBase) {
@@ -301,21 +335,28 @@ export const picker = async ({
         const arrow = selected ? '\u25b8 ' : '  '
         const dot = item.running ? '\u25cf ' : '  '
         const ageStr = shortAge(item.updatedAt)
+        // A title hit is the only one that gets painted: the cwd and the id also
+        // decide the order, but neither is worth cutting SGR into a narrow column
+        // for. The paint happens on the *clipped* cell, so a clipped-away match
+        // simply leaves the row plain instead of leaking colour down the list.
+        const titleNeedle = needle !== '' && hitsCache.get(item.id) === 'title' ? needle : ''
+        const restoreStyle = selected && selStyle && reset ? selStyle : (reset || '\x1b[0m')
+        const paintTitle = text => (titleNeedle ? paintMatch(text, titleNeedle, matchStyle, restoreStyle) : text)
 
         if (!narrow) {
           const avail = Math.max(10, columns - 6)
           const ageW = Math.min(10, Math.max(6, Math.floor(avail * 0.14)))
           const cwdW = Math.min(30, Math.max(12, Math.floor(avail * 0.34)))
           const titleW = Math.max(8, avail - cwdW - ageW - 2)
-          const titleCell = padTo(clipFlat(item.title, titleW), titleW)
-          const cwdCell = padTo(clipFlat(item.cwd, cwdW), cwdW)
+          const titleCell = padTo(paintTitle(clipFlat(item.title, titleW)), titleW)
+          const cwdCell = padTo(clipFlat(shortCwd(item.cwd), cwdW), cwdW)
           const ageCell = padTo(clipFlat(ageStr, ageW), ageW, 'right')
           const rowPlain = clipTo('  ' + arrow + dot + titleCell + ' ' + cwdCell + ' ' + ageCell, columns)
           lines.push(selected && selStyle && reset ? selStyle + padTo(rowPlain, columns) + reset : rowPlain)
         } else {
           const innerW = Math.max(4, columns - 6)
-          const l1 = clipTo('  ' + arrow + dot + clipFlat(item.title, innerW), columns)
-          const meta = [item.cwd, ageStr].filter(Boolean).join(' \u00b7 ')
+          const l1 = clipTo('  ' + arrow + dot + paintTitle(clipFlat(item.title, innerW)), columns)
+          const meta = [shortCwd(item.cwd), ageStr].filter(Boolean).join(' \u00b7 ')
           const l2 = clipTo('      ' + clipFlat(meta, innerW), columns)
           if (selected && selStyle && reset) {
             lines.push(selStyle + padTo(l1, columns) + reset)
@@ -328,7 +369,7 @@ export const picker = async ({
       }
     }
 
-    const status = '\u2191\u2193 选择 · 输入过滤 · Enter 打开 · Esc ' + (filter ? '清空' : '退出')
+    const status = '\u2191\u2193 选择 · 输入过滤 · Enter 打开 · a 子代理 · Esc ' + (filter ? '清空' : '退出')
     screen.draw(lines, { input: '', prompt: '', status, palette: pal, capability })
   }
 
@@ -370,7 +411,17 @@ export const picker = async ({
           if (key === 'q' && filter === '') {
             resolve(); return
           }
-          const filtered = getFiltered()
+          // 'a' only acts as a key while nothing is being typed, the same rule
+          // 'q' lives by; Ctrl-A flips it even with a filter on.
+          if (key === '\u0001' || (key === 'a' && filter === '')) {
+            showSubagents = !showSubagents
+            rebuildItems()
+            index = 0
+            scrollOffset = 0
+            draw()
+            continue
+          }
+          const filtered = filteredNow()
           if (key === '\r' || key === '\n') {
             if (filtered[index]) {
               chosen = filtered[index]

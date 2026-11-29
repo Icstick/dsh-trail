@@ -39,6 +39,48 @@ test('plain.list writes through stdout, sanitizes BASE and sessionId, and aligns
   assert.equal(visibleWidth(lines[1].slice(0, lines[1].indexOf('●'))), 48)
 })
 
+test('plain.list hides subagent Sessions, says how many, and --all lists them', async () => {
+  const items = [
+    { sessionId: 'session-real', running: true, cwd: 'D:/a', projections: { values: { title: 'Real task' } } },
+    {
+      sessionId: 'abc123', origin: 'subagent', parentSessionId: 'session-real', cwd: 'D:/a',
+      projections: { values: { title: 'Child task' } },
+    },
+  ]
+  const make = () => {
+    const stdout = makeStdout()
+    const plain = createPlain({
+      rpc: async () => ({ items }),
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c',
+      followSession: async function* () {},
+      stdout,
+    })
+    return { plain, stdout }
+  }
+
+  // Default view: subagents out, plus a line saying where they went.
+  const hidden = make()
+  await hidden.plain.list()
+  const hiddenLines = hidden.stdout.text().trimEnd().split('\n')
+  assert.match(hiddenLines[0], /1 sessions on/)
+  assert.equal(hidden.stdout.text().includes('Child task'), false)
+  assert.match(hiddenLines[hiddenLines.length - 1], /另有 1 条子代理会话（--all 查看）/)
+
+  // --all as an argv array (what argv parsing hands over) ...
+  const shown = make()
+  await shown.plain.list(['--all'])
+  assert.match(shown.stdout.text(), /2 sessions on/)
+  assert.ok(shown.stdout.text().includes('Child task'))
+  assert.equal(shown.stdout.text().includes('另有'), false)
+
+  // ... and as an options object (what main passes once hasFlag has read it).
+  const viaFlag = make()
+  await viaFlag.plain.list({ all: true })
+  assert.match(viaFlag.stdout.text(), /2 sessions on/)
+  assert.ok(viaFlag.stdout.text().includes('Child task'))
+})
+
 test('plain.tail strips split-chunk OSC/CSI sequences across assistant-stream text-delta (UT-SEC-03)', async () => {
   const stdout = makeStdout()
   const plain = createPlain({

@@ -4,6 +4,7 @@ import { shortCwd } from '../render/text.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { buildSessionIndex } from './session-index.mjs'
 
 const cleanInline = value =>
   stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
@@ -52,11 +53,18 @@ export async function runWorkspace(text, ctx) {
         closeList(ui)
         try {
           const listed = await rpc('session/list', { _request: {} })
-          const inWorkspace = (listed?.items ?? [])
-            .filter(entry => entry.cwd === item.path && !registry.isArchived(entry.sessionId))
-            .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+          // The same index the picker builds: archived out, and the subagent
+          // Sessions out -- one of those is never "the newest Session here".
+          const archivedIds = new Set()
+          for (const entry of listed?.items ?? []) {
+            if (entry?.sessionId && registry?.isArchived(entry.sessionId)) archivedIds.add(entry.sessionId)
+          }
+          const targetPath = cleanInline(item.path)
+          const inWorkspace = buildSessionIndex(listed?.items ?? [], { archived: archivedIds }).entries
+            .filter(entry => entry.cwd === targetPath)
+            .sort((left, right) => right.updatedAt - left.updatedAt)
           if (inWorkspace.length > 0) {
-            openInPane(inWorkspace[0].sessionId)
+            openInPane(inWorkspace[0].id)
             notify(ctx, '已切到 ' + clipFlat(item.title ?? '', 40) + ' · ' + shortCwd(item.path), { level: 'info' })
           } else {
             const created = await rpc('session/create', { request: { workspaceId: item.workspaceId } })

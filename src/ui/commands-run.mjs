@@ -2,7 +2,7 @@
 // the text here; anything this returns false for is a plain prompt.
 
 import { CATEGORIES, LEVELS } from './detail.mjs'
-import { titleOf, shortCwd, shortAge, eventText } from '../render/text.mjs'
+import { shortCwd, shortAge, eventText } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { padTo, clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
 import { copyText } from './clipboard.mjs'
@@ -11,6 +11,7 @@ import { lastVisibleUnitId } from './view.mjs'
 import { runWorkspace } from './cmd-workspace.mjs'
 import { runQueue } from './cmd-queue.mjs'
 import { COMMANDS } from './commands.mjs'
+import { buildSessionIndex, filterSessions, groupByWorkspace } from './session-index.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
@@ -518,47 +519,110 @@ export async function runCommand(text, ctx) {
   }
 
   if (text === '/sessions' || text.startsWith('/sessions ')) {
-    const query = cleanInline(text.slice(9))
+    // The --all switch also lists the subagent Sessions the default view hides.
+    const args = cleanInline(text.slice(9)).split(' ').filter(Boolean)
+    const includeSubagents = args.includes('--all') || args.includes('-a')
+    const query = args.filter(arg => arg !== '--all' && arg !== '-a').join(' ')
     try {
       // Host-side session search is disabled in this deployment, so filter here.
       const result = await rpc('session/list', { _request: {} })
-      const needle = query.toLowerCase()
-      const all = result?.items ?? []
+      const all = Array.isArray(result?.items) ? result.items : []
       // Archived Sessions are still in the list -- the Host keeps them and hands
       // over the archived set separately -- so the filter happens here.
-      const visible = all.filter(item => !registry?.isArchived(item.sessionId))
-      const hidden = all.length - visible.length
-      const items = visible
-        .filter(item => !needle || titleOf(item).toLowerCase().includes(needle))
-        // Group by directory: two Sessions with the same title are told apart by
-        // which workspace they belong to, not by their ids.
-        .sort((left, right) => String(left.cwd ?? '').localeCompare(String(right.cwd ?? ''))
-          || (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-        .slice(0, 40)
-      if (items.length === 0) {
+      const archivedIds = new Set()
+      for (const item of all) {
+        if (item?.sessionId && registry?.isArchived(item.sessionId)) archivedIds.add(item.sessionId)
+      }
+      const index = buildSessionIndex(all, { archived: archivedIds, includeSubagents })
+      const { hidden, hiddenSubagents } = index
+      // Title first, then the workspace path, then the id -- typed text is more
+      // likely to be part of the name than part of the id. The hits map says
+      // which of the three each row matched on; only the title gets painted.
+      const { matched, hits } = filterSessions(index.entries, query)
+      const needle = String(query ?? '').trim()
+      if (matched.length === 0) {
         closeList(ui)
         notifyNote(ctx, '没有匹配的会话', { level: 'info' })
         redraw(); return true
       }
+      // Grouped by directory: two Sessions with the same title are told apart by
+      // which workspace they belong to, not by their ids.
+      const groups = groupByWorkspace(matched)
+      const notes = []
+      if (includeSubagents) notes.push('含子代理')
+      // One "隐藏" for the group, so it reads 隐藏 1 条归档 · 1 条子代理.
+      const hiddenNotes = []
+      if (hidden > 0) hiddenNotes.push(hidden + ' 条归档')
+      if (hiddenSubagents > 0) hiddenNotes.push(hiddenSubagents + ' 条子代理')
+      if (hiddenNotes.length > 0) notes.push('隐藏 ' + hiddenNotes.join(' · '))
+      const title = '会话 ' + matched.length + ' 个' + (notes.length > 0 ? '（' + notes.join(' · ') + '）' : '')
+      // Fold state rides on the pane, not on this call: a toggle rebuilds the
+      // panel, and the reader's folds have to survive that rebuild.
+      if (!(ui.sessionGroupsCollapsed instanceof Set)) ui.sessionGroupsCollapsed = new Set()
+      const foldedGroups = ui.sessionGroupsCollapsed
       // A panel, not a completion list: "switch to that Session" is an action on
       // a row, not the meaning of whatever happens to be typed in the composer.
       ui.completions = []
       ui.popupOverride = null
-      openList(ui, {
-        title: '会话 ' + items.length + ' 个' + (hidden > 0 ? '（隐藏 ' + hidden + ' 条归档）' : ''),
-        hint: '↑↓ 选 · Enter 切换 · Esc 收起',
-        rows: items.map(item => ({
-          // No column padding: a padded row is wide enough to wrap on a normal
-          // terminal, and a wrapped row costs two lines for one Session.
-          label: clipWithEllipsis(titleOf(item), 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
-          onEnter: () => {
-            closeList(ui)
-            openInPane(item.sessionId)
-            notifyNote(ctx, '已切换：' + clipWithEllipsis(titleOf(item), 24), { level: 'info' })
-            redraw()
-          },
-        })),
-      })
+      const showPanel = focusCwd => {
+        const previousIndex = ui.list?.index ?? 0
+        const previousOffset = ui.list?.scrollOffset ?? 0
+        const rows = []
+        for (const group of groups) {
+          const isFolded = foldedGroups.has(group.cwd)
+          rows.push({
+            groupCwd: group.cwd,
+            label: (isFolded ? '\u25b8 ' : '\u25be ') + group.label + '  ' + group.entries.length,
+            onEnter: () => {
+              if (isFolded) foldedGroups.delete(group.cwd)
+              else foldedGroups.add(group.cwd)
+              // Re-aim at this header: the rows under it just went away.
+              showPanel(group.cwd)
+              redraw()
+            },
+          })
+          if (isFolded) continue
+          group.entries.forEach((entry, position) => {
+            // No column padding: a padded row is wide enough to wrap on a normal
+            // terminal, and a wrapped row costs two lines for one Session. The
+            // tree glyph is the indent -- the layer trims leading spaces -- and
+            // the dot is the same running marker the resume picker draws.
+            const branch = position === group.entries.length - 1 ? '\u2514 ' : '\u251c '
+            const head = branch + (entry.running ? '\u25cf ' : '  ')
+            const titleText = clipWithEllipsis(entry.title, 28)
+            const tail = '  ·  ' + shortCwd(entry.cwd) + '  ·  ' + shortAge(entry.updatedAt)
+            const row = {
+              label: head + titleText + tail,
+              onEnter: () => {
+                closeList(ui)
+                openInPane(entry.id)
+                notifyNote(ctx, '已切换：' + clipWithEllipsis(entry.title, 24), { level: 'info' })
+                redraw()
+              },
+            }
+            // A title hit travels as parts, so the panel clips the row first and
+            // paints the match after it. Painting first and clipping after cuts the
+            // reset off the end and the accent runs into the next row. The label
+            // stays plain text either way -- rows are sanitized down to plain text,
+            // and the colour is the panel's to add.
+            if (needle !== '' && hits.get(entry.id) === 'title') {
+              row.parts = [{ text: head }, { text: titleText, match: needle }, { text: tail }]
+            }
+            rows.push(row)
+          })
+        }
+        const list = openList(ui, {
+          title,
+          hint: '↑↓ 选 · Enter 切换会话 · 组头 Enter 折叠 · Esc 收起',
+          rows,
+        })
+        const target = focusCwd === undefined
+          ? previousIndex
+          : rows.findIndex(row => row.groupCwd === focusCwd)
+        list.index = target >= 0 ? Math.min(target, Math.max(0, rows.length - 1)) : 0
+        list.scrollOffset = Math.max(0, Math.min(previousOffset, Math.max(0, rows.length - 1)))
+      }
+      showPanel()
       if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     } catch (error) {
       notifyNote(ctx, formatNoteError('搜索失败：', error, 50), { level: 'error' })

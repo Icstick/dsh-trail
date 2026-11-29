@@ -1,10 +1,11 @@
 // Plain-text output: list and tail. Both work without a TTY.
 import process from 'node:process'
 import { createSessionState } from '../session/store.mjs'
-import { renderEvent, renderUserText, eventText, titleOf } from '../render/text.mjs'
+import { renderEvent, renderUserText, eventText } from '../render/text.mjs'
 import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/background.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
+import { buildSessionIndex } from '../ui/session-index.mjs'
 
 const cleanInline = value =>
   stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
@@ -13,13 +14,21 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
   const write = text => { stdout.write(String(text ?? '')) }
   const writeLine = text => { stdout.write(String(text ?? '') + '\n') }
 
-  const list = async () => {
+  // Same index the picker and /sessions build: archived first (unknown here,
+  // plain text has no workspace stream), then the subagent Sessions -- hidden
+  // by default, --all brings them back. The output format does not change.
+  const list = async args => {
+    const options = Array.isArray(args) ? { all: args.includes('--all') } : (args ?? {})
     const value = await rpc('session/list', { _request: {} })
-    const items = value?.items ?? []
+    const index = buildSessionIndex(value?.items ?? [], { includeSubagents: Boolean(options.all) })
+    const items = index.entries
     writeLine(items.length + ' sessions on ' + cleanInline(BASE))
     for (const item of items.slice(0, 40)) {
-      const idCol = padTo(clipFlat(item?.sessionId ?? '', 45), 46)
-      writeLine('  ' + idCol + (item?.running ? '● ' : '  ') + titleOf(item))
+      const idCol = padTo(clipFlat(item.id, 45), 46)
+      writeLine('  ' + idCol + (item.running ? '● ' : '  ') + item.title)
+    }
+    if (index.hiddenSubagents > 0) {
+      writeLine('另有 ' + index.hiddenSubagents + ' 条子代理会话（--all 查看）')
     }
   }
 

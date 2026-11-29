@@ -31,6 +31,7 @@ import {
   queryControlServer,
 } from './daemon/service.mjs'
 import { openSession } from './ui/session-view.mjs'
+import { buildSessionIndex } from './ui/session-index.mjs'
 import { cacheDigest, digestLine } from './daemon/digest.mjs'
 import { cachePath } from './daemon/cache.mjs'
 import { serve } from './daemon/serve.mjs'
@@ -67,6 +68,7 @@ const BOOLEAN_FLAGS = new Set([
   '--json',
   '--verbose',
   '--all-hosts',
+  '--all',
 ])
 
 const KNOWN_COMMANDS = new Set([
@@ -159,7 +161,7 @@ function usage(baseDisplay) {
   console.log('  dsh-trail                打开多级菜单工作台（自动探测挂钩本机 Host）')
   console.log('  dsh-trail resume         选一个已有会话接上（↑↓ 选，Enter 打开）')
   console.log('  dsh-trail open <id>      直接打开指定会话')
-  console.log('  dsh-trail list           列出会话（纯文本）')
+  console.log('  dsh-trail list [--all]   列出会话（纯文本；--all 连子代理会话一起列）')
   console.log('  dsh-trail tail <id> [n]  跟流输出，适合管道')
   console.log('  dsh-trail copy <id> [seq] 打印一条消息的纯文本，可接 clip / xclip')
   console.log('  dsh-trail serve --session <id>...  常驻跟一个或多个会话，把帧写进本地缓存（关终端不丢流）')
@@ -534,7 +536,12 @@ async function main() {
   }
 
   if (command !== undefined && !KNOWN_COMMANDS.has(command)) {
+    // A typo must be distinguishable from success in a pipeline: the usage still
+    // goes to stdout (so `dsh-trail bogus | grep` reads), the verdict does not.
+    printError('dsh-trail: 不认识这个命令：' + command)
+    printError('  dsh-trail --help 看全部子命令。')
     usage(previewBase)
+    process.exitCode = 1
     return
   }
 
@@ -635,7 +642,10 @@ async function main() {
         process.exitCode = 1
         return
       }
-      const known = (listed?.items ?? []).some(item => item.sessionId === id)
+      // Hiding subagents is a display default, not an access rule: a subagent
+      // Session is still openable by the id someone pasted in.
+      const known = buildSessionIndex(listed?.items ?? [], { includeSubagents: true })
+        .entries.some(entry => entry.id === id)
       if (!known) {
         printError('dsh-trail: 没有这个会话：' + id)
         printError('  用 dsh-trail list 看现有会话，或直接 dsh-trail 新建一个。')
@@ -690,11 +700,12 @@ async function main() {
       }
 
       if (ids.length === 0) {
-        const top = (listed?.items ?? [])
-          .filter(item => item.origin !== 'subagent')
-          .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+        // The default index view already leaves the subagent Sessions out.
+        const top = buildSessionIndex(listed?.items ?? []).entries
+          .slice()
+          .sort((left, right) => right.updatedAt - left.updatedAt)
           .slice(0, recent)
-        ids = top.map(item => item.sessionId)
+        ids = top.map(entry => entry.id)
         if (ids.length === 0) {
           printError('dsh-trail: Host 没有可跟的会话。')
           process.exitCode = 1
@@ -703,7 +714,9 @@ async function main() {
         console.log('跟最近 ' + ids.length + ' 个会话：' + ids.map(id => String(id).replace(/^session-/, '').slice(0, 8)).join(' '))
       }
 
-      const known = new Set((listed?.items ?? []).map(item => item.sessionId))
+      const known = new Set(
+        buildSessionIndex(listed?.items ?? [], { includeSubagents: true }).entries.map(entry => entry.id),
+      )
       const unknown = ids.filter(id => !known.has(id))
       if (unknown.length > 0) {
         printError('dsh-trail: 没有这个会话：' + unknown.join(', '))
@@ -927,7 +940,7 @@ async function main() {
     })
 
     try {
-      if (command === 'list') await cli.list()
+      if (command === 'list') await cli.list({ all: hasFlag('--all') })
       else if (command === 'tail') await cli.tail(rest)
       else if (command === 'copy') await cli.copy(rest)
       else if (command === 'open') await open(rest[0], rest[1])
