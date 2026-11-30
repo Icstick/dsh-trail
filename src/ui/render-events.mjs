@@ -2,14 +2,11 @@
 // state (collapsed hint, approval id map); this module only decides what an
 // event looks like.
 import { markdownLines } from './markdown.mjs'
-import { firstLine, toolSummary, formatDuration } from '../render/text-utils.mjs'
+import { cleanInline, firstLine, toolSummary, formatDuration } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { S, HOURGLASS } from '../render/symbols.mjs'
 import { clipFlat, clipTo } from './width.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from './background.mjs'
-
-const cleanInline = (value, fallback = '') =>
-  stripTerminalControls(value, { preserveNewlines: false }).replace(/\s+/g, ' ').trim() || fallback
 
 /**
  * Shared assistant Markdown pipeline used by both committed `assistant/message`

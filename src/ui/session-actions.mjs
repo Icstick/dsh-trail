@@ -79,7 +79,7 @@ export function createActions(ctx) {
     let mode = ui.steer ? 'steer' : 'queue'
     if (raw === '/steer') {
       ui.steer = true
-      showNote('插话模式：回车插入当前轮，Esc 退出', 'info')
+      showNote('插话模式 · Enter 发送 · Esc 退出', 'info')
       redraw(); return
     }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
@@ -125,7 +125,7 @@ export function createActions(ctx) {
   }
 
   const cancel = async () => {
-    if (!ctx.extra.running) { showNote('当前没有在跑的回合', 'info'); redraw(); return }
+    if (!ctx.extra.running) { showNote('当前无运行中回合', 'info'); redraw(); return }
     try {
       await rpc('session/cancel', { request: { sessionId: panes[ctx.focus].sessionId } })
       showNote('已请求取消', 'info')

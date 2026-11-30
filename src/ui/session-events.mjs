@@ -5,6 +5,7 @@
 // its agentId matches one of the panes we are watching. Only questions and
 // approvals become cards: any other waterfall would render as an empty prompt.
 import { isQuestion, isApproval } from '../session/pending.mjs'
+import { abortableSleep } from '../connect/sleep.mjs'
 
 export function startEvents({
   openStream,
@@ -21,18 +22,7 @@ export function startEvents({
   wait,
 }) {
   const stopController = new AbortController()
-  const sleep = wait ?? ((ms, signal) => new Promise(resolve => {
-    if (signal?.aborted) { resolve(); return }
-    let timer = null
-    const done = () => {
-      if (timer !== null) { clearTimeout(timer); timer = null }
-      signal?.removeEventListener?.('abort', done)
-      resolve()
-    }
-    timer = setTimeout(done, ms)
-    timer.unref?.()
-    signal?.addEventListener?.('abort', done, { once: true })
-  }))
+  const sleep = wait ?? abortableSleep
 
   let stopped = false
   let current = null
@@ -62,7 +52,7 @@ export function startEvents({
             if (!panes.some(pane => pane.sessionId === String(frame.agentId))) continue
             if (!isQuestion(frame.event) && !isApproval(frame.event)) continue
             pending.add(frame)
-            onCard('Host 在等你应答')
+            onCard('等待确认')
           } else if (frame?.type === 'cancel') {
             pending.remove(frame.eventId)
             onReady()

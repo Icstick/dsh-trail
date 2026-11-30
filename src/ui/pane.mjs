@@ -1,6 +1,7 @@
 // One Session being watched. A pane owns its state, its stream and its scroll
 // position; it knows nothing about layout, keys or the screen.
 import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
+import { abortableSleep } from '../connect/sleep.mjs'
 import { clipFlat } from './width.mjs'
 
 /**
@@ -21,19 +22,7 @@ export function createPane({
   measureAddedRows: defaultMeasureAddedRows = null,
 }) {
   // Injected so tests can run the reconnect loop without real timers.
-  const defaultSleep = (ms, signal) => new Promise(resolve => {
-    if (signal?.aborted) { resolve(); return }
-    let timer = null
-    const done = () => {
-      if (timer !== null) { clearTimeout(timer); timer = null }
-      signal?.removeEventListener?.('abort', done)
-      resolve()
-    }
-    timer = setTimeout(done, ms)
-    timer.unref?.()
-    signal?.addEventListener?.('abort', done, { once: true })
-  })
-  const sleep = wait ?? defaultSleep
+  const sleep = wait ?? abortableSleep
   const pane = {
     sessionId,
     state: createSessionState(),

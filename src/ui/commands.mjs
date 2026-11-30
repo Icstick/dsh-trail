@@ -3,27 +3,27 @@
 import { CATEGORIES, LEVELS } from './detail.mjs'
 
 export const COMMANDS = [
-  { name: '/details', description: '按类别调整详细程度（无参时列出九类当前档）' },
-  { name: '/steer', description: '进入插话模式：回车把内容插入当前轮，Esc 退出' },
-  { name: '/sessions', description: '列出本机会话，便于挑选分屏对象' },
-  { name: '/split', description: '分屏打开会话：/split [new|vertical|horizontal|关键词]' },
-  { name: '/find', description: '在当前会话已加载消息中搜索关键词：/find <关键词>' },
-  { name: '/theme', description: '实时切换配色主题：/theme [预设名]' },
-  { name: '/border', description: '开关 TUI 外边框显示：/border [on|off]' },
-  { name: '/model', description: '查看可选模型；/model <序号> 切换' },
-  { name: '/rename', description: '改当前会话的标题：/rename 新标题' },
-  { name: '/new', description: '选择工作区或指定目录新建会话：/new [工作区序号|目录]' },
-  { name: '/archive', description: '把当前会话归档（/unarchive 撤销）' },
-  { name: '/workspace', description: '工作区：<序号> 切 · new / rename / delete / up / down' },
-  { name: '/queue', description: '看排队；/queue rm|steer|edit <序号>' },
-  { name: '/fork', description: '从当前会话分叉出一个新会话（可带 atSeq）' },
-  { name: '/fold', description: '折叠选中的那条消息；/unfold 全部展开' },
-  { name: '/copy', description: '把选中的（或最后一条）消息复制到剪贴板（OSC52）' },
-  { name: '/export', description: '把当前会话导出为 Markdown 文件：/export [文件名] [--tools]' },
-  { name: '/trajectory', description: '查看本轮的执行轨迹（turn / step 摘要）' },
-  { name: '/help', description: '列出快捷键与命令' },
-  { name: '/home', description: '返回主菜单工作台' },
-  { name: '/quit', description: '退出 dsh-trail' },
+  { name: '/details', description: '九类消息详细度 [类别] [档位]' },
+  { name: '/steer', description: '插话 [消息]' },
+  { name: '/sessions', description: '切换会话 [关键词]' },
+  { name: '/split', description: '分屏 [new|vertical|horizontal|关键词]' },
+  { name: '/find', description: '搜索消息 <关键词>' },
+  { name: '/theme', description: '切换主题 [名称]' },
+  { name: '/border', description: '外边框 [on|off]' },
+  { name: '/model', description: '切换模型 [序号 | global <序号>]' },
+  { name: '/rename', description: '重命名 <标题>' },
+  { name: '/new', description: '新建会话 [工作区序号|目录]' },
+  { name: '/archive', description: '归档会话（/unarchive 恢复）' },
+  { name: '/workspace', description: '工作区 [<序号>|new|rename|delete|up|down]' },
+  { name: '/queue', description: '排队管理 [rm|steer|edit <序号>]' },
+  { name: '/fork', description: '分叉会话 [atSeq]' },
+  { name: '/fold', description: '折叠消息（/unfold 展开）' },
+  { name: '/copy', description: '复制消息或代码块 [code [序号]]' },
+  { name: '/export', description: '导出 Markdown [文件] [--tools]' },
+  { name: '/trajectory', description: '本轮轨迹' },
+  { name: '/help', description: '快捷键与命令' },
+  { name: '/home', description: '返回主菜单' },
+  { name: '/quit', description: '退出' },
 ]
 
 export const NO_ARG_COMMANDS = new Set([
@@ -38,44 +38,44 @@ export const NO_ARG_COMMANDS = new Set([
 ])
 
 const THEME_HINTS = [
-  ['midnight', '深蓝夜幕与青色强调（默认）'],
-  ['nord-mist', '北欧冷雾低对比柔和配色'],
-  ['catppuccin-mocha', '暖调莫卡深色配色'],
-  ['paper-light', '日光浅底深墨护眼配色'],
-  ['violet-frost', '冷白紫韵高对比浅色主题'],
-  ['mono', '无色阶纯字重与反色高对比'],
+  ['midnight', '深蓝（默认）'],
+  ['nord-mist', '低对比冷灰'],
+  ['catppuccin-mocha', '暖调深色'],
+  ['paper-light', '浅底黑字'],
+  ['violet-frost', '浅底紫调'],
+  ['mono', '黑白单色'],
 ]
 
 const WORKSPACE_SUBS = [
-  ['new', '注册新工作区：/workspace new <目录>'],
-  ['rename', '重命名当前工作区：/workspace rename <新名>'],
-  ['delete', '取消工作区分组（保留会话）：/workspace delete yes'],
-  ['up', '把当前工作区上移一位'],
-  ['down', '把当前工作区下移一位'],
+  ['new', '注册工作区 <目录>'],
+  ['rename', '重命名 <序号> <新名>'],
+  ['delete', '取消分组（保留会话）<序号> yes'],
+  ['up', '上移 <序号>'],
+  ['down', '下移 <序号>'],
 ]
 
 const QUEUE_SUBS = [
-  ['rm', '移除排队项：/queue rm <序号>'],
-  ['steer', '转成插话：/queue steer <序号>'],
-  ['edit', '借输入框改写排队项：/queue edit <序号>'],
+  ['rm', '删除 <序号>'],
+  ['steer', '转插话 <序号>'],
+  ['edit', '编辑 <序号> <新内容>'],
 ]
 
 const SPLIT_SUBS = [
-  ['new', '新建会话并在另一格分屏打开'],
-  ['vertical', '左右并排打开分屏选择器'],
-  ['horizontal', '上下堆叠打开分屏选择器'],
+  ['new', '新建会话并分屏'],
+  ['vertical', '左右分屏'],
+  ['horizontal', '上下分屏'],
 ]
 
 const CATEGORY_HINTS = {
-  reasoning: '推理：hidden / summary / full',
-  toolCall: '工具调用：hidden / line / full',
-  toolResult: '工具结果：collapsed / summary / full',
-  error: '错误：line / full',
-  attachment: '附件：line / full',
-  subagent: '子代理：collapsed / inline',
-  system: '后台系统：hidden / collapsed / full',
-  job: '后台作业：hidden / line / full',
-  approval: '授权审批：hidden / line / full',
+  reasoning: '推理 · hidden / summary / full',
+  toolCall: '工具调用 · hidden / line / full',
+  toolResult: '工具结果 · collapsed / summary / full',
+  error: '错误 · line / full',
+  attachment: '附件 · line / full',
+  subagent: '子代理 · collapsed / inline',
+  system: '后台消息 · hidden / collapsed / full',
+  job: '后台任务 · hidden / line / full',
+  approval: '审批 · hidden / line / full',
 }
 
 /** Longest common prefix across non-empty strings (case-sensitive). */
@@ -135,8 +135,8 @@ export function completionFor(input, opts = {}) {
   if (head === '/border' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return [
-      ['on', '开启全屏 TUI 外边框'],
-      ['off', '关闭全屏 TUI 外边框'],
+      ['on', '开启外边框'],
+      ['off', '关闭外边框'],
     ]
       .filter(([name]) => name.startsWith(q))
       .map(([name, description]) => ({ text: name, description, replace: '/border ' + name }))
@@ -184,7 +184,7 @@ export function completionFor(input, opts = {}) {
   if (head === '/copy' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return 'code'.startsWith(q)
-      ? [{ text: 'code', description: '复制代码块：/copy code [序号]', replace: '/copy code ' }]
+      ? [{ text: 'code', description: '复制代码块 [序号]', replace: '/copy code ' }]
       : []
   }
 
@@ -192,7 +192,7 @@ export function completionFor(input, opts = {}) {
     const q = parts[1].toLowerCase()
     const out = []
     if ('global'.startsWith(q)) {
-      out.push({ text: 'global', description: '设全局默认：/model global <序号>', replace: '/model global ' })
+      out.push({ text: 'global', description: '设全局默认 <序号>', replace: '/model global ' })
     }
     const choices = Array.isArray(opts?.modelChoices) ? opts.modelChoices : []
     choices.forEach((choice, idx) => {
@@ -218,14 +218,14 @@ export function completionFor(input, opts = {}) {
     if (parts.length === 2 && (!last || defaultName.startsWith(last))) {
       candidates.push({
         text: defaultName,
-        description: '导出到当前工作目录 Markdown 文件',
+        description: '导出到当前目录',
         replace: '/export ' + defaultName,
       })
     }
     if (!parts.includes('--tools') && '--tools'.startsWith(last)) {
       candidates.push({
         text: '--tools',
-        description: '导出时附带工具调用摘要',
+        description: '包含工具调用',
         replace: basePrefix + ' --tools',
       })
     }

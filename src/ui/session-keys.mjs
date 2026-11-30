@@ -272,8 +272,8 @@ export function attachKeys(ctx, input = process.stdin) {
       const view = keymap.resolve(key, 'view') ?? keymap.resolve(norm, 'view')
       if (view?.action === 'unit:prev' || view?.action === 'unit:next') {
         const moved = moveAnchor?.(view.action === 'unit:prev' ? -1 : 1)
-        if (moved) showNote('选中 ' + moved + '（/fold 收起来 · Esc 取消）', 'info')
-        else showNote('这条会话还没有可选的内容', 'info')
+        if (moved) showNote('选中 ' + moved + '（/fold 折叠 · Esc 取消）', 'info')
+        else showNote('没有可选的内容', 'info')
         scheduleRedraw()
         continue
       }

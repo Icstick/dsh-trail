@@ -15,14 +15,15 @@ import { attachKeys } from './session-keys.mjs'
 import { createActions } from './session-actions.mjs'
 import { createCompletions } from './session-completions.mjs'
 import { startWorkspaces } from './workspaces.mjs'
-import { createListLayer, openList, closeList } from './list-layer.mjs'
+import { createListLayer } from './list-layer.mjs'
 import { createPendingLayer } from './pending-layer.mjs'
 import { createToast } from './toast.mjs'
-import { completionLines, buildUnits, createUnitCache, evictUnitCacheSeqs } from './view.mjs'
-import { applyCompletion, longestCommonPrefix } from './commands.mjs'
+import { buildUnits, createUnitCache, evictUnitCacheSeqs } from './view.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { titleOf, shortCwd, shortAge } from '../render/text.mjs'
-import { clipFlat, clipWithEllipsis } from './width.mjs'
+import { clipFlat } from './width.mjs'
+import { createPromptHistory } from './prompt-history.mjs'
+import { createCompletionLayer } from './completion-layer.mjs'
+import { createSplitController } from './session-split.mjs'
 
 export async function openSession({
   sessionId,
@@ -200,110 +201,51 @@ export async function openSession({
     requestRedraw()
   }
 
-  const openSplit = (nextSessionId, nextOrientation = null) => {
-    if (!nextSessionId) return
-    if (nextOrientation === 'vertical' || nextOrientation === 'horizontal') {
-      orientation = nextOrientation
-    }
-    if (panes.length < 2) {
-      const nextPane = createPaneFor(nextSessionId)
-      panes.push(nextPane)
-      nextPane.start()
-      split = true
-      setFocus(panes.length - 1)
-    } else {
-      const targetIdx = focus === 0 ? 1 : 0
-      openInPane(panes[targetIdx])(nextSessionId)
-      split = true
-      requestRedraw()
-    }
-  }
+  // The registry rides along for the life of the view: it answers /workspace and
+  // tells /sessions which Sessions the user has archived.
+  const workspaces = startWorkspaces({
+    openStream,
+    BASE,
+    cookie,
+    ...(authority === undefined ? {} : { authority }),
+    onChange: () => requestRedraw(),
+  })
 
-  const swapPanes = () => {
-    if (panes.length < 2) {
-      toast.show('只有一格，无法对调', { level: 'warn', paneIndex: focus })
-      requestRedraw()
-      return
-    }
-    const tmp = panes[0]
-    panes[0] = panes[1]
-    panes[1] = tmp
-    state = panes[focus].state
-    extra = panes[focus].extra
-    toast.show('已对调两格位置', { level: 'info', paneIndex: focus })
-    requestRedraw()
-  }
+  const { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt } = createSplitController({
+    panes,
+    rpc,
+    ui,
+    toast,
+    screen,
+    workspaces,
+    getFocus: () => focus,
+    setFocus,
+    setOrientation: value => { orientation = value },
+    setSplit: value => { split = value },
+    syncFocusedRefs: () => {
+      state = panes[focus].state
+      extra = panes[focus].extra
+    },
+    isFinished: () => finished,
+    createPaneFor,
+    openInPane,
+    requestRedraw,
+  })
 
-  const openSplitNew = async () => {
-    try {
-      const targetCwd = state?.header?.cwd || process.cwd()
-      const created = await rpc('session/create', { request: { cwd: targetCwd } })
-      if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
-      openSplit(created.sessionId)
-      toast.show('已新建分屏会话：' + clipFlat(String(created.sessionId).replace(/^session-/, ''), 8), { level: 'success', paneIndex: focus })
-      requestRedraw()
-    } catch (error) {
-      const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 48)
-      toast.show('分屏新建失败：' + msg, { level: 'error', paneIndex: focus })
-      requestRedraw()
-    }
-  }
-
-  const paneIndexAt = (mx, my) => {
-    const m = screen.layoutMetrics
-    if (!m || m.paneCount <= 1) return null
-    if (my < m.bodyStartRow || my > m.bodyEndRow) return null
-    if (mx < m.colOffset + 1 || mx > m.colOffset + m.innerCols) return null
-    if (m.orientation === 'horizontal' && Array.isArray(m.stackedBounds)) {
-      const hit = m.stackedBounds.find(b => my >= b.startRow && my <= b.endRow)
-      return hit ? hit.index : null
-    }
-    if (m.orientation === 'vertical') {
-      const relX = mx - m.colOffset - 1
-      const stride = m.cellWidth + 3
-      const idx = Math.floor(relX / stride)
-      return idx >= 0 && idx < m.paneCount ? idx : null
-    }
-    return null
-  }
-
-  const promptHistory = []
-  let historyIdx = -1
-  let historyDraft = ''
-  const recordHistory = text => {
-    const val = String(text ?? '').trim()
-    if (!val) return
-    if (promptHistory[promptHistory.length - 1] !== val) {
-      promptHistory.push(val)
-      if (promptHistory.length > 100) promptHistory.shift()
-    }
-    historyIdx = -1
-    historyDraft = ''
-  }
+  const promptHistory = createPromptHistory()
+  const recordHistory = text => promptHistory.record(text)
   const historyPrev = () => {
-    if (promptHistory.length === 0) return false
-    if (historyIdx === -1) {
-      historyDraft = ui.input
-      historyIdx = promptHistory.length - 1
-    } else if (historyIdx > 0) {
-      historyIdx -= 1
-    } else {
-      return false
-    }
-    ui.input = promptHistory[historyIdx]
-    ui.cursor = ui.input.length
+    const val = promptHistory.prev(ui.input)
+    if (val === null) return false
+    ui.input = val
+    ui.cursor = val.length
     return true
   }
   const historyNext = () => {
-    if (historyIdx === -1) return false
-    if (historyIdx < promptHistory.length - 1) {
-      historyIdx += 1
-      ui.input = promptHistory[historyIdx]
-    } else {
-      historyIdx = -1
-      ui.input = historyDraft
-    }
-    ui.cursor = ui.input.length
+    const val = promptHistory.next()
+    if (val === null) return false
+    ui.input = val
+    ui.cursor = val.length
     return true
   }
 
@@ -321,59 +263,6 @@ export async function openSession({
     if (safeConfig && typeof safeConfig === 'object') safeConfig.outerBorder = currentOuterBorder
     requestRedraw()
     return currentOuterBorder
-  }
-
-  let splitPickerLoading = false
-  const openSplitPicker = async (nextOrientation = null) => {
-    if (splitPickerLoading || finished) return
-    splitPickerLoading = true
-    try {
-      const result = await rpc('session/list', { _request: {} })
-      if (finished) return
-      const currentId = panes[focus]?.sessionId
-      const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
-      const items = (result?.items ?? [])
-        .filter(item => item?.origin !== 'subagent' && !isArchived(item.sessionId))
-        .sort((left, right) => {
-          const leftCur = left.sessionId === currentId ? 1 : 0
-          const rightCur = right.sessionId === currentId ? 1 : 0
-          if (leftCur !== rightCur) return leftCur - rightCur
-          return (right.updatedAt ?? 0) - (left.updatedAt ?? 0)
-        })
-        .slice(0, 40)
-      if (items.length === 0) {
-        toast.show('没有可用于分屏的会话', { level: 'info', paneIndex: focus })
-        requestRedraw()
-        return
-      }
-      ui.completions = []
-      ui.popupOverride = null
-      openList(ui, {
-        title: '选择分屏会话 ' + items.length + ' 个',
-        hint: '↑↓ 选 · Enter 在分屏打开 · Esc 取消',
-        rows: items.map(item => ({
-          label: (item.sessionId === currentId ? '[当前] ' : '')
-            + clipWithEllipsis(titleOf(item), 26)
-            + '  ·  '
-            + shortCwd(item.cwd)
-            + '  ·  '
-            + shortAge(item.updatedAt),
-          onEnter: () => {
-            closeList(ui)
-            openSplit(item.sessionId, nextOrientation)
-            toast.show('已分屏打开：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: focus })
-            requestRedraw()
-          },
-        })),
-      })
-      requestRedraw()
-    } catch (error) {
-      const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 48)
-      toast.show('拉取会话失败：' + msg, { level: 'error', paneIndex: focus })
-      requestRedraw()
-    } finally {
-      splitPickerLoading = false
-    }
   }
 
   const layout = {
@@ -440,13 +329,13 @@ export async function openSession({
     const item = pending.first
     if (!item) return
     if (!ui.clientId) {
-      toast.show('事件流还没就绪', { level: 'warn', paneIndex: focus })
+      toast.show('事件流未就绪', { level: 'warn', paneIndex: focus })
       return
     }
     try {
       await rpc('$events/result', { clientId: ui.clientId, eventId: item.eventId, outcome })
       pending.remove(item.eventId)
-      toast.show(outcome.kind === 'result' ? '已提交' : '已交给别的客户端', { level: 'success', paneIndex: focus })
+      toast.show(outcome.kind === 'result' ? '已提交' : '已转交其他端', { level: 'success', paneIndex: focus })
     } catch (error) {
       const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 50)
       toast.show('提交失败：' + msg, { level: 'error', paneIndex: focus })
@@ -465,7 +354,7 @@ export async function openSession({
     const question = item.questions[0] ?? {}
     const selected = [...item.selected]
     if (selected.length === 0) {
-      toast.show('先按数字选一项', { level: 'warn', paneIndex: focus })
+      toast.show('请先按数字选择', { level: 'warn', paneIndex: focus })
       return
     }
     await settlePending({ kind: 'result', value: { answers: [{ id: question.id, selected }] } })
@@ -493,16 +382,6 @@ export async function openSession({
     try { input.pause?.() } catch {}
     screen.exit()
   }
-
-  // The registry rides along for the life of the view: it answers /workspace and
-  // tells /sessions which Sessions the user has archived.
-  const workspaces = startWorkspaces({
-    openStream,
-    BASE,
-    cookie,
-    ...(authority === undefined ? {} : { authority }),
-    onChange: () => requestRedraw(),
-  })
 
   const actions = createActions({
     rpc,
@@ -570,97 +449,7 @@ export async function openSession({
     toggleOption,
     isSplit: () => split,
   }))
-  layers.push({
-    id: 'completion',
-    priority: 40,
-    lines: layerCtx => completionLines(ui, layerCtx),
-    handleKey: rawKey => {
-      if (!Array.isArray(ui.completions) || ui.completions.length === 0) return false
-      const key = normalizeKey(rawKey)
-      const size = ui.completions.length
-      if (key === '\u001b[A' || key === '\u001b[B') {
-        const step = key === '\u001b[A' ? -1 : 1
-        const cur = Number.isInteger(ui.completionIndex) ? ui.completionIndex : 0
-        ui.completionIndex = ((cur + step) % size + size) % size
-        requestRedraw()
-        return true
-      }
-      if (key === '\t' || key === '\u001b[Z') {
-        const cur = Number.isInteger(ui.completionIndex) && ui.completionIndex >= 0 && ui.completionIndex < size
-          ? ui.completionIndex
-          : 0
-        if (key === '\u001b[Z') {
-          ui.completionIndex = ((cur - 1) % size + size) % size
-          requestRedraw()
-          return true
-        }
-        const picked = ui.completions[cur]
-        if (picked) {
-          if (size > 1 && picked.source !== 'at') {
-            const lcp = longestCommonPrefix(ui.completions.map(c => c.replace))
-            if (lcp.length > ui.input.length) {
-              ui.input = lcp
-              ui.cursor = lcp.length
-              refreshCompletions()
-              requestRedraw()
-              return true
-            }
-          }
-          const next = applyCompletion(ui.input, picked)
-          ui.input = next
-          ui.cursor = typeof picked.nextCursor === 'number' ? picked.nextCursor : next.length
-          if (picked.source === 'at' && picked.kind === 'directory') {
-            refreshCompletions()
-          } else if (picked.source === 'at') {
-            ui.completions = []
-            ui.completionIndex = 0
-          } else if (next.endsWith(' ')) {
-            refreshCompletions()
-          } else {
-            ui.completions = []
-            ui.completionIndex = 0
-          }
-        }
-        requestRedraw()
-        return true
-      }
-      if (key === '\r' || key === '\n') {
-        const cur = Number.isInteger(ui.completionIndex) && ui.completionIndex >= 0 && ui.completionIndex < size
-          ? ui.completionIndex
-          : 0
-        const picked = ui.completions[cur]
-        if (picked?.source === 'at') {
-          const next = applyCompletion(ui.input, picked)
-          ui.input = next
-          ui.cursor = typeof picked.nextCursor === 'number' ? picked.nextCursor : next.length
-          if (picked.kind === 'directory') {
-            refreshCompletions()
-          } else {
-            ui.completions = []
-            ui.completionIndex = 0
-          }
-          requestRedraw()
-          return true
-        }
-        if (picked) {
-          const next = applyCompletion(ui.input, picked)
-          ui.input = next
-          ui.cursor = next.length
-        }
-        ui.completions = []
-        ui.completionIndex = 0
-        void submit()
-        return true
-      }
-      if (key === '\u001b') {
-        ui.completions = []
-        ui.completionIndex = 0
-        requestRedraw()
-        return true
-      }
-      return false
-    },
-  })
+  layers.push(createCompletionLayer({ ui, refreshCompletions, requestRedraw, submit }))
 
   // The home screen creates a Session and hands the typed line over, so the first
   // prompt is sent for the user rather than left sitting in the composer.

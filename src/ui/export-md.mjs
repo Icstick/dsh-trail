@@ -1,10 +1,8 @@
 // Export a session transcript cleanly to Markdown.
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { titleOf, renderUserText, eventText } from '../render/text.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
+import { renderUserText, eventText } from '../render/text.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
-
-const cleanLine = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 const cleanBlock = value =>
   stripTerminalControls(String(value ?? ''), { preserveNewlines: true }).trim()
@@ -15,12 +13,11 @@ const cleanBlock = value =>
  * @param options { sessionId?: string, includeTools?: boolean, exportedAt?: Date }
  */
 export function formatSessionMarkdown(state, { sessionId, includeTools = false, exportedAt = new Date() } = {}) {
-  const projTitle = cleanLine(titleOf(state))
-  const title = (projTitle && projTitle !== '(untitled)')
-    ? projTitle
-    : (cleanLine(state?.header?.title) || '(untitled)')
-  const sid = cleanLine(sessionId || state?.header?.id || 'unknown')
-  const cwd = cleanLine(state?.header?.cwd || '')
+  const rawProjTitle = state?.projections?.title ?? state?.projections?.values?.title
+  const projTitle = cleanInline(typeof rawProjTitle === 'string' ? rawProjTitle : (rawProjTitle?.title ?? rawProjTitle?.text ?? ''))
+  const title = projTitle || cleanInline(state?.header?.title) || '(untitled)'
+  const sid = cleanInline(sessionId || state?.header?.id || 'unknown')
+  const cwd = cleanInline(state?.header?.cwd || '')
   const ts = exportedAt instanceof Date ? exportedAt.toISOString() : String(exportedAt)
 
   const out = [
@@ -50,17 +47,17 @@ export function formatSessionMarkdown(state, { sessionId, includeTools = false, 
       continue
     }
     if (includeTools && (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch')) {
-      const name = cleanLine(event.data?.name ?? event.data?.toolName ?? 'tool')
+      const name = cleanInline(event.data?.name ?? event.data?.toolName ?? 'tool')
       const args = cleanBlock(
         typeof event.data?.arguments === 'string'
           ? event.data.arguments
           : JSON.stringify(event.data?.arguments ?? event.data?.input ?? {}),
       )
-      out.push('> 工具调用 `' + name + '`' + (args ? ': `' + cleanLine(args).slice(0, 120) + '`' : ''), '')
+      out.push('> 工具调用 `' + name + '`' + (args ? ': `' + cleanInline(args).slice(0, 120) + '`' : ''), '')
       continue
     }
     if (includeTools && event.type === 'tool/error') {
-      const msg = cleanLine(event.data?.error ?? event.data?.message ?? '')
+      const msg = cleanInline(event.data?.error ?? event.data?.message ?? '')
       if (msg) out.push('> 工具报错: `' + msg.slice(0, 160) + '`', '')
     }
   }

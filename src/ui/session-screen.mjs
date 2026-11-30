@@ -142,7 +142,7 @@ export function createScreenView(ctx) {
         transientTail = (lastUnit?.cacheable === false || lastUnit?.transient) ? lastUnit.lines.length : 0
         lines = units.flatMap(unit => unit.lines)
       } else {
-        lines = renderEmptySessionArt(paneWidth, pal, { asciiArt: isAsciiArtOn() })
+        lines = renderEmptySessionArt(paneWidth, pal, { asciiArt: isAsciiArtOn(), capability: cap })
       }
       const isFocused = pane === panes[focus]
       const paneStatusBudget = Math.max(1, paneWidth - (isFocused ? 2 : 0))
@@ -175,8 +175,8 @@ export function createScreenView(ctx) {
 
     const prefixLabel = keymap.label('app:prefix')
     const hint = ctx.prefix()
-      ? '  [' + prefixLabel + ' \u2026 w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · s 换位 · n 新格 · h 主页 · x 关格 · Esc 取消]'
-      : (panes.length > 1 ? '  [' + prefixLabel + ' 前缀]' : '')
+      ? '  [' + prefixLabel + '  w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · s 换位 · n 新格 · h 主页 · x 关格 · Esc]'
+      : (panes.length > 1 ? '  [' + prefixLabel + ']' : '')
     const suffix = (panes.length > 1 ? ' \u25c0' : '') + hint
     const budget = Math.max(20, columns - visibleWidth(suffix) - 1)
     const baseStatus = statusBar(ctx.state(), ctx.extra(), budget, { palette: pal })
@@ -197,7 +197,7 @@ export function createScreenView(ctx) {
     }
 
     const outerBadge = panes.length > 1
-      ? (ctx.orientation() === 'horizontal' ? '双格上下' : '双格左右')
+      ? (ctx.orientation() === 'horizontal' ? '上下分屏' : '左右分屏')
       : (fTitle || '')
 
     screen.drawPanes({
@@ -211,7 +211,7 @@ export function createScreenView(ctx) {
       input: ui.input,
       cursor: cursorVal,
       prompt: ui.editing ? '\u270e ' : ui.steer ? '\u21e2 ' : '\u276f ',
-      placeholder: (!ui.editing && !ui.steer) ? '输入消息 · @ 引用文件 · / 分屏/命令(Tab补全) · /home 主菜单' : '',
+      placeholder: (!ui.editing && !ui.steer) ? '输入消息 · @ 文件 · / 命令 · Tab 补全' : '',
       ruleLabel,
       composing: ui.steer,
       toast: toastLine,

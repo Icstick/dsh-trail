@@ -95,7 +95,7 @@ test('home renders honest connected, auth_failed, and disconnected attachment st
         recentSession: { id: 'session-abc', title: '修复测试', updatedAt: Date.now() },
         sessions: [{ id: 'session-abc', title: '修复测试', updatedAt: Date.now() }],
       },
-      expectPattern: /\u25cf 已挂钩.*3080[\s\S]*活动会话 12 个（2 个运行中）/,
+      expectPattern: /\u25cf 已连接.*3080[\s\S]*12 个会话（2 运行中）/,
     },
     {
       initialStatus: {
@@ -105,17 +105,17 @@ test('home renders honest connected, auth_failed, and disconnected attachment st
         hint: 'Web 模式只认一次性启动令牌',
         sessions: [],
       },
-      expectPattern: /\u25d0 待鉴权.*401/,
+      expectPattern: /\u25d0 未鉴权.*401/,
     },
     {
       initialStatus: {
         status: 'disconnected',
         base: 'http://127.0.0.1:3080',
         error: '未检测到运行中的 DSH Host',
-        hint: '打开 DSH 应用后按 r 自动扫描挂钩',
+        hint: '启动 DSH 后按 r 扫描',
         sessions: [],
       },
-      expectPattern: /\u25cb 未挂钩.*未检测到运行中的 DSH Host/,
+      expectPattern: /\u25cb 未连接.*未检测到运行中的 DSH Host/,
     },
   ]
 
@@ -637,10 +637,10 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
     },
   })
 
-  // Tall terminal renders ASCII-Art cat banner and outerBorder
+  // Tall terminal renders Chibi Whale-Girl half-block banner and outerBorder
   const f0 = frames[0]
   assert.equal(f0.frame.outerBorder, true)
-  assert.match(frameText(f0), /\/\\\/|\/\\_\//)
+  assert.match(frameText(f0), /█▀▄.*DeepSeek Harness/s)
 
   // Enter prefs (6) -> scroll/pick outerBorder toggle -> save-prefs
   stdin.emit('data', '6')

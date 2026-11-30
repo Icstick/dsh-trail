@@ -3,9 +3,7 @@
 import { openList, closeList } from './list-layer.mjs'
 import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
+import { cleanInline } from '../render/text-utils.mjs'
 
 const localFormatNoteError = (prefix, error, maxCols = 60) => {
   const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
@@ -58,7 +56,7 @@ export async function runQueue(text, ctx) {
         ui.popupOverride = null
         const list = openList(ui, {
           title: '队列 ' + items.length + ' 条',
-          hint: '↑↓ 选 · d 删 · s 转插话 · e 改写 · Esc 收起',
+          hint: '↑↓ 选 · d 删 · s 插话 · e 编辑 · Esc 关闭',
           rows: items.map((item, rowIdx) => ({
             // The Host calls a steered item "steering", not "steer": comparing against
             // the wrong word made every steered row read as an ordinary queued one.
@@ -87,7 +85,7 @@ export async function runQueue(text, ctx) {
                   const left = await readQueue()
                   const cursor = ui.list?.index ?? rowIdx
                   showQueue(left, Math.min(cursor, Math.max(0, left.length - 1)))
-                  notify(ctx, '已转成插话（排到队尾，这一轮结束后才注入）', { level: 'success' })
+                  notify(ctx, '已转插话（排到队尾）', { level: 'success' })
                 } catch (error) {
                   const message = String(error?.message ?? error)
                   if (/queue-item-not-found/.test(message)) {
@@ -109,7 +107,7 @@ export async function runQueue(text, ctx) {
                 closeList(ui)
                 ui.editing = { itemId: item.id }
                 ui.input = body
-                notify(ctx, '编辑排队项：回车保存 · Esc 放弃', { level: 'info' })
+                notify(ctx, '编辑排队项：Enter 保存 · Esc 取消', { level: 'info' })
                 redraw()
               },
             },
@@ -142,7 +140,7 @@ export async function runQueue(text, ctx) {
         showQueue(after, Math.min(Number(indexText) - 1, Math.max(0, after.length - 1)))
         const done = verb === 'rm'
           ? '已删除排队项'
-          : verb === 'steer' ? '已转成插话（排到队尾，这一轮结束后才注入）' : '已改写排队项'
+          : verb === 'steer' ? '已转插话（排到队尾）' : '已修改排队项'
         notify(ctx, done + '（剩 ' + after.length + ' 条）', { level: 'success' })
       } catch (error) {
         const message = String(error?.message ?? error)

@@ -189,7 +189,7 @@ async function probeHostEndpoint(base, { fetchImpl = fetch, looksLikeHostImpl, t
     const matched = await looksLikeHostImpl(base)
     return matched
       ? { ok: true, status: 401, detail: '401 unauthorized' }
-      : { ok: false, kind: 'not_host', message: '目标端口未按 DSH Host 方式应答（期望 401 unauthorized）' }
+      : { ok: false, kind: 'not_host', message: '非 DSH Host（期望 401 unauthorized）' }
   }
   let response = null
   try {
@@ -201,7 +201,7 @@ async function probeHostEndpoint(base, { fetchImpl = fetch, looksLikeHostImpl, t
     const status = response?.status ?? 0
     if (status >= 300 && status < 400) {
       await response?.body?.cancel?.().catch(() => {})
-      return { ok: false, kind: 'redirect', status, message: '收到重定向响应 HTTP ' + status + '（拒绝跳离目标端点）' }
+      return { ok: false, kind: 'redirect', status, message: 'HTTP ' + status + ' 重定向（已拒绝）' }
     }
     let body = ''
     if (typeof response?.body?.getReader === 'function') {
@@ -286,11 +286,11 @@ function formatTextReport(report, { verbose = false } = {}) {
     ? ` (target: ${stripTerminalControls(targetHost.name, { preserveNewlines: false })} -> ${stripTerminalControls(targetHost.base, { preserveNewlines: false })})`
     : ''
   const categories = [
-    ['runtime', '运行时与终端'],
-    ['config', '配置与路径'],
-    ['auth', '凭据与安全边界'],
-    ['tools', '外部工具链'],
-    ['host', 'Host 连通与鉴权闭环' + targetLabel],
+    ['runtime', '运行环境'],
+    ['config', '配置与缓存'],
+    ['auth', '凭据与权限'],
+    ['tools', '外部工具'],
+    ['host', 'Host 连接' + targetLabel],
   ]
 
   const icon = status => (status === 'ok' ? '\u2713' : (status === 'warn' ? '!' : '\u2717'))
@@ -390,8 +390,8 @@ export async function runDoctor(argv = [], deps = {}) {
         'runtime',
         'runtime.node',
         'fail',
-        `${runtimeInfo.node} 低于最低要求 >=22.19.0`,
-        '请升级 Node.js 至 >=22.19.0，或使用独立 SEA 二进制文件。',
+        `${runtimeInfo.node} < 22.19.0`,
+        '升级 Node.js >=22.19.0 或改用预构建二进制。',
       )
     }
 
@@ -406,8 +406,8 @@ export async function runDoctor(argv = [], deps = {}) {
         'runtime',
         'runtime.terminal',
         'warn',
-        `非 TTY 输出 · 色彩能力 ${colorCap}`,
-        '交互式 TUI 需要真实终端；当前仍可使用 list / tail / copy / doctor --json 等管道命令。',
+        `非 TTY · ${colorCap}`,
+        '仅可用管道命令（list / tail / copy / doctor --json）。',
         `TERM=${env.TERM ?? ''} COLORTERM=${env.COLORTERM ?? ''}`,
       )
     } else if (cols > 0 && cols < 60) {
@@ -415,8 +415,8 @@ export async function runDoctor(argv = [], deps = {}) {
         'runtime',
         'runtime.terminal',
         'warn',
-        `终端过窄 ${cols}x${rows || '?'} (<60 列) · ${colorCap}`,
-        '建议将终端宽度调整到 >=60 列（>=100 列可启用完整宽屏布局）。',
+        `终端较窄 ${cols}x${rows || '?'} (<60 列) · ${colorCap}`,
+        '建议宽度 >=60 列（>=120 列展开右侧栏）。',
         `TERM=${env.TERM ?? ''} COLORTERM=${env.COLORTERM ?? ''}`,
       )
     } else if (badLocale) {
@@ -425,7 +425,7 @@ export async function runDoctor(argv = [], deps = {}) {
         'runtime.terminal',
         'warn',
         `TTY ${cols || '?'}x${rows || '?'} · 非 UTF-8 locale (${localeRaw})`,
-        '建议设置 LANG=C.UTF-8 或 zh_CN.UTF-8 以避免 CJK 框线与字符宽度错位。',
+        '建议设置 LANG=C.UTF-8 或 zh_CN.UTF-8。',
       )
     } else {
       addCheck(
@@ -445,8 +445,8 @@ export async function runDoctor(argv = [], deps = {}) {
         'config',
         'config.file',
         'ok',
-        `未创建配置文件（使用默认值）：${configFile}`,
-        '可运行 dsh-trail init 生成样例配置。',
+        `未创建（使用默认）：${configFile}`,
+        '运行 dsh-trail init 生成默认配置',
         `source=${configSource}`,
       )
     } else if (configError) {
@@ -454,8 +454,8 @@ export async function runDoctor(argv = [], deps = {}) {
         'config',
         'config.file',
         'fail',
-        `配置文件解析或校验失败：${configFile} — ${configError}`,
-        '请修复配置文件语法/字段，或用 DSH_TRAIL_CONFIG 指定有效配置。',
+        `配置解析失败：${configFile} — ${configError}`,
+        '修复配置语法，或用 DSH_TRAIL_CONFIG 指定其他文件',
         `source=${configSource}`,
       )
     } else {
@@ -525,19 +525,19 @@ export async function runDoctor(argv = [], deps = {}) {
             'config',
             'daemon.pid',
             'warn',
-            `存在陈旧 serve.pid（pid ${pidRecord.pid} 控制通道无响应）`,
-            '请运行 dsh-trail serve --stop 清理陈旧记录。',
+            `serve.pid 已失效（pid ${pidRecord.pid} 控制通道无响应）`,
+            '运行 dsh-trail serve --stop 清理',
           )
         }
       } else if (platform !== 'win32' && looksLikeServeImpl(pidRecord.pid, { platform, run: deps.run })) {
-        addCheck('config', 'daemon.pid', 'ok', `serve 运行中（pid ${pidRecord.pid}，旧版无 nonce 记录）`)
+        addCheck('config', 'daemon.pid', 'ok', `serve 运行中（pid ${pidRecord.pid}，旧版记录）`)
       } else {
         addCheck(
           'config',
           'daemon.pid',
           'warn',
-          `存在无控制通道 nonce 的旧版/陈旧 serve.pid（pid ${pidRecord.pid}）`,
-          '建议运行 dsh-trail serve --stop 清理并重启守护进程。',
+          `serve.pid 已失效（pid ${pidRecord.pid}，无 nonce）`,
+          '运行 dsh-trail serve --stop 清理',
         )
       }
     }
@@ -598,8 +598,8 @@ export async function runDoctor(argv = [], deps = {}) {
           'fail',
           kind === 'cookie_file' ? `找不到 cookie 文件：${authPath}` : `找不到 dsh 凭据文件：${authPath}`,
           kind === 'cookie_file'
-            ? '请从目标 Host 获取已签发会话 cookie 并写入该路径（建议权限 0600）。'
-            : '请先运行一次 dsh（或 dsh-trail --boot <profile>）生成 .credentials.yaml。',
+            ? '从远端 Host 复制已签发 cookie 到该路径（建议 0600）'
+            : '先运行 dsh 或 dsh-trail --boot <profile>',
         )
         continue
       }
@@ -688,7 +688,7 @@ export async function runDoctor(argv = [], deps = {}) {
           addCheck('auth', 'auth.permissions' + suffix, 'ok', '权限符合 POSIX 0600 / 0700')
         }
       } else {
-        addCheck('auth', 'auth.permissions' + suffix, 'ok', 'Windows NTFS（请确保仅当前用户具备 ACL 访问权限）')
+        addCheck('auth', 'auth.permissions' + suffix, 'ok', 'Windows NTFS')
       }
     }
 
@@ -737,25 +737,25 @@ export async function runDoctor(argv = [], deps = {}) {
         'tools',
         'tools.dsh',
         'warn',
-        `未在 PATH 中找到 "${dshCmd}"（仅影响 --boot）`,
-        '直连已运行的 Host 或通过 ssh 隧道连接不受影响；如需 --boot 请将 dsh 加入 PATH 或设置 DSH_TRAIL_DSH。',
+        `PATH 中未找到 "${dshCmd}"（仅影响 --boot）`,
+        '不影响直连；用 --boot 需将 dsh 加入 PATH 或设 DSH_TRAIL_DSH',
       )
     }
 
     if (platform === 'win32') {
       const missing = ['netstat', 'tasklist'].filter(cmd => !whichImpl(cmd))
       if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', 'netstat, tasklist 可用')
-      else addCheck('tools', 'tools.probe', 'warn', `缺少系统探测命令：${missing.join(', ')}`, '仅影响 --probe 端口发现。')
+      else addCheck('tools', 'tools.probe', 'warn', `缺少探测命令：${missing.join(', ')}`, '仅影响 --probe')
     } else if (platform === 'darwin') {
       const missing = ['lsof', 'ps'].filter(cmd => !whichImpl(cmd))
       if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', 'lsof, ps 可用')
-      else addCheck('tools', 'tools.probe', 'warn', `缺少系统探测命令：${missing.join(', ')}`, '仅影响 --probe 或守护进程辅助探测。')
+      else addCheck('tools', 'tools.probe', 'warn', `缺少探测命令：${missing.join(', ')}`, '仅影响 --probe')
     } else {
       const missing = []
       if (!whichImpl('ss')) missing.push('ss')
       if (!fsImpl.existsSync('/proc')) missing.push('/proc')
       if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', 'ss, /proc 可用')
-      else addCheck('tools', 'tools.probe', 'warn', `缺少系统探测能力：${missing.join(', ')}`, '仅影响 --probe 或 POSIX 进程诊断。')
+      else addCheck('tools', 'tools.probe', 'warn', `缺少探测命令：${missing.join(', ')}`, '仅影响 --probe')
     }
 
     // Domain 5: Host Connectivity & Auth Roundtrip
@@ -862,8 +862,8 @@ export async function runDoctor(argv = [], deps = {}) {
               'host',
               'host.rpc' + suffix,
               'fail',
-              `Host 已可达但鉴权被拒（401）：${msg}`,
-              'web-profile 需用 --boot 换取启动令牌；否则请核对 .credentials.yaml、cookie_file 与 authority 是否与对端一致。',
+              `Host 可达但鉴权被拒（401）：${msg}`,
+              'web 模式需用 --boot；否则检查 .credentials.yaml、cookie_file 或 authority',
             )
           } else {
             addCheck('host', 'host.rpc' + suffix, 'fail', `RPC 调用失败：${msg}`)

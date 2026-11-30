@@ -1,12 +1,10 @@
 // /workspace: the registry panel, and the three verbs that change it.
 // Split out of commands-run when that file passed 500 lines.
 import { shortCwd } from '../render/text.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 const localFormatNoteError = (prefix, error, maxCols = 60) => {
   const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
@@ -84,7 +82,7 @@ export async function runWorkspace(text, ctx) {
         })
         const list = openList(ui, {
           title: '工作区 ' + rows.length + ' 个',
-          hint: '↑↓ 选 · Enter 打开 · Esc 收起 · 增删改用 /workspace new|rename|delete',
+          hint: '↑↓ 选 · Enter 打开 · Esc 关闭 · /workspace new|rename|delete',
           rows,
         })
         list.index = Math.min(index, Math.max(0, rows.length - 1))
@@ -142,8 +140,7 @@ export async function runWorkspace(text, ctx) {
           // say that here: "delete a workspace" sounds like it takes Sessions with it.
           notify(
             ctx,
-            '「' + clipFlat(chosen.title ?? '', 30) + '」（' + cleanInline(chosen.path) + ' · ' +
-              (chosen.sessionIds?.length ?? 0) + ' 个会话）只是取消分组，会话和文件都留着。确认请再敲：/workspace delete ' + match[1] + ' yes',
+            '「' + clipFlat(chosen.title ?? '', 30) + '」（' + (chosen.sessionIds?.length ?? 0) + ' 个会话）只是取消分组，不删会话和文件。确认：/workspace delete ' + match[1] + ' yes',
             { level: 'warn' },
           )
         } else {
@@ -151,7 +148,7 @@ export async function runWorkspace(text, ctx) {
             await rpc('workspace/delete', { request: { workspaceId: chosen.workspaceId } })
             notify(
               ctx,
-              '已取消分组：' + clipFlat(chosen.title ?? '', 30) + '（' + (chosen.sessionIds?.length ?? 0) + ' 个会话仍在，只是不再分组）',
+              '已取消分组：' + clipFlat(chosen.title ?? '', 30) + '（' + (chosen.sessionIds?.length ?? 0) + ' 个会话保留）',
               { level: 'info' },
             )
           } catch (error) {

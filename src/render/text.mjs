@@ -1,11 +1,8 @@
 // Plain-text rendering: the same shape the full-screen view will draw, before any chrome.
 import { blocksOf } from '../session/store.mjs'
 import { stripTerminalControls } from './sanitize.mjs'
-import { clip, toolSummary } from './text-utils.mjs'
+import { clip, toolSummary, cleanInline } from './text-utils.mjs'
 import { S, HOURGLASS } from './symbols.mjs'
-
-const cleanInline = (value, fallback = '') =>
-  stripTerminalControls(value, { preserveNewlines: false }).replace(/\s+/g, ' ').trim() || fallback
 
 /** Title of a session list item, whatever shape the projections put it in. */
 export const titleOf = item => {

@@ -15,10 +15,8 @@ import { probeHost as defaultProbeHost, resolveHost as defaultResolveHost, cooki
 import { withReplay as defaultWithReplay } from '../daemon/replay.mjs'
 import { readWorkspaces as defaultReadWorkspaces } from '../ui/workspaces.mjs'
 import { titleOf, shortCwd } from '../render/text.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 /**
  * Auto-probe runs only on default local loopback startups without explicit
@@ -332,11 +330,11 @@ export function createConnectionManager({
           runningCount: 0,
           recentSession: null,
           error: state.cookieFile
-            ? `Host 在线但缺少 cookie 文件 (${cleanInline(missingName)})`
-            : 'Host 在线但未找到本地凭据 (.credentials.yaml)',
+            ? `缺少 cookie 文件 (${cleanInline(missingName)})`
+            : '未找到本地凭据 (.credentials.yaml)',
           hint: state.cookieFile
-            ? '请先放置对端签发的会话 cookie 文件，或切换回本机 Host'
-            : '请先运行一次 dsh 写入凭据，或在「连接与 Host ▸ 启动本地 Host」拉起',
+            ? '放置对端签发的 cookie 文件，或切回本机 Host'
+            : '先运行一次 dsh，或在「连接与 Host ▸ 启动本地 Host」启动',
           checkedAt: Date.now(),
         }
         return state.lastStatus
@@ -353,7 +351,7 @@ export function createConnectionManager({
         runningCount: 0,
         recentSession: null,
         error: '未检测到运行中的 DSH Host',
-        hint: '打开 DSH 应用后按 r 自动扫描挂钩，或进入「连接与 Host」启动本地 Host',
+        hint: '启动 DSH 后按 r 扫描，或进入「连接与 Host」启动本地 Host',
         checkedAt: Date.now(),
       }
       return state.lastStatus
@@ -450,8 +448,8 @@ export function createConnectionManager({
           allCount: 0,
           runningCount: 0,
           recentSession: null,
-          error: '端口在线 · 鉴权被拒 (401)',
-          hint: 'Web 模式只认一次性启动令牌；请用「启动本地 Host」或核对 .credentials.yaml',
+          error: '鉴权被拒 (401)',
+          hint: 'Web 模式需一次性启动令牌，请用「启动本地 Host」或检查 .credentials.yaml',
           checkedAt: Date.now(),
         }
         return state.lastStatus
@@ -468,8 +466,8 @@ export function createConnectionManager({
         allCount: 0,
         runningCount: 0,
         recentSession: null,
-        error: refused ? `Host 未应答 (${refused[1]})` : `连接失败：${cleanInline(msg).slice(0, 72)}`,
-        hint: '打开 DSH 后按 r 自动探测挂钩，或在「连接与 Host」中切换 / 启动本地 Host',
+        error: refused ? `Host 无响应 (${refused[1]})` : `连接失败：${cleanInline(msg).slice(0, 72)}`,
+        hint: '启动 DSH 后按 r 扫描，或在「连接与 Host」切换节点',
         checkedAt: Date.now(),
       }
       return state.lastStatus

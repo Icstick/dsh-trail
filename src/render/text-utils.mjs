@@ -3,6 +3,19 @@ import { stripTerminalControls } from './sanitize.mjs'
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
+/** Strip terminal controls, collapse whitespace to single spaces, and trim. */
+export function cleanInline(value, fallback = '') {
+  const clean = stripTerminalControls(String(value ?? ''), { preserveNewlines: false })
+    .replace(/\s+/gu, ' ')
+    .trim()
+  return clean || fallback
+}
+
+/** Normalize a filesystem path for case-insensitive, trailing-slash-free comparison. */
+export function normPath(p) {
+  return String(p ?? '').replace(/[\\/]+$/u, '').toLowerCase()
+}
+
 /** First line of a possibly multi-line string, stripped of terminal controls and trimmed. */
 export function firstLine(text) {
   return stripTerminalControls(text, { preserveNewlines: true }).split('\n')[0].trim()

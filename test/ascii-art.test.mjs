@@ -1,53 +1,170 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { HOME_LOGO_LINES, COMPACT_LOGO_LINES, renderHomeBanner, renderEmptySessionArt } from '../src/ui/ascii-art.mjs'
+import {
+  WORDMARK_LINES,
+  WHALE_GIRL_SPRITE,
+  GEMINI_CAT_SPRITE,
+  HOME_CHIBI_SPRITE,
+  COMPACT_CHIBI_SPRITE,
+  renderPixelSprite,
+  renderHomeBanner,
+  renderEmptySessionArt,
+} from '../src/ui/ascii-art.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 
-test('HOME_LOGO_LINES and COMPACT_LOGO_LINES use 1-cell safe ASCII within 50 cols', () => {
-  for (const line of HOME_LOGO_LINES) {
-    assert.ok(visibleWidth(line) <= 50)
-    assert.equal(stripAnsi(line), line)
+test('pixel sprites and wordmark use strictly 1-cell safe glyphs with uniform dimensions', () => {
+  const sprites = [WHALE_GIRL_SPRITE, GEMINI_CAT_SPRITE, HOME_CHIBI_SPRITE, COMPACT_CHIBI_SPRITE]
+  for (const sprite of sprites) {
+    assert.ok(sprite.width > 0 && sprite.height > 0)
+    assert.equal(sprite.height % 2, 0, 'even height ensures clean top/bottom pixel pairs')
+    assert.equal(sprite.rows.length, sprite.height)
+    for (const row of sprite.rows) {
+      assert.equal(row.length, sprite.width)
+      for (const ch of row) {
+        if (ch === '.') continue
+        const rgb = sprite.palette[ch]
+        assert.ok(Array.isArray(rgb) && rgb.length === 3, `missing palette entry for ${ch}`)
+      }
+    }
+    const plainRows = renderPixelSprite(sprite, 'none')
+    assert.equal(plainRows.length, sprite.height / 2)
+    for (const r of plainRows) {
+      assert.equal(stripAnsi(r), r)
+      assert.equal(visibleWidth(r), r.length, 'must be strictly 1-cell safe')
+      assert.equal(visibleWidth(r), sprite.width)
+    }
   }
-  for (const line of COMPACT_LOGO_LINES) {
-    assert.ok(visibleWidth(line) <= 42)
+
+  const wmWidth = visibleWidth(WORDMARK_LINES[0])
+  assert.equal(wmWidth, 32)
+  for (const line of WORDMARK_LINES) {
     assert.equal(stripAnsi(line), line)
+    assert.equal(visibleWidth(line), line.length)
+    assert.equal(visibleWidth(line), wmWidth)
   }
 })
 
-test('renderHomeBanner adapts across widths, disables cleanly, and respects capability=none', () => {
+const hasUnclosedSgr = line => {
+  const matches = [...line.matchAll(/\x1b\[([0-9;]*)m/g)]
+  if (matches.length === 0) return false
+  return matches[matches.length - 1][1] !== '0'
+}
+
+test('renderPixelSprite degrades cleanly across truecolor, ansi256, basic16, and none', () => {
+  const tc = renderPixelSprite(COMPACT_CHIBI_SPRITE, 'truecolor')
+  assert.ok(tc.some(l => l.includes('38;2;')))
+  for (const l of tc) {
+    assert.equal(hasUnclosedSgr(l), false, 'row must close SGR cleanly')
+    assert.equal(visibleWidth(stripAnsi(l)), COMPACT_CHIBI_SPRITE.width)
+  }
+
+  const c256 = renderPixelSprite(COMPACT_CHIBI_SPRITE, 'ansi256')
+  assert.ok(c256.some(l => l.includes('38;5;')))
+  assert.equal(c256.some(l => l.includes('38;2;')), false)
+  for (const l of c256) {
+    assert.equal(hasUnclosedSgr(l), false)
+    assert.equal(visibleWidth(stripAnsi(l)), COMPACT_CHIBI_SPRITE.width)
+  }
+
+  const c16 = renderPixelSprite(COMPACT_CHIBI_SPRITE, 'basic16')
+  assert.ok(c16.some(l => l.includes('\x1b[')))
+  assert.equal(c16.some(l => l.includes('38;2;') || l.includes('38;5;')), false)
+  for (const l of c16) {
+    assert.equal(hasUnclosedSgr(l), false)
+    assert.equal(visibleWidth(stripAnsi(l)), COMPACT_CHIBI_SPRITE.width)
+  }
+
+  const none = renderPixelSprite(COMPACT_CHIBI_SPRITE, 'none')
+  assert.equal(none.some(l => l.includes('\x1b[')), false)
+  for (const l of none) assert.equal(visibleWidth(l), COMPACT_CHIBI_SPRITE.width)
+})
+
+test('renderHomeBanner adapts across widths, capabilities, and disables cleanly', () => {
   const palNone = paletteOf(createTheme('midnight', { capability: 'none' }), 'none')
-  const wide = renderHomeBanner(90, palNone)
-  assert.equal(wide.length, HOME_LOGO_LINES.length)
-  for (const line of wide) {
+  const wideNone = renderHomeBanner(90, palNone, { capability: 'none' })
+  assert.equal(wideNone.length, HOME_CHIBI_SPRITE.height / 2)
+  assert.ok(wideNone.some(l => l.includes('█▀▄')))
+  assert.ok(wideNone.some(l => l.includes('DeepSeek Harness')))
+  for (const line of wideNone) {
     assert.equal(stripAnsi(line), line)
     assert.ok(visibleWidth(line) <= 90)
   }
 
-  const compact = renderHomeBanner(38, palNone)
-  assert.equal(compact.length, COMPACT_LOGO_LINES.length)
-  for (const line of compact) assert.ok(visibleWidth(line) <= 38)
+  const mediumNone = renderHomeBanner(48, palNone, { capability: 'none' })
+  assert.equal(mediumNone.length, COMPACT_CHIBI_SPRITE.height / 2)
+  assert.ok(mediumNone.some(l => l.includes('█▀▄')))
+  for (const line of mediumNone) {
+    assert.equal(stripAnsi(line), line)
+    assert.ok(visibleWidth(line) <= 48)
+  }
 
-  assert.deepEqual(renderHomeBanner(28, palNone), [])
+  const narrowNone = renderHomeBanner(30, palNone, { capability: 'none' })
+  assert.equal(narrowNone.length, COMPACT_CHIBI_SPRITE.height / 2)
+  assert.ok(narrowNone.some(l => l.includes('dsh-trail')))
+  for (const line of narrowNone) assert.ok(visibleWidth(line) <= 30)
+
+  assert.deepEqual(renderHomeBanner(20, palNone), [])
   assert.deepEqual(renderHomeBanner(90, palNone, { asciiArt: false }), [])
 
-  const palColor = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
-  const styled = renderHomeBanner(90, palColor)
-  assert.ok(styled.some(l => l.includes('\x1b[')))
-  for (const line of styled) assert.ok(visibleWidth(stripAnsi(line)) <= 90)
+  for (const cap of ['truecolor', 'ansi256', 'basic16']) {
+    const palColor = paletteOf(createTheme('midnight', { capability: cap }), cap)
+    const styled = renderHomeBanner(90, palColor, { capability: cap })
+    assert.equal(styled.length, HOME_CHIBI_SPRITE.height / 2)
+    assert.ok(styled.some(l => l.includes('\x1b[')))
+    for (const line of styled) assert.ok(visibleWidth(stripAnsi(line)) <= 90)
+
+    const styledCompact = renderHomeBanner(40, palColor, { compact: true, capability: cap })
+    assert.equal(styledCompact.length, COMPACT_CHIBI_SPRITE.height / 2)
+    assert.ok(styledCompact.some(l => l.includes('\x1b[')))
+    for (const line of styledCompact) assert.ok(visibleWidth(stripAnsi(line)) <= 40)
+  }
 })
 
-test('renderEmptySessionArt preserves centered welcome text and respects asciiArt=false', () => {
-  const pal = paletteOf(createTheme('midnight', { capability: 'none' }), 'none')
-  const artLines = renderEmptySessionArt(80, pal, { asciiArt: true })
-  const plainArt = artLines.map(stripAnsi)
-  const welcome = plainArt.find(l => l.includes('直接输入开始新会话'))
+test('renderEmptySessionArt renders Whale-Girl + Gemini Cat on wide panes, Whale-Girl only on medium, and styled fallback when narrow/disabled', () => {
+  const palNone = paletteOf(createTheme('midnight', { capability: 'none' }), 'none')
+  const palTc = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+
+  const wideNone = renderEmptySessionArt(80, palNone, { asciiArt: true, capability: 'none' })
+  assert.equal(wideNone.length, 19)
+  const welcome = wideNone.find(l => l.includes('直接输入开始新会话'))
   assert.ok(welcome)
   assert.equal(welcome.match(/^ */)[0].length, 31)
-  assert.ok(plainArt.some(l => l.includes('Tab 补全命令')))
+  assert.ok(wideNone.some(l => l.includes('Tab 补全')))
+  for (const line of wideNone) {
+    assert.equal(stripAnsi(line), line)
+    assert.ok(visibleWidth(line) <= 80)
+  }
 
-  const minimal = renderEmptySessionArt(80, pal, { asciiArt: false }).map(stripAnsi)
-  assert.ok(minimal.some(l => l.includes('attach to a running DSH host')))
-  assert.equal(minimal.some(l => l.includes('/\\_/\\')), false)
+  // On wide panes (>=52), sprite rows include Whale-Girl (23) + gap (4) + Gemini Cat (18) = 45 cells + left pad
+  const lastSpritePlain = wideNone[WHALE_GIRL_SPRITE.height / 2 - 1]
+  const widePad = Math.floor((80 - 45) / 2)
+  assert.equal(visibleWidth(lastSpritePlain.slice(widePad)), 45)
+
+  const wideStyled = renderEmptySessionArt(80, palTc, { asciiArt: true, capability: 'truecolor' })
+  assert.equal(wideStyled.length, 19)
+  assert.ok(wideStyled.some(l => l.includes('38;2;')))
+  for (const line of wideStyled) assert.ok(visibleWidth(stripAnsi(line)) <= 80)
+
+  // Medium width (30..51): Whale-Girl alone (23 cells), no Gemini Cat
+  const medium = renderEmptySessionArt(50, palNone, { asciiArt: true, capability: 'none' })
+  const medLastSprite = medium[WHALE_GIRL_SPRITE.height / 2 - 1]
+  assert.ok(visibleWidth(medLastSprite.trimStart()) <= 23)
+  for (const line of medium) assert.ok(visibleWidth(line) <= 50)
+
+  // Disabled or narrow (<30): minimal centered text without sprites, still palette-styled when colored
+  const minimal = renderEmptySessionArt(80, palNone, { asciiArt: false })
+  assert.ok(minimal.some(l => l.includes('dsh-trail')))
+  assert.ok(minimal.some(l => l.includes('直接输入开始新会话')))
+  assert.equal(minimal.some(l => l.includes('\u2580') || l.includes('\u2588')), false)
+
+  const minimalStyled = renderEmptySessionArt(80, palTc, { asciiArt: false, capability: 'truecolor' })
+  assert.ok(minimalStyled.some(l => l.includes('\x1b[')))
+  for (const line of minimalStyled) assert.ok(visibleWidth(stripAnsi(line)) <= 80)
+
+  const narrow = renderEmptySessionArt(28, palTc, { asciiArt: true, capability: 'truecolor' })
+  assert.ok(narrow.some(l => stripAnsi(l).includes('直接输入开始新会话')))
+  assert.ok(narrow.some(l => l.includes('\x1b[')))
+  for (const line of narrow) assert.ok(visibleWidth(stripAnsi(line)) <= 28)
 })

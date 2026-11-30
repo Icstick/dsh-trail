@@ -5,13 +5,10 @@
 //
 // Row shape: { label, onEnter?, keystrokes?: { d: fn, s: fn, ... } }
 // Panel shape lives on ui.list: { title, index, scrollOffset, pageSize, rows, hint, onKey? }
-import { stripTerminalControls } from '../render/sanitize.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { clipWithEllipsis, padTo, visibleWidth } from './width.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { renderCard, cardDimensions } from './card.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(value ?? '', { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 const DEFAULT_VIEW_SIZE = 12
 

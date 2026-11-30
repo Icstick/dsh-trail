@@ -1,11 +1,11 @@
-# dsh-trail 通用配置模板
+# dsh-trail config (~/.dsh-trail/config.toml)
 base = "http://127.0.0.1:3080"
 
 [[hosts]]
 name = "local"
 base = "http://127.0.0.1:3080"
 
-# 远程：程序自己起 ssh 隧道，退出时收掉（推荐方式）
+# 远程 Host（自动拉起 SSH 隧道，退出时关闭）
 # [[hosts]]
 # name = "cloud"
 # base = "http://127.0.0.1:13080"
@@ -14,34 +14,31 @@ base = "http://127.0.0.1:3080"
 # ssh = "<remote-ssh-alias>"
 # ssh_remote_port = 3080
 # ssh_local_port = 13080
-# 安全边界：非回环地址（非 127.0.0.1 / 127.0.0.0/8 / ::1 / localhost，含 LAN / Tailscale / WireGuard IP）
-# 使用明文 http:/ws: 时默认一律拒发 Cookie 并抛错阻断；仅受控内网测试时显式设为 true 才放行并输出警告
-# allow_insecure = false
+# allow_insecure = false   # 非回环明文 http/ws 默认拒绝，设为 true 放行
 
-# 界面与主题：支持 4 级色彩自动降级，并兼容旧预设名（default / dark / light / mono）
-# 现代预设：midnight / nord-mist / catppuccin-mocha / paper-light / violet-frost / mono
+# 主题与界面：midnight / nord-mist / catppuccin-mocha / paper-light / violet-frost / mono
 # theme = "midnight"
 # theme = { preset = "midnight", user = "36", tool = "33" }
 # colorMode = "auto"           # auto / truecolor / 256 / 16 / none
-# syntaxHighlight = true       # 控制可选模块 src/ui/syntax.mjs 代码块关键字着色
-# codeBlockPrefix = true       # 代码块左侧柔和竖轨前缀（false 可获得零前缀纯净复制）
-# sidepanelWorkState = true    # 宽屏右侧栏是否展示 [work-state] 进展摘要
-# outerBorder = true           # 全屏 TUI 外边框显示
-# asciiArt = true              # 主菜单与空会话 ASCII-Art 装饰
-# bellOnPending = true         # 收到审批或提问卡片时触发终端响铃
-# bellOnTurnEnd = false        # 后台回合结束时触发终端响铃
+# syntaxHighlight = true       # 代码块语法高亮
+# codeBlockPrefix = true       # 代码块左侧竖线（false 方便直接框选复制）
+# sidepanelWorkState = true    # 宽屏侧栏显示 [work-state]
+# outerBorder = true           # 全屏外边框
+# asciiArt = true              # 主菜单与空会话 ASCII 图
+# bellOnPending = true         # 待审批/提问时响铃
+# bellOnTurnEnd = false        # 回合结束时响铃
 
-# 分屏前缀键与方向：tmux（Ctrl+B）或 alt；vertical 或 horizontal
+# 分屏：splitKeys = "tmux" (Ctrl+B) | "alt"；orientation = "vertical" | "horizontal"
 # splitKeys = "tmux"
 # orientation = "vertical"
 
-# 键位覆盖：动作 = 按键规格（写 null / false 解绑）
+# 自定义键位（设为 null / false 解绑）
 # [keybindings]
 # "app:prefix" = "ctrl+t"
 
-# 详细程度：按类别分档（运行期亦可用 /details <类别> <档位> 即时切换）
+# 消息详细度（会话内可用 /details 实时调整）
 # [details]
-# system = "collapsed"      # hidden / collapsed / full（控制 [work-state] 与 [acp:observation] 等后台注入）
+# system = "collapsed"      # hidden / collapsed / full
 # job = "line"              # hidden / line / full
 # approval = "line"         # hidden / line / full
 # reasoning = "summary"     # hidden / summary / full

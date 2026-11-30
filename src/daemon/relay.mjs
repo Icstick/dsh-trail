@@ -5,27 +5,11 @@
 // It deliberately carries no view state: a relay that kept `createSessionState()`
 // would grow without bound in a process that never draws.
 import { createCacheWriter } from './cache.mjs'
+import { abortableSleep } from '../connect/sleep.mjs'
 
 const TRANSIENT_DISK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
 const MAX_DISK_RETRIES = 3
 const DEFAULT_MAX_DISK_FAILURES = 20
-
-const sleep = (ms, signal) => {
-  if (signal?.aborted) return Promise.resolve()
-  return new Promise(resolve => {
-    let settled = false
-    const done = () => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    timer.unref?.()
-    signal?.addEventListener('abort', done, { once: true })
-  })
-}
 
 /**
  * @param follow   same shape as followSession: ({sessionId, maxMessages, throughSeq, signal})
@@ -38,7 +22,7 @@ export function createRelay({
   file,
   maxMessages = 50,
   log = () => {},
-  wait = sleep,
+  wait = abortableSleep,
   maxBackoff = 10_000,
   compactOnSnapshot = true,
   maxDiskFailures = DEFAULT_MAX_DISK_FAILURES,

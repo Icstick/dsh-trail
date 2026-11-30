@@ -3,13 +3,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { shortAge } from '../render/text.mjs'
-import { scanCacheSync } from '../daemon/cache.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { scanCacheSync } from '../daemon/cache.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
 
 const mb = bytes => (bytes / 1024 / 1024).toFixed(2) + ' MB'
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 /** One entry per cached Session, newest write first. */
 export function cacheEntries({ root, only = null, now = Date.now() }) {

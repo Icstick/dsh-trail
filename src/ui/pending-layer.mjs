@@ -2,12 +2,9 @@
 // and question cards via card.mjs and handles empty-composer pending shortcuts.
 import { isApproval, isQuestion } from '../session/pending.mjs'
 import { S } from '../render/symbols.mjs'
-import { stripTerminalControls } from '../render/sanitize.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { clipWithEllipsis } from './width.mjs'
 import { renderCard } from './card.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(value ?? '', { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 const firstClean = candidates => {
   for (const candidate of candidates) {
@@ -73,7 +70,7 @@ export function createPendingLayer({
         title: S.approval + ' [\u6388\u6743] ' + toolName,
         badge,
         rows: [reason ? clipWithEllipsis(reason, 240) : '\u786e\u8ba4\u6267\u884c\u6b64\u64cd\u4f5c\uff1f'],
-        hint: 'y \u5141\u8bb8\u4e00\u6b21 \u00b7 n \u62d2\u7edd \u00b7 Esc \u4ea4\u7ed9\u522b\u7684\u5ba2\u6237\u7aef',
+        hint: 'y \u5141\u8bb8\u4e00\u6b21 \u00b7 n \u62d2\u7edd \u00b7 Esc \u8f6c\u4ea4',
         width,
         palette,
         borderRole,
@@ -98,7 +95,7 @@ export function createPendingLayer({
         title: '? \u9700\u8981\u786e\u8ba4',
         badge: paneBadge,
         rows: [prompt, ...optRows],
-        hint: '1-9 \u9009\u62e9 \u00b7 Enter \u63d0\u4ea4 \u00b7 Esc \u4ea4\u7ed9\u522b\u7684\u5ba2\u6237\u7aef',
+        hint: '1-9 \u9009\u62e9 \u00b7 Enter \u63d0\u4ea4 \u00b7 Esc \u8f6c\u4ea4',
         width,
         palette,
         borderRole: 'accent',

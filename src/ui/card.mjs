@@ -1,9 +1,6 @@
 // Bounded rounded-border card frame for modal overlays (pending & list-layer).
-import { stripTerminalControls } from '../render/sanitize.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { wrap, padTo, clipWithEllipsis, visibleWidth } from './width.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(value ?? '', { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 const hasOpenOsc8 = text => {
   const idx = text.lastIndexOf('\x1b]8;')

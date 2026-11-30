@@ -4,6 +4,8 @@
 // The list is only available as a stream, so one subscription feeds both the
 // workspace picker and the archived filter.
 
+import { abortableSleep } from '../connect/sleep.mjs'
+
 export function createWorkspaceState() {
   const state = { items: [], archived: new Set(), pinned: [] }
   const applyValue = value => {
@@ -46,18 +48,7 @@ export function startWorkspaces({ openStream, BASE, cookie, authority, onChange 
   const state = createWorkspaceState()
   const stopController = new AbortController()
   // unref'd and abort-aware: a pending backoff must never block exit or delay stop().
-  const sleep = wait ?? ((ms, signal) => new Promise(resolve => {
-    if (signal?.aborted) { resolve(); return }
-    let timer = null
-    const done = () => {
-      if (timer !== null) { clearTimeout(timer); timer = null }
-      signal?.removeEventListener?.('abort', done)
-      resolve()
-    }
-    timer = setTimeout(done, ms)
-    timer.unref?.()
-    signal?.addEventListener?.('abort', done, { once: true })
-  }))
+  const sleep = wait ?? abortableSleep
   let stopped = false
   let current = null
   const streamOpts = signal => ({

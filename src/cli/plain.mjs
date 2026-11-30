@@ -5,13 +5,11 @@ import process from 'node:process'
 import { randomUUID } from 'node:crypto'
 import { createSessionState } from '../session/store.mjs'
 import { renderEvent, renderUserText, eventText, titleOf } from '../render/text.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/background.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
 import { formatSessionMarkdown } from '../ui/export-md.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
 export function createPlain({ rpc, BASE, cookie, followSession, authority, stdout = process.stdout, env = process.env }) {
   const write = text => { stdout.write(String(text ?? '')) }

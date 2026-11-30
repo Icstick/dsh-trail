@@ -2,175 +2,13 @@
 import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
 import { titleOf, shortAge, shortCwd } from '../render/text.mjs'
-import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
+import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { segmentGraphemes, visibleWidth, clipTo, clipFlat, padTo } from '../ui/width.mjs'
-import { tokenizeKeys, normalizeKey } from '../ui/keymap.mjs'
+import { normalizeKey } from '../ui/keymap.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
 import { paletteOf } from '../ui/palette.mjs'
 import { readWorkspaces } from '../ui/workspaces.mjs'
-
-const cleanInline = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
-
-const isPrintable = key => {
-  if (typeof key !== 'string' || key.length === 0) return false
-  const code = key.codePointAt(0)
-  if (code === undefined || code < 0x20 || code === 0x7f) return false
-  if (code >= 0x80 && code <= 0x9f) return false
-  return true
-}
-
-const PASTE_START = '\u001b[200~'
-const PASTE_END = '\u001b[201~'
-const PASTE_START_PREFIXES = ['\u001b[', '\u001b[2', '\u001b[20', '\u001b[200']
-const PASTE_END_PREFIXES = ['\u001b', '\u001b[', '\u001b[2', '\u001b[20', '\u001b[201']
-const MAX_CTRL_CARRY = 4096
-
-const findCtrlTerminator = (str, start, allowBel) => {
-  for (let i = start; i < str.length; i += 1) {
-    const code = str.charCodeAt(i)
-    if ((allowBel && code === 0x07) || code === 0x9c || code === 0x18 || code === 0x1a) {
-      return i + 1
-    }
-    if (code === 0x1b && i + 1 < str.length && str.charCodeAt(i + 1) === 0x5c) {
-      return i + 2
-    }
-  }
-  return -1
-}
-
-const createInputProcessor = () => {
-  let pasting = false
-  let pasteStripper = createControlStripper({ preserveNewlines: false })
-  let pasteTail = ''
-  let ctrlCarry = ''
-
-  const consumeOutsidePaste = input => {
-    const str = ctrlCarry + input
-    ctrlCarry = ''
-    let out = ''
-    let i = 0
-    while (i < str.length) {
-      if (str.startsWith(PASTE_START, i)) {
-        return { text: out, pasteAt: i + PASTE_START.length, rest: str }
-      }
-      const code = str.charCodeAt(i)
-      if (code === 0x1b) {
-        if (i + 1 === str.length) {
-          out += '\u001b'
-          i += 1
-          continue
-        }
-        const next = str.charCodeAt(i + 1)
-        if (next === 0x5d || next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
-          const end = findCtrlTerminator(str, i + 2, true)
-          if (end === -1) {
-            const rem = str.slice(i)
-            ctrlCarry = rem.length <= MAX_CTRL_CARRY ? rem : ''
-            break
-          }
-          i = end
-          continue
-        }
-        if (next === 0x5b && PASTE_START_PREFIXES.includes(str.slice(i))) {
-          ctrlCarry = str.slice(i)
-          break
-        }
-        out += '\u001b'
-        i += 1
-        continue
-      }
-      if (code === 0x9b) {
-        let j = i + 1
-        while (j < str.length) {
-          const c = str.charCodeAt(j)
-          if (c >= 0x20 && c <= 0x3f) j += 1
-          else break
-        }
-        if (j === str.length) {
-          const rem = str.slice(i)
-          ctrlCarry = rem.length <= MAX_CTRL_CARRY ? rem : ''
-          break
-        }
-        const term = str.charCodeAt(j)
-        if (term >= 0x40 && term <= 0x7e) {
-          i = j + 1
-          continue
-        }
-        i += 1
-        continue
-      }
-      if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) {
-        const end = findCtrlTerminator(str, i + 1, true)
-        if (end === -1) {
-          const rem = str.slice(i)
-          ctrlCarry = rem.length <= MAX_CTRL_CARRY ? rem : ''
-          break
-        }
-        i = end
-        continue
-      }
-      if (code >= 0x80 && code <= 0x9f) {
-        i += 1
-        continue
-      }
-      out += str[i]
-      i += 1
-    }
-    return { text: out, pasteAt: -1, rest: '' }
-  }
-
-  return chunk => {
-    if (chunk === null || chunk === undefined) return []
-    let remaining = Buffer.isBuffer(chunk)
-      ? chunk.toString('utf8')
-      : (typeof chunk === 'string' ? chunk : String(chunk))
-    if (remaining.length === 0) return []
-    const events = []
-
-    while (remaining.length > 0) {
-      if (pasting) {
-        const combined = pasteTail + remaining
-        pasteTail = ''
-        remaining = ''
-        const endIdx = combined.indexOf(PASTE_END)
-        if (endIdx !== -1) {
-          const body = combined.slice(0, endIdx)
-          const text = pasteStripper.push(body)
-          pasteStripper.flush()
-          if (text) events.push({ type: 'paste', text })
-          pasting = false
-          pasteStripper = createControlStripper({ preserveNewlines: false })
-          remaining = combined.slice(endIdx + PASTE_END.length)
-          continue
-        }
-        let hold = 0
-        for (const pfx of PASTE_END_PREFIXES) {
-          if (combined.endsWith(pfx) && pfx.length > hold) hold = pfx.length
-        }
-        const safePart = hold > 0 ? combined.slice(0, -hold) : combined
-        pasteTail = hold > 0 ? combined.slice(-hold) : ''
-        const text = pasteStripper.push(safePart)
-        if (text) events.push({ type: 'paste', text })
-        break
-      }
-
-      const res = consumeOutsidePaste(remaining)
-      if (res.text) {
-        for (const rawKey of tokenizeKeys(res.text)) {
-          events.push({ type: 'key', key: rawKey })
-        }
-      }
-      if (res.pasteAt === -1) break
-      pasting = true
-      pasteStripper = createControlStripper({ preserveNewlines: false })
-      pasteTail = ''
-      remaining = res.rest.slice(res.pasteAt)
-    }
-
-    return events
-  }
-}
+import { createInputProcessor, isPrintable } from './home-input.mjs'
 
 export const picker = async ({
   rpc,
@@ -221,7 +59,6 @@ export const picker = async ({
   const paint = (col, s) => (col && reset ? col + s + reset : s)
 
   const safeBase = cleanInline(BASE)
-  const normPath = p => String(p ?? '').replace(/[\\/]+$/u, '').toLowerCase()
   const currentCwd = normPath(typeof cwd === 'function' ? cwd() : cwd)
   const FILTER_MODES = ['all', 'running', 'cwd']
   const FILTER_LABELS = { all: '全部', running: '运行中', cwd: '当前目录' }
@@ -305,7 +142,7 @@ export const picker = async ({
       ? splitNotice
       : (filter
         ? '  过滤: ' + filter + '  (Esc 清空 · Tab 切视图)'
-        : '  过滤: (输入关键词 · Tab 切视图:' + FILTER_LABELS[filterMode] + ' · Ctrl+S 分屏)')
+        : '  过滤: 输入关键词 · Tab ' + FILTER_LABELS[filterMode] + ' · Ctrl+S 分屏')
 
     const lines = [
       '',
@@ -353,14 +190,14 @@ export const picker = async ({
     }
 
     const status = splitFirst
-      ? '\u2191\u2193 选择第2格 · Enter 双屏打开 · Esc 取消分屏'
-      : '\u2191\u2193 选 · Tab 切(' + FILTER_LABELS[filterMode] + ') · Ctrl+S 分屏 · Enter 打开 · Esc ' + (filter ? '清空' : '退出')
+      ? '\u2191\u2193 选择第 2 格 · Enter 打开 · Esc 取消'
+      : '\u2191\u2193 选 · Tab ' + FILTER_LABELS[filterMode] + ' · Ctrl+S 分屏 · Enter 打开 · Esc ' + (filter ? '清空' : '退出')
     screen.draw(lines, {
       input: '',
       prompt: '',
       status,
       outerBorder: useOuterBorder,
-      outerTitle: 'dsh-trail · 会话选择器',
+      outerTitle: 'dsh-trail · 会话',
       outerBadge: FILTER_LABELS[filterMode] + ' · ' + posText,
       palette: pal,
       capability,
