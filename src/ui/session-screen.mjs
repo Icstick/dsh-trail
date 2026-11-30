@@ -5,6 +5,7 @@ import { sidePanel } from './sidepanel.mjs'
 import { paletteOf } from './palette.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
 import { titleOf } from '../render/text.mjs'
+import { renderEmptySessionArt } from './ascii-art.mjs'
 
 export function createScreenView(ctx) {
   const {
@@ -23,10 +24,24 @@ export function createScreenView(ctx) {
     syntaxHighlight = true,
     codeBlockPrefix = true,
     sidepanelWorkState = true,
+    outerBorder = false,
+    asciiArt = true,
+    getTheme = null,
+    getOuterBorder = null,
+    getAsciiArt = null,
+    hasPendingFor = null,
   } = ctx
 
   const cap = capability ?? theme?.capability
-  const pal = paletteOf(theme, cap)
+  const currentTheme = () => (typeof getTheme === 'function' ? getTheme() : theme)
+  const currentPalette = () => paletteOf(currentTheme(), cap)
+  const isOuterBorderOn = () => {
+    const enabled = typeof getOuterBorder === 'function' ? Boolean(getOuterBorder()) : Boolean(outerBorder)
+    if (!enabled) return false
+    const { columns, rows } = screen.size()
+    return columns >= 30 && rows >= 8
+  }
+  const isAsciiArtOn = () => (typeof getAsciiArt === 'function' ? getAsciiArt() !== false : asciiArt !== false)
   const fallbackCaches = new WeakMap()
   let lastTitle = null
 
@@ -56,7 +71,11 @@ export function createScreenView(ctx) {
 
   /** The width one pane's transcript gets, given the current layout. */
   const bodyWidth = () => {
-    const { columns: width, rows } = screen.size()
+    const { columns: rawWidth, rows: rawRows } = screen.size()
+    const borderOn = isOuterBorderOn()
+    const width = borderOn ? rawWidth - 2 : rawWidth
+    const rows = borderOn ? rawRows - 2 : rawRows
+    const pal = currentPalette()
     const visible = ctx.split() ? panes : [panes[ctx.focus()]].filter(Boolean)
     // The side panel only earns its space when there is one pane and a wide
     // terminal; splitting already spends the width on a second transcript.
@@ -91,25 +110,27 @@ export function createScreenView(ctx) {
     return false
   }
 
-  const wordmark = width => {
-    const art = ['', '', 'dsh-trail', '\u2500'.repeat(12), 'attach to a running DSH host', '', '直接输入开始新会话', '输入 @ 引用文件/目录 · /new 选择工作区']
-    return art.map(line => ' '.repeat(Math.max(0, Math.floor((width - visibleWidth(line)) / 2))) + line)
-  }
-
   const draw = () => {
+    const pal = currentPalette()
+    const activeTheme = currentTheme()
+    const borderOn = isOuterBorderOn()
     const focus = ctx.focus()
     const { each, panel, visible } = bodyWidth()
-    const { columns, rows } = screen.size()
+    const { columns: rawColumns, rows: rawRows } = screen.size()
+    const columns = borderOn ? rawColumns - 2 : rawColumns
+    const rows = borderOn ? rawRows - 2 : rawRows
 
-    const rendered = visible.map(pane => {
+    const rendered = visible.map((pane, idx) => {
+      const isVerticalLast = visible.length > 1 && ctx.orientation() !== 'horizontal' && idx === visible.length - 1
+      const paneWidth = isVerticalLast ? Math.max(20, each - 1) : each
       const content = hasContent(pane)
       let lines
       let transientTail = 0
       if (content) {
         const units = buildUnits(pane.state, {
-          width: each,
+          width: paneWidth,
           details: details.values,
-          theme,
+          theme: activeTheme,
           capability: cap,
           folded: ui.folded,
           anchor: ui.anchor,
@@ -121,10 +142,10 @@ export function createScreenView(ctx) {
         transientTail = (lastUnit?.cacheable === false || lastUnit?.transient) ? lastUnit.lines.length : 0
         lines = units.flatMap(unit => unit.lines)
       } else {
-        lines = wordmark(each)
+        lines = renderEmptySessionArt(paneWidth, pal, { asciiArt: isAsciiArtOn() })
       }
       const isFocused = pane === panes[focus]
-      const paneStatusBudget = Math.max(1, each - (isFocused ? 2 : 0))
+      const paneStatusBudget = Math.max(1, paneWidth - (isFocused ? 2 : 0))
       const paneStatusBase = statusBar(pane.state, pane.extra, paneStatusBudget, { palette: pal })
       const statusReset = pal.reset ? ((pal.statusBg || '') + (pal.statusFg || '')) : ''
       const focusMark = isFocused
@@ -133,6 +154,8 @@ export function createScreenView(ctx) {
       return {
         sessionId: pane.sessionId,
         title: paneTitle(pane),
+        running: Boolean(pane.extra?.running),
+        hasPending: Boolean(hasPendingFor?.(pane.sessionId)),
         lines,
         status: paneStatusBase + focusMark,
         scroll: pane.scroll ?? 0,
@@ -152,7 +175,7 @@ export function createScreenView(ctx) {
 
     const prefixLabel = keymap.label('app:prefix')
     const hint = ctx.prefix()
-      ? '  [' + prefixLabel + ' \u2026 w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · x 关格 · Esc 取消]'
+      ? '  [' + prefixLabel + ' \u2026 w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · s 换位 · n 新格 · h 主页 · x 关格 · Esc 取消]'
       : (panes.length > 1 ? '  [' + prefixLabel + ' 前缀]' : '')
     const suffix = (panes.length > 1 ? ' \u25c0' : '') + hint
     const budget = Math.max(20, columns - visibleWidth(suffix) - 1)
@@ -173,20 +196,27 @@ export function createScreenView(ctx) {
       screen.setTitle?.(nextTitle)
     }
 
+    const outerBadge = panes.length > 1
+      ? (ctx.orientation() === 'horizontal' ? '双格上下' : '双格左右')
+      : (fTitle || '')
+
     screen.drawPanes({
       panes: rendered,
       focusIndex: focus,
       side: panel,
       orientation: ctx.orientation(),
+      outerBorder: borderOn,
+      outerTitle: 'dsh-trail',
+      outerBadge,
       input: ui.input,
       cursor: cursorVal,
       prompt: ui.editing ? '\u270e ' : ui.steer ? '\u21e2 ' : '\u276f ',
-      placeholder: (!ui.editing && !ui.steer) ? '输入消息 · @ 引用文件或目录 · /new 选工作区 · /help 帮助' : '',
+      placeholder: (!ui.editing && !ui.steer) ? '输入消息 · @ 引用文件 · / 分屏/命令(Tab补全) · /home 主菜单' : '',
       ruleLabel,
       composing: ui.steer,
       toast: toastLine,
       palette: pal,
-      theme,
+      theme: activeTheme,
       capability: cap,
       transientTail: visible.length === 1 ? (rendered[0]?.transientTail ?? 0) : 0,
       ...(layerEntries ? { layerEntries } : { layerLines: layers.lines() }),
@@ -210,7 +240,7 @@ export function createScreenView(ctx) {
     const units = buildUnits(pane.state, {
       width: each,
       details: details.values,
-      theme,
+      theme: currentTheme(),
       capability: cap,
       folded: ui.folded,
       syntaxHighlight,
@@ -265,7 +295,7 @@ export function createScreenView(ctx) {
     const units = buildUnits(pane.state, {
       width: each,
       details: details.values,
-      theme,
+      theme: currentTheme(),
       capability: cap,
       folded: ui.folded,
       syntaxHighlight,

@@ -11,7 +11,7 @@ import process from 'node:process'
 import { spawn } from 'node:child_process'
 import { homeDir, credentialsFile } from './connect/credentials.mjs'
 import { createConnectionManager } from './connect/attach.mjs'
-import { loadConfig, resolveHost, cookiePathFor, CONFIG_FILE, CACHE_DIR, sampleConfig } from './config.mjs'
+import { loadConfig, resolveHost, cookiePathFor, CONFIG_FILE, CACHE_DIR, sampleConfig, saveUserPreferences } from './config.mjs'
 import { createCli } from './cli/commands.mjs'
 import { cacheLines } from './cli/cache.mjs'
 import { runDoctor } from './cli/doctor.mjs'
@@ -52,6 +52,7 @@ const VALUE_FLAGS = new Set([
   '--max-messages',
   '--recent',
   '--session',
+  '--out',
 ])
 
 const BOOLEAN_FLAGS = new Set([
@@ -67,12 +68,16 @@ const BOOLEAN_FLAGS = new Set([
   '--json',
   '--verbose',
   '--all-hosts',
+  '--steer',
+  '--tools',
 ])
 
 const KNOWN_COMMANDS = new Set([
   'list',
   'tail',
   'copy',
+  'export',
+  'send',
   'open',
   'resume',
   'serve',
@@ -159,9 +164,11 @@ function usage(baseDisplay) {
   console.log('  dsh-trail                打开多级菜单工作台（自动探测挂钩本机 Host）')
   console.log('  dsh-trail resume         选一个已有会话接上（↑↓ 选，Enter 打开）')
   console.log('  dsh-trail open <id>      直接打开指定会话')
-  console.log('  dsh-trail list           列出会话（纯文本）')
-  console.log('  dsh-trail tail <id> [n]  跟流输出，适合管道')
+  console.log('  dsh-trail list [--json]  列出会话（纯文本 / JSON）')
+  console.log('  dsh-trail tail <id> [n] [--json]  跟流输出（纯文本 / NDJSON），适合管道')
   console.log('  dsh-trail copy <id> [seq] 打印一条消息的纯文本，可接 clip / xclip')
+  console.log('  dsh-trail export <id> [--out <文件>] [--tools]  导出会话为 Markdown')
+  console.log('  dsh-trail send <id> <消息> [--steer] [--json]  非交互式发送消息')
   console.log('  dsh-trail serve --session <id>...  常驻跟一个或多个会话，把帧写进本地缓存（关终端不丢流）')
   console.log('  dsh-trail cache [id]     看缓存里有什么：每份多大、多少帧、最后写于何时')
   console.log('  dsh-trail serve --detach 把 serve 放到后台跑（关掉终端也不停）；--status 看，--stop 停')
@@ -646,7 +653,7 @@ async function main() {
       const prevTui = tuiActive
       tuiActive = true
       try {
-        await openSession({
+        return await openSession({
           sessionId: id,
           secondId,
           initialPrompt,
@@ -661,6 +668,10 @@ async function main() {
           syntaxHighlight: config.syntaxHighlight,
           codeBlockPrefix: config.codeBlockPrefix,
           sidepanelWorkState: config.sidepanelWorkState,
+          outerBorder: config.outerBorder,
+          asciiArt: config.asciiArt,
+          bellOnPending: config.bellOnPending,
+          bellOnTurnEnd: config.bellOnTurnEnd,
           colorMode: config.colorMode,
         })
       } finally {
@@ -919,6 +930,7 @@ async function main() {
       runDoctorInline,
       whereInfo,
       initConfig,
+      saveConfig: prefs => saveUserPreferences(prefs, CONFIG_FILE),
       theme: config.theme,
       colorMode: config.colorMode,
       followSession: options => conn.replayFollow(options),
@@ -926,25 +938,34 @@ async function main() {
       openStream: options => conn.openStream(options),
     })
 
+    const runHomeMenu = async () => {
+      const [initialStatus, initialDaemonStatus] = await Promise.all([
+        conn.checkStatus(),
+        inspectServeStatus(CACHE_ROOT),
+      ])
+      tuiActive = true
+      try { await cli.home({ initialStatus, initialDaemonStatus }) } finally { tuiActive = false }
+    }
+
     try {
-      if (command === 'list') await cli.list()
-      else if (command === 'tail') await cli.tail(rest)
+      if (command === 'list') await cli.list({ json: hasFlag('--json') })
+      else if (command === 'tail') await cli.tail(rest, { json: hasFlag('--json') })
       else if (command === 'copy') await cli.copy(rest)
-      else if (command === 'open') await open(rest[0], rest[1])
-      else if (command === undefined) {
-        if (process.stdout.isTTY) {
-          const [initialStatus, initialDaemonStatus] = await Promise.all([
-            conn.checkStatus(),
-            inspectServeStatus(CACHE_ROOT),
-          ])
-          tuiActive = true
-          try { await cli.home({ initialStatus, initialDaemonStatus }) } finally { tuiActive = false }
-        } else {
-          await cli.home()
-        }
+      else if (command === 'export') {
+        await cli.exportSession(rest, { out: flag('--out'), includeTools: hasFlag('--tools') })
+      } else if (command === 'send') {
+        await cli.send(rest, { steer: hasFlag('--steer'), json: hasFlag('--json') })
+      } else if (command === 'open') {
+        const res = await open(rest[0], rest[1])
+        if (res?.action === 'home' && process.stdout.isTTY) await runHomeMenu()
+      } else if (command === undefined) {
+        if (process.stdout.isTTY) await runHomeMenu()
+        else await cli.home()
       } else if (command === 'resume') {
+        let res = null
         if (process.stdout.isTTY) tuiActive = true
-        try { await cli.picker() } finally { tuiActive = false }
+        try { res = await cli.picker() } finally { tuiActive = false }
+        if (res?.action === 'home' && process.stdout.isTTY) await runHomeMenu()
       } else if (command === 'serve') await runServe(flags('--session'))
       else usage(conn.base)
     } catch (error) {

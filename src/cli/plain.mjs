@@ -1,10 +1,14 @@
-// Plain-text output: list and tail. Both work without a TTY.
+// Plain-text output: list, tail, copy, export, and send. All work without a TTY.
+import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
+import { randomUUID } from 'node:crypto'
 import { createSessionState } from '../session/store.mjs'
 import { renderEvent, renderUserText, eventText, titleOf } from '../render/text.mjs'
 import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/background.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
+import { formatSessionMarkdown } from '../ui/export-md.mjs'
 
 const cleanInline = value =>
   stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
@@ -13,9 +17,24 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
   const write = text => { stdout.write(String(text ?? '')) }
   const writeLine = text => { stdout.write(String(text ?? '') + '\n') }
 
-  const list = async () => {
+  const list = async ({ json = false } = {}) => {
     const value = await rpc('session/list', { _request: {} })
     const items = value?.items ?? []
+    if (json) {
+      writeLine(JSON.stringify({
+        base: cleanInline(BASE),
+        count: items.length,
+        items: items.map(item => ({
+          sessionId: cleanInline(item?.sessionId ?? ''),
+          title: cleanInline(titleOf(item)),
+          running: Boolean(item?.running),
+          cwd: cleanInline(item?.cwd ?? ''),
+          updatedAt: item?.updatedAt ?? null,
+          origin: item?.origin ?? null,
+        })),
+      }, null, 2))
+      return
+    }
     writeLine(items.length + ' sessions on ' + cleanInline(BASE))
     for (const item of items.slice(0, 40)) {
       const idCol = padTo(clipFlat(item?.sessionId ?? '', 45), 46)
@@ -23,12 +42,12 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
     }
   }
 
-  const tail = async args => {
+  const tail = async (args, { json = false } = {}) => {
     const sessionId = args[0]
     if (!sessionId) throw new Error('tail needs a sessionId')
     const maxMessages = Number(args[1] ?? 40)
     const state = createSessionState()
-    writeLine('attaching to ' + cleanInline(sessionId) + ' on ' + cleanInline(BASE))
+    if (!json) writeLine('attaching to ' + cleanInline(sessionId) + ' on ' + cleanInline(BASE))
     const rawSeconds = (env?.DSH_TRAIL_SECONDS !== undefined && env.DSH_TRAIL_SECONDS !== '')
       ? env.DSH_TRAIL_SECONDS
       : env?.DSH_TUI_SECONDS
@@ -64,6 +83,10 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
     try {
       for await (const frame of followSession(followOpts)) {
         const outcome = state.ingest(frame)
+        if (json) {
+          writeLine(JSON.stringify(frame))
+          continue
+        }
         if (outcome.kind === 'snapshot') {
           writeLine('— history: ' + outcome.added + ' events (cursor ' + state.cursor + ', more: ' + state.hasMore + ') —')
           for (const event of state.events) {
@@ -168,5 +191,69 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
     write(clean.replace(/\n?$/, '\n'))
   }
 
-  return { list, tail, copy }
+  const exportSession = async (args, { out = null, includeTools = false, writeFile = null } = {}) => {
+    const sessionId = args[0]
+    if (!sessionId) throw new Error('export needs a sessionId')
+    const state = createSessionState()
+    const controller = new AbortController()
+    let sawSnapshot = false
+    const followOpts = {
+      base: BASE,
+      cookie,
+      ...(authority === undefined ? {} : { authority }),
+      sessionId,
+      maxMessages: 2000,
+      signal: controller.signal,
+    }
+    try {
+      for await (const frame of followSession(followOpts)) {
+        state.ingest(frame)
+        if (frame?.type === 'snapshot') {
+          sawSnapshot = true
+          break
+        }
+      }
+    } finally {
+      controller.abort()
+    }
+    if (!sawSnapshot && state.events.length === 0) {
+      throw new Error('no snapshot received for ' + cleanInline(sessionId))
+    }
+    const md = formatSessionMarkdown(state, { sessionId, includeTools })
+    if (out) {
+      const target = path.resolve(String(out))
+      const writer = typeof writeFile === 'function'
+        ? writeFile
+        : (p, content) => {
+            fs.mkdirSync(path.dirname(p), { recursive: true })
+            fs.writeFileSync(p, content, 'utf8')
+          }
+      await writer(target, md)
+      writeLine('exported ' + target + ' (' + Buffer.byteLength(md, 'utf8') + ' bytes)')
+    } else {
+      write(md)
+    }
+  }
+
+  const send = async (args, { steer = false, json = false } = {}) => {
+    const sessionId = args[0]
+    const text = args.slice(1).join(' ').trim()
+    if (!sessionId || !text) throw new Error('send needs <sessionId> <message>')
+    const mode = steer ? 'steer' : 'queue'
+    const receipt = await rpc('session/prompt', {
+      request: {
+        sessionId,
+        requestId: randomUUID(),
+        mode,
+        content: [{ type: 'text', text }],
+      },
+    })
+    if (json) {
+      writeLine(JSON.stringify({ sessionId, mode, receipt: receipt ?? null }))
+    } else {
+      writeLine((receipt?.accepted === false ? 'rejected' : 'sent') + ' (' + mode + ') -> ' + cleanInline(sessionId))
+    }
+  }
+
+  return { list, tail, copy, exportSession, send }
 }

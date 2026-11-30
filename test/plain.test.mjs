@@ -190,3 +190,67 @@ test('plain.copy forwards authority, selects seq/latest, sanitizes output, and r
   await emptyPlain.copy(['s-empty'])
   assert.match(emptyStdout.text(), /no snapshot received/)
 })
+
+test('plain supports list --json, tail --json, exportSession (stdout & file), and send (--steer / --json)', async () => {
+  const stdout = makeStdout()
+  const prompts = []
+  const written = []
+  const plain = createPlain({
+    rpc: async (method, args) => {
+      if (method === 'session/list') {
+        return {
+          items: [
+            { sessionId: 's1', running: true, cwd: 'D:/proj', updatedAt: 1000, projections: { values: { title: 'Task 1' } } },
+          ],
+        }
+      }
+      if (method === 'session/prompt') {
+        prompts.push(args)
+        return { accepted: true }
+      }
+      return {}
+    },
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c',
+    stdout,
+    followSession: async function* () {
+      yield {
+        type: 'snapshot',
+        header: { id: 's1', cwd: 'D:/proj', title: '导出测试' },
+        cursor: 2,
+        hasMore: false,
+        records: [
+          { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hello' }] } } },
+          { event: { seq: 2, type: 'tool/call', data: { name: 'run', arguments: '{}' } } },
+          { event: { seq: 3, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'world' }] } } } },
+        ],
+      }
+    },
+  })
+
+  await plain.list({ json: true })
+  const listObj = JSON.parse(stdout.text())
+  assert.equal(listObj.count, 1)
+  assert.equal(listObj.items[0].sessionId, 's1')
+
+  stdout.chunks.length = 0
+  await plain.tail(['s1'], { json: true })
+  const ndjson = JSON.parse(stdout.text().trim())
+  assert.equal(ndjson.type, 'snapshot')
+
+  stdout.chunks.length = 0
+  await plain.exportSession(['s1'], { includeTools: true })
+  assert.match(stdout.text(), /# 导出测试/)
+  assert.match(stdout.text(), /工具调用 `run`/)
+
+  stdout.chunks.length = 0
+  await plain.exportSession(['s1'], { out: 'out.md', writeFile: (p, md) => written.push({ p, md }) })
+  assert.equal(written.length, 1)
+  assert.match(stdout.text(), /exported .*out\.md/)
+
+  stdout.chunks.length = 0
+  await plain.send(['s1', 'check', 'status'], { steer: true, json: true })
+  assert.equal(prompts[0].request.mode, 'steer')
+  assert.equal(prompts[0].request.content[0].text, 'check status')
+  assert.equal(JSON.parse(stdout.text()).mode, 'steer')
+})

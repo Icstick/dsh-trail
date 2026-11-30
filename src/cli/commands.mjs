@@ -21,6 +21,7 @@ export function createCli({
   runDoctorInline,
   whereInfo,
   initConfig,
+  saveConfig,
   theme,
   colorMode,
   stdin,
@@ -58,6 +59,7 @@ export function createCli({
       stdout,
       theme: config?.theme ?? theme,
       colorMode: config?.colorMode ?? colorMode,
+      outerBorder: Boolean(config?.outerBorder),
       env,
     })
   }
@@ -83,6 +85,7 @@ export function createCli({
         runDoctorInline,
         whereInfo,
         initConfig,
+        saveConfig,
         ...extra,
       })
     },
@@ -90,5 +93,7 @@ export function createCli({
     list: plain.list,
     tail: plain.tail,
     copy: plain.copy,
+    exportSession: plain.exportSession,
+    send: plain.send,
   }
 }

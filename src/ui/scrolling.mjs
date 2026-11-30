@@ -1,8 +1,8 @@
 // Scrolling the viewport and pulling older history in behind it.
 export function createScrolling({ panes, screen, getFocus, isSplit, redraw }) {
   // Positive lines = look further back (bigger distance from the bottom).
-  const scrollBy = lines => {
-    const focus = getFocus()
+  const scrollBy = (lines, targetIndex = null) => {
+    const focus = (typeof targetIndex === 'number' && panes[targetIndex]) ? targetIndex : getFocus()
     const pane = panes[focus]
     if (!pane) return
     const visibleIndex = isSplit() ? focus : 0

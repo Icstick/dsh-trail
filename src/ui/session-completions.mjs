@@ -71,7 +71,9 @@ export function createCompletions(ui, opts = {}) {
     }
 
     const wsItems = typeof getWorkspaces === 'function' ? getWorkspaces() : undefined
-    ui.completions = completionFor(ui.input, { workspaces: wsItems })
+    const sessionId = typeof getSessionId === 'function' ? getSessionId() : undefined
+    const modelChoices = Array.isArray(ui?.modelChoices) ? ui.modelChoices : undefined
+    ui.completions = completionFor(ui.input, { workspaces: wsItems, sessionId, modelChoices })
     clampIndex()
   }
 

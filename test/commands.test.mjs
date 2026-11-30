@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { COMMANDS, completionFor, applyCompletion } from '../src/ui/commands.mjs'
+import { COMMANDS, NO_ARG_COMMANDS, completionFor, applyCompletion, longestCommonPrefix } from '../src/ui/commands.mjs'
 import { CATEGORIES, LEVELS } from '../src/ui/detail.mjs'
 
 const texts = list => list.map(item => item.text)
@@ -16,7 +16,7 @@ test('a bare slash lists every command', () => {
 
 test('a prefix narrows the command list', () => {
   assert.deepEqual(texts(completionFor('/det')), ['/details'])
-  assert.deepEqual(texts(completionFor('/s')), ['/steer', '/sessions'])
+  assert.deepEqual(texts(completionFor('/s')), ['/steer', '/sessions', '/split'])
 })
 
 test('an unknown prefix completes to nothing', () => {
@@ -94,4 +94,44 @@ test('/details handles unknown, prototype-name, and extra-arg inputs safely', ()
   assert.deepEqual(completionFor('/details constructor '), [])
   assert.deepEqual(completionFor('/details toString '), [])
   assert.deepEqual(completionFor('/details system full extra'), [])
+})
+
+test('/home completes cleanly and appears in COMMANDS before /quit', () => {
+  assert.deepEqual(texts(completionFor('/ho')), ['/home'])
+  const homeIdx = COMMANDS.findIndex(c => c.name === '/home')
+  const quitIdx = COMMANDS.findIndex(c => c.name === '/quit')
+  assert.ok(homeIdx >= 0 && homeIdx < quitIdx)
+})
+
+test('NO_ARG_COMMANDS omit trailing space while arg commands keep trailing space, and longestCommonPrefix works', () => {
+  const [homeItem] = completionFor('/ho')
+  assert.equal(homeItem.replace, '/home')
+  assert.ok(NO_ARG_COMMANDS.has('/home'))
+  const [themeItem] = completionFor('/th')
+  assert.equal(themeItem.replace, '/theme ')
+  assert.equal(longestCommonPrefix(['/workspace ', '/workspace new']), '/workspace ')
+  assert.equal(longestCommonPrefix(['abc', 'xyz']), '')
+})
+
+test('subcommand and argument completions work for /theme, /border, /split, /workspace, /queue, /copy, /model, /export', () => {
+  assert.equal(completionFor('/theme ').length, 6)
+  assert.deepEqual(texts(completionFor('/theme n')), ['nord-mist'])
+  assert.equal(completionFor('/theme n')[0].replace, '/theme nord-mist')
+
+  assert.deepEqual(texts(completionFor('/border ')), ['on', 'off'])
+  assert.deepEqual(texts(completionFor('/split ')), ['new', 'vertical', 'horizontal'])
+  assert.deepEqual(texts(completionFor('/split v')), ['vertical'])
+
+  const wsItems = completionFor('/workspace ', { workspaces: [{ title: 'Alpha', path: 'D:/alpha' }] })
+  assert.ok(wsItems.some(i => i.text === 'new') && wsItems.some(i => i.text === '1. Alpha'))
+
+  assert.deepEqual(texts(completionFor('/queue ')), ['rm', 'steer', 'edit'])
+  assert.deepEqual(texts(completionFor('/copy ')), ['code'])
+
+  const modItems = completionFor('/model ', { modelChoices: [{ provider: 'openai', model: 'gpt-5', name: 'GPT-5' }] })
+  assert.deepEqual(texts(modItems), ['global', '1. openai/gpt-5'])
+
+  const expItems = completionFor('/export ', { sessionId: 'session-12345678' })
+  assert.ok(expItems.some(i => i.text === 'dsh-session-12345678.md'))
+  assert.ok(expItems.some(i => i.text === '--tools'))
 })

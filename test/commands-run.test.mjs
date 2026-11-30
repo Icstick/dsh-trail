@@ -956,3 +956,94 @@ test('/new opens workspace picker when workspaces are registered, supports /new 
   await runCommand('/help', ctx)
   assert.ok(ctx.ui.list.rows.some(r => r.label.includes('@路径')))
 })
+
+test('/sessions supports keystroke s to open in split pane and /home triggers goHome', async () => {
+  const splitOpened = []
+  let wentHome = 0
+  const { ctx } = setup({}, {
+    items: [row('session-1', 'D:/a', 'First', 2), row('session-2', 'D:/b', 'Second', 1)],
+  })
+  ctx.openSplit = id => { splitOpened.push(id) }
+  ctx.goHome = () => { wentHome += 1 }
+
+  await runCommand('/sessions', ctx)
+  assert.match(ctx.ui.list.hint, /s 分屏打开/)
+  ctx.ui.list.rows[0].keystrokes.s()
+  assert.deepEqual(splitOpened, ['session-1'])
+  assert.equal(ctx.ui.list, null)
+
+  assert.equal(await runCommand('/home', ctx), true)
+  assert.equal(wentHome, 1)
+})
+
+test('/split supports picker, new, and keyword lookup', async () => {
+  const pickerCalls = []
+  const splitOpened = []
+  const { ctx, calls } = setup({}, {
+    items: [row('session-alpha', 'D:/a', '前端样式修复', 2), row('session-beta', 'D:/b', '后端连接重构', 1)],
+  }, {
+    'session/create': { sessionId: 'session-split-new' },
+  })
+  ctx.openSplit = id => { splitOpened.push(id) }
+  ctx.openSplitPicker = ori => { pickerCalls.push(ori) }
+
+  await runCommand('/split', ctx)
+  await runCommand('/split horizontal', ctx)
+  assert.deepEqual(pickerCalls, [null, 'horizontal'])
+
+  await runCommand('/split new', ctx)
+  assert.ok(calls.some(c => c.method === 'session/create'))
+  assert.deepEqual(splitOpened, ['session-split-new'])
+
+  await runCommand('/split 后端', ctx)
+  assert.deepEqual(splitOpened, ['session-split-new', 'session-beta'])
+})
+
+test('/find searches loaded events and jumps to seq on Enter, and /theme + /border + /export work cleanly', async () => {
+  const jumped = []
+  const themes = []
+  let borderState = false
+  const written = []
+  const { ctx } = setup()
+  ctx.state.header = { id: 'session-find01', title: '测试导出', cwd: 'D:/proj' }
+  ctx.state.events = [
+    { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '请检查路由错误' }] } },
+    { seq: 2, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已定位到路由关键词命中' }] } } },
+    { seq: 3, type: 'tool/call', data: { name: 'read_file', arguments: { path: 'src/main.mjs' } } },
+  ]
+  ctx.jumpToSeq = seq => { jumped.push(seq); return true }
+  ctx.setTheme = name => { themes.push(name) }
+  ctx.getThemeName = () => themes[themes.length - 1] ?? 'midnight'
+  ctx.setOuterBorder = val => {
+    borderState = typeof val === 'boolean' ? val : !borderState
+    return borderState
+  }
+  ctx.writeFile = (p, content) => { written.push({ path: p, content }) }
+
+  await runCommand('/find 路由', ctx)
+  assert.ok(ctx.ui.list)
+  assert.equal(ctx.ui.list.rows.length, 2)
+  ctx.ui.list.rows[0].onEnter()
+  assert.deepEqual(jumped, [2])
+  assert.equal(ctx.ui.anchor, 'e2')
+  assert.equal(ctx.ui.list, null)
+
+  await runCommand('/theme nord-mist', ctx)
+  assert.deepEqual(themes, ['nord-mist'])
+  await runCommand('/theme', ctx)
+  assert.equal(ctx.ui.list.rows.length, 6)
+  ctx.ui.list.rows[2].onEnter()
+  assert.equal(themes[1], 'catppuccin-mocha')
+
+  await runCommand('/border on', ctx)
+  assert.equal(borderState, true)
+  await runCommand('/border', ctx)
+  assert.equal(borderState, false)
+
+  await runCommand('/export notes.md --tools', ctx)
+  assert.equal(written.length, 1)
+  assert.match(written[0].path, /notes\.md$/)
+  assert.match(written[0].content, /## 用户/)
+  assert.match(written[0].content, /请检查路由错误/)
+  assert.match(written[0].content, /工具调用 `read_file`/)
+})

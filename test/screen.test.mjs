@@ -405,3 +405,90 @@ test('Screen.draw locks row/column cursors around │, avoids trailing sidepanel
   none.screen.draw(['hello'], { input: '', placeholder: '提示文本', status: 'S', palette, capability: 'none' })
   assert.equal(/\x1b\[[0-9;]*m/.test(none.stream.text), false)
 })
+
+test('vertical split right-most pane wraps at cellWidth-1 without dropping text and preserves [焦点] + badges', () => {
+  const { screen, stream } = screenOf(43, 10)
+  // cellWidth = floor((43 - 3) / 2) = 20 -> right-most wraps at 19
+  const rightLine = 'A'.repeat(19) + 'Z'
+  screen.drawPanes({
+    panes: [
+      { sessionId: 'session-1111aaaa', title: '一个超级无敌长的标题测试', running: true, hasPending: true, lines: ['left'] },
+      { sessionId: 'session-2222bbbb', title: '右窗格标题', lines: [rightLine] },
+    ],
+    focusIndex: 0,
+    input: '',
+    status: 'S',
+  })
+  const plainRows = stripAnsi(stream.text).split('\r\n')
+  assert.ok(plainRows[0].includes('[焦点] ! \u27f3'), 'header keeps [焦点] + ! + ⟳: ' + plainRows[0])
+  // 'Z' must wrap onto the next row instead of being clipped off
+  assert.ok(plainRows.some(r => r.endsWith('Z')), 'right-most wrapped char preserved: ' + JSON.stringify(plainRows))
+  for (const row of plainRows) assert.ok(visibleWidth(row) <= 43)
+})
+
+test('drawStacked renders per-pane headers with [焦点] when panes carry metadata', () => {
+  const { screen, stream } = screenOf(60, 14)
+  screen.drawPanes({
+    orientation: 'horizontal',
+    panes: [
+      { sessionId: 'session-top111', title: '上面会话', lines: ['top-msg'], running: true },
+      { sessionId: 'session-bot222', title: '下面会话', lines: ['bot-msg'] },
+    ],
+    focusIndex: 1,
+    input: '',
+    status: 'STACK',
+  })
+  const plainRows = stripAnsi(stream.text).split('\r\n')
+  assert.ok(plainRows.some(r => r.includes('top111') && r.includes('上面会话') && r.includes('\u27f3')))
+  assert.ok(plainRows.some(r => r.includes('bot222') && r.includes('下面会话') && r.includes('[焦点]')))
+  assert.ok(plainRows.some(r => r === '\u2500'.repeat(60)))
+})
+
+test('outerBorder draws full-viewport rounded frame across draw, drawPanes, drawStacked, degrades on small screens, and obeys capability=none', () => {
+  const fullPal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  for (const mode of ['draw', 'drawPanes', 'drawStacked']) {
+    const { screen, stream } = screenOf(60, 16)
+    const baseFrame = {
+      outerBorder: true,
+      outerTitle: 'dsh-trail',
+      outerBadge: '测试',
+      input: 'abc',
+      cursor: 1,
+      status: 'STATUS',
+      palette: fullPal,
+    }
+    if (mode === 'draw') screen.draw(['hello'], baseFrame)
+    else if (mode === 'drawPanes') screen.drawPanes({ ...baseFrame, panes: [{ lines: ['L'] }, { lines: ['R'] }] })
+    else screen.drawPanes({ ...baseFrame, orientation: 'horizontal', panes: [{ lines: ['T'] }, { lines: ['B'] }] })
+
+    const plainRows = stripAnsi(stream.text.replace(/\x1b\[\d+;\d+H\x1b\[\?25h$/u, '')).split('\r\n')
+    assert.equal(plainRows.length, 16, `${mode} outerBorder fills 16 rows`)
+    assert.ok(plainRows[0].startsWith('\u256d\u2500 dsh-trail') && plainRows[0].endsWith('\u2500\u256e'))
+    assert.ok(plainRows[15].startsWith('\u2570') && plainRows[15].endsWith('\u256f'))
+    for (const r of plainRows) {
+      assert.ok(visibleWidth(r) <= 60, `${mode} row width overflow: ${JSON.stringify(r)}`)
+    }
+    const cursorMatch = /\x1b\[(\d+);(\d+)H\x1b\[\?25h$/u.exec(stream.text)
+    assert.ok(cursorMatch)
+    // Cursor shifted inside border (+1 row, +1 col): row 14 (status=15, bottomBorder=16), col = 4 ('❯ ' + 'a' + 1 + 1 border)
+    assert.equal(Number(cursorMatch[1]), 14)
+    assert.equal(Number(cursorMatch[2]), 5)
+  }
+
+  // Degrades gracefully on narrow <30 or short <8 terminals
+  {
+    const { screen, stream } = screenOf(25, 10)
+    screen.draw(['hi'], { outerBorder: true, input: '', status: 'S' })
+    const plain = stripAnsi(stream.text)
+    assert.equal(plain.includes('\u256d'), false)
+  }
+
+  // capability=none emits zero SGR with outerBorder=true
+  {
+    const { screen, stream } = screenOf(50, 12)
+    const theme = createTheme('midnight', { capability: 'none' })
+    const palette = paletteOf(theme, 'none')
+    screen.draw(['hi'], { outerBorder: true, outerTitle: 'dsh-trail', input: '', status: 'S', palette, capability: 'none' })
+    assert.equal(/\x1b\[[0-9;]*m/.test(stream.text), false)
+  }
+})

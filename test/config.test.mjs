@@ -194,5 +194,58 @@ test('sampleConfig produces valid TOML accepted by smol-toml and validateConfig'
   assert.match(text, /catppuccin-mocha/)
   assert.match(text, /codeBlockPrefix/)
   assert.match(text, /sidepanelWorkState/)
+  assert.match(text, /outerBorder/)
+  assert.match(text, /asciiArt/)
+  assert.match(text, /bellOnPending/)
+  assert.match(text, /bellOnTurnEnd/)
   assert.match(text, /system = "collapsed"/)
+})
+
+test('saveUserPreferences persists preferences safely while preserving [[hosts]] and comments', async () => {
+  const dir = sandbox()
+  const cfgPath = path.join(dir, 'nested', 'config.toml')
+  const configMod = await load()
+
+  // 1. Creates new file from sampleConfig when missing
+  configMod.saveUserPreferences({
+    theme: 'nord-mist',
+    outerBorder: false,
+    asciiArt: true,
+    bellOnTurnEnd: true,
+    details: { system: 'full' },
+  }, cfgPath)
+  const firstLoaded = configMod.loadConfig(cfgPath)
+  assert.equal(firstLoaded.theme, 'nord-mist')
+  assert.equal(firstLoaded.outerBorder, false)
+  assert.equal(firstLoaded.asciiArt, true)
+  assert.equal(firstLoaded.bellOnTurnEnd, true)
+  assert.equal(firstLoaded.details.system, 'full')
+
+  // 2. Updates existing file containing [[hosts]] and custom comments without losing them
+  const customFile = path.join(dir, 'custom.toml')
+  fs.writeFileSync(customFile, [
+    '# my custom comment',
+    'base = "http://127.0.0.1:2830"',
+    'theme = "midnight"',
+    '',
+    '[[hosts]]',
+    'name = "prod"',
+    'base = "http://127.0.0.1:13080"',
+    'ssh = "prod-box"',
+  ].join('\n'))
+  configMod.saveUserPreferences({
+    theme: 'catppuccin-mocha',
+    outerBorder: true,
+    bellOnPending: false,
+    details: { system: 'hidden' },
+  }, customFile)
+  const rawAfter = fs.readFileSync(customFile, 'utf8')
+  assert.match(rawAfter, /# my custom comment/)
+  const secondLoaded = configMod.loadConfig(customFile)
+  assert.equal(secondLoaded.theme, 'catppuccin-mocha')
+  assert.equal(secondLoaded.outerBorder, true)
+  assert.equal(secondLoaded.bellOnPending, false)
+  assert.equal(secondLoaded.details.system, 'hidden')
+  assert.equal(secondLoaded.hosts.length, 1)
+  assert.equal(secondLoaded.hosts[0].name, 'prod')
 })

@@ -41,6 +41,7 @@ export const home = async ({
   runDoctorInline = null,
   whereInfo = null,
   initConfig = null,
+  saveConfig = null,
 } = {}) => {
   if (!stdout?.isTTY) {
     await list()
@@ -58,6 +59,10 @@ export const home = async ({
     syntaxHighlight: true,
     codeBlockPrefix: true,
     sidepanelWorkState: true,
+    outerBorder: false,
+    asciiArt: true,
+    bellOnPending: true,
+    bellOnTurnEnd: false,
     details: {},
     keybindings: {},
   }
@@ -160,7 +165,10 @@ export const home = async ({
   }
 
   const draw = () => {
-    const { columns, rows } = screen.size()
+    const { columns: rawCols, rows: rawRows } = screen.size()
+    const useOuterBorder = Boolean(localConfig.outerBorder) && rawCols >= 30 && rawRows >= 8
+    const columns = useOuterBorder ? rawCols - 2 : rawCols
+    const rows = useOuterBorder ? rawRows - 2 : rawRows
     const compact = isCompact(columns)
     const page = getPage()
     const menuId = page.id
@@ -200,6 +208,7 @@ export const home = async ({
       notice,
       pal,
       compact,
+      asciiArt: localConfig.asciiArt !== false,
     })
 
     if (mode === 'menu') {
@@ -217,6 +226,9 @@ export const home = async ({
       prompt: '',
       status: rendered.statusBarText,
       noRule: true,
+      outerBorder: useOuterBorder,
+      outerTitle: 'dsh-trail 工作台',
+      outerBadge: breadcrumbFor(page).join(' \u25b8 '),
       palette: pal,
       capability,
       align: 'top',
@@ -670,6 +682,32 @@ export const home = async ({
         } else if (act.key === 'sidepanelWorkState') {
           localConfig.sidepanelWorkState = localConfig.sidepanelWorkState === false
           setNotice(`宽屏右侧栏 [work-state]：${localConfig.sidepanelWorkState ? '开启' : '关闭'}`, false)
+        } else if (act.key === 'outerBorder') {
+          localConfig.outerBorder = localConfig.outerBorder === false
+          setNotice(`全屏 TUI 外边框：${localConfig.outerBorder ? '开启' : '关闭'}`, false)
+        } else if (act.key === 'asciiArt') {
+          localConfig.asciiArt = localConfig.asciiArt === false
+          setNotice(`ASCII-Art 欢迎装饰：${localConfig.asciiArt ? '开启' : '关闭'}`, false)
+        } else if (act.key === 'bellOnPending') {
+          localConfig.bellOnPending = localConfig.bellOnPending === false
+          setNotice(`待审批/提问终端响铃：${localConfig.bellOnPending ? '开启' : '关闭'}`, false)
+        } else if (act.key === 'bellOnTurnEnd') {
+          localConfig.bellOnTurnEnd = !(localConfig.bellOnTurnEnd === true)
+          setNotice(`回合结束终端响铃：${localConfig.bellOnTurnEnd ? '开启' : '关闭'}`, false)
+        }
+        draw()
+        return
+      case 'save-prefs':
+        if (typeof saveConfig !== 'function') {
+          setNotice('当前模式未提供配置文件写入器', true)
+          draw()
+          return
+        }
+        try {
+          const savedPath = await saveConfig(localConfig)
+          setNotice(`已保存偏好到 ${savedPath || 'config.toml'}`, false)
+        } catch (error) {
+          setNotice(error?.message ?? String(error), true)
         }
         draw()
         return
@@ -999,7 +1037,27 @@ export const home = async ({
     }
   }
 
-  // Loop allows returning seamlessly from picker when user cancels picker with Esc/q.
+  const resetToRoot = async () => {
+    stack.length = 0
+    stack.push('root')
+    mode = 'menu'
+    splitFirst = null
+    inputSpec = null
+    viewerSpec = null
+    viewerScroll = 0
+    homeCompletions = []
+    homeCompIndex = 0
+    homeCompDismissedFor = null
+    editor.reset('')
+    notice = null
+    refreshPalette()
+    if (typeof actions?.refresh === 'function') {
+      try { connStatus = await actions.refresh() } catch {}
+    }
+    await refreshDaemonStatus()
+  }
+
+  // Loop allows returning seamlessly from picker or session (/home) into Home Menu.
   while (true) {
     finished = false
     const wasRaw = Boolean(stdin?.isRaw)
@@ -1049,21 +1107,26 @@ export const home = async ({
 
     if (outcome?.runPicker || outcome?.sessions) {
       const pickRes = await picker()
-      if (outcome?.runPicker && pickRes?.quit) {
-        // User pressed Esc/q inside session picker; return to Home Menu workbench.
-        if (typeof actions?.refresh === 'function') {
-          try { connStatus = await actions.refresh() } catch {}
-        }
+      if ((outcome?.runPicker && pickRes?.quit) || pickRes?.action === 'home') {
+        await resetToRoot()
         continue
       }
       return outcome?.sessions ? { sessions: true } : (pickRes ?? outcome)
     }
     if (outcome?.created) {
-      await open(outcome.created.id, undefined, outcome.created.text)
+      const openRes = await open(outcome.created.id, undefined, outcome.created.text)
+      if (openRes?.action === 'home') {
+        await resetToRoot()
+        continue
+      }
       return outcome
     }
     if (outcome?.openId) {
-      await open(outcome.openId, outcome.secondId)
+      const openRes = await open(outcome.openId, outcome.secondId)
+      if (openRes?.action === 'home') {
+        await resetToRoot()
+        continue
+      }
       return outcome
     }
     return outcome

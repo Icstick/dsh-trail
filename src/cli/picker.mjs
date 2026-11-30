@@ -185,6 +185,8 @@ export const picker = async ({
   screen: injectedScreen = null,
   theme,
   colorMode,
+  outerBorder = false,
+  cwd = () => process.cwd(),
   env = process.env,
 }) => {
   if (!stdout?.isTTY) { await list(); return }
@@ -204,6 +206,7 @@ export const picker = async ({
       id: cleanInline(item.sessionId),
       title: cleanInline(titleOf(item)),
       running: Boolean(item.running),
+      rawCwd: String(item.cwd ?? ''),
       cwd: cleanInline(shortCwd(item.cwd)),
       updatedAt: item.updatedAt,
     }))
@@ -218,15 +221,27 @@ export const picker = async ({
   const paint = (col, s) => (col && reset ? col + s + reset : s)
 
   const safeBase = cleanInline(BASE)
+  const normPath = p => String(p ?? '').replace(/[\\/]+$/u, '').toLowerCase()
+  const currentCwd = normPath(typeof cwd === 'function' ? cwd() : cwd)
+  const FILTER_MODES = ['all', 'running', 'cwd']
+  const FILTER_LABELS = { all: '全部', running: '运行中', cwd: '当前目录' }
+  let filterMode = 'all'
   let filter = ''
   let index = 0
   let scrollOffset = 0
+  let splitFirst = null
   let chosen = null
 
   const getFiltered = () => {
+    let baseList = items
+    if (filterMode === 'running') {
+      baseList = baseList.filter(it => it.running)
+    } else if (filterMode === 'cwd' && currentCwd) {
+      baseList = baseList.filter(it => normPath(it.rawCwd) === currentCwd)
+    }
     const needle = filter.trim().toLowerCase()
-    if (!needle) return items
-    return items.filter(it =>
+    if (!needle) return baseList
+    return baseList.filter(it =>
       it.title.toLowerCase().includes(needle)
       || it.cwd.toLowerCase().includes(needle)
       || it.id.toLowerCase().includes(needle),
@@ -247,7 +262,10 @@ export const picker = async ({
   }
 
   const draw = () => {
-    const { columns, rows } = screen.size()
+    const { columns: rawCols, rows: rawRows } = screen.size()
+    const useOuterBorder = Boolean(outerBorder) && rawCols >= 30 && rawRows >= 8
+    const columns = useOuterBorder ? rawCols - 2 : rawCols
+    const rows = useOuterBorder ? rawRows - 2 : rawRows
     const narrow = columns < 60
     const rowsPerItem = narrow ? 2 : 1
     const headerRows = 4
@@ -261,9 +279,10 @@ export const picker = async ({
     const posText = filtered.length > 0
       ? '第 ' + (index + 1) + '/' + filtered.length + ' 项'
       : '0/0 项'
+    const modeTag = '[' + FILTER_LABELS[filterMode] + ']'
     const headPrefix = '  dsh-trail  ·  '
     const headSep = '  ·  '
-    const fullHead = headPrefix + safeBase + headSep + posText
+    const fullHead = headPrefix + safeBase + headSep + modeTag + ' ' + posText
     let headRaw = fullHead
     if (visibleWidth(fullHead) > columns) {
       const posW = visibleWidth(posText)
@@ -279,14 +298,19 @@ export const picker = async ({
         }
       }
     }
-    const filterRaw = filter
-      ? '  过滤: ' + filter + '  (Esc 清空)'
-      : '  过滤: (输入关键词筛选)'
+    const splitNotice = splitFirst
+      ? '  分屏第1格: ' + clipFlat(splitFirst.title || splitFirst.id, 20) + ' -> Enter 选第2格'
+      : ''
+    const filterRaw = splitNotice
+      ? splitNotice
+      : (filter
+        ? '  过滤: ' + filter + '  (Esc 清空 · Tab 切视图)'
+        : '  过滤: (输入关键词 · Tab 切视图:' + FILTER_LABELS[filterMode] + ' · Ctrl+S 分屏)')
 
     const lines = [
       '',
       paint(pal.heading || pal.accent || pal.bold || '', clipTo(headRaw, columns, { ellipsis: '\u2026' })),
-      paint(filter ? (pal.accent || '') : (pal.dim || ''), clipTo(filterRaw, columns, { ellipsis: '\u2026' })),
+      paint((filter || splitFirst) ? (pal.accent || '') : (pal.dim || ''), clipTo(filterRaw, columns, { ellipsis: '\u2026' })),
       '',
     ]
 
@@ -328,8 +352,19 @@ export const picker = async ({
       }
     }
 
-    const status = '\u2191\u2193 选择 · 输入过滤 · Enter 打开 · Esc ' + (filter ? '清空' : '退出')
-    screen.draw(lines, { input: '', prompt: '', status, palette: pal, capability })
+    const status = splitFirst
+      ? '\u2191\u2193 选择第2格 · Enter 双屏打开 · Esc 取消分屏'
+      : '\u2191\u2193 选 · Tab 切(' + FILTER_LABELS[filterMode] + ') · Ctrl+S 分屏 · Enter 打开 · Esc ' + (filter ? '清空' : '退出')
+    screen.draw(lines, {
+      input: '',
+      prompt: '',
+      status,
+      outerBorder: useOuterBorder,
+      outerTitle: 'dsh-trail · 会话选择器',
+      outerBadge: FILTER_LABELS[filterMode] + ' · ' + posText,
+      palette: pal,
+      capability,
+    })
   }
 
   const wasRaw = Boolean(stdin?.isRaw)
@@ -358,6 +393,11 @@ export const picker = async ({
             resolve(); return
           }
           if (key === '\u001b') {
+            if (splitFirst) {
+              splitFirst = null
+              draw()
+              continue
+            }
             if (filter.length > 0) {
               filter = ''
               index = 0
@@ -367,10 +407,31 @@ export const picker = async ({
             }
             resolve(); return
           }
+          if (key === '\t') {
+            const nextIdx = (FILTER_MODES.indexOf(filterMode) + 1) % FILTER_MODES.length
+            filterMode = FILTER_MODES[nextIdx]
+            index = 0
+            scrollOffset = 0
+            draw()
+            continue
+          }
           if (key === 'q' && filter === '') {
             resolve(); return
           }
           const filtered = getFiltered()
+          if (key === '\u0013' || (key === 's' && filter === '')) {
+            const curItem = filtered[index]
+            if (curItem) {
+              if (!splitFirst) {
+                splitFirst = curItem
+                draw()
+              } else {
+                chosen = curItem
+                resolve(); return
+              }
+            }
+            continue
+          }
           if (key === '\r' || key === '\n') {
             if (filtered[index]) {
               chosen = filtered[index]
@@ -451,9 +512,14 @@ export const picker = async ({
   }
 
   if (chosen) {
+    if (splitFirst) {
+      stdout.write('分屏打开 ' + splitFirst.id + ' + ' + chosen.id + '\n')
+      const openRes = await open(splitFirst.id, chosen.id)
+      return { chosen: splitFirst, second: chosen, ...(openRes?.action ? { action: openRes.action } : {}) }
+    }
     stdout.write('打开 ' + chosen.id + '  ' + chosen.title + '\n')
-    await open(chosen.id)
-    return { chosen }
+    const openRes = await open(chosen.id)
+    return { chosen, ...(openRes?.action ? { action: openRes.action } : {}) }
   }
   return { quit: true }
 }

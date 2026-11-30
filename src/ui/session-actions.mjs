@@ -72,6 +72,7 @@ export function createActions(ctx) {
     }
     const raw = ui.input.trim()
     if (!raw) return
+    ctx.recordHistory?.(raw)
     setInput('')
     ui.completions = []
     let text = raw
@@ -91,6 +92,14 @@ export function createActions(ctx) {
       workspaces, keymap, jumpToSeq,
       // Commands that produce a Session (fork) open it in the pane they came from.
       openInPane: nextId => openInPane(panes[ctx.focus])(nextId),
+      openSplit: ctx.openSplit,
+      openSplitPicker: ctx.openSplitPicker,
+      openSplitNew: ctx.openSplitNew,
+      setTheme: ctx.setTheme,
+      getThemeName: ctx.getThemeName,
+      setOuterBorder: ctx.setOuterBorder,
+      writeFile: ctx.writeFile,
+      goHome: ctx.onHome,
       exit: exitHandler,
       onExit: exitHandler,
     })) return

@@ -35,6 +35,10 @@ const DEFAULTS = {
   syntaxHighlight: true,
   codeBlockPrefix: true,
   sidepanelWorkState: true,
+  outerBorder: true,
+  asciiArt: true,
+  bellOnPending: true,
+  bellOnTurnEnd: false,
   details: {},
   keybindings: {},
 }
@@ -218,7 +222,15 @@ export function validateConfig(parsed) {
     throw new Error('config: invalid colorMode "' + colorMode + '" (expected auto, truecolor, 256, 16, or none)')
   }
 
-  for (const flagName of ['syntaxHighlight', 'codeBlockPrefix', 'sidepanelWorkState']) {
+  for (const flagName of [
+    'syntaxHighlight',
+    'codeBlockPrefix',
+    'sidepanelWorkState',
+    'outerBorder',
+    'asciiArt',
+    'bellOnPending',
+    'bellOnTurnEnd',
+  ]) {
     if (parsed[flagName] !== undefined && typeof parsed[flagName] !== 'boolean') {
       throw new Error('config: ' + flagName + ' must be a boolean')
     }
@@ -234,6 +246,10 @@ export function validateConfig(parsed) {
     syntaxHighlight: parsed.syntaxHighlight ?? DEFAULTS.syntaxHighlight,
     codeBlockPrefix: parsed.codeBlockPrefix ?? DEFAULTS.codeBlockPrefix,
     sidepanelWorkState: parsed.sidepanelWorkState ?? DEFAULTS.sidepanelWorkState,
+    outerBorder: parsed.outerBorder ?? DEFAULTS.outerBorder,
+    asciiArt: parsed.asciiArt ?? DEFAULTS.asciiArt,
+    bellOnPending: parsed.bellOnPending ?? DEFAULTS.bellOnPending,
+    bellOnTurnEnd: parsed.bellOnTurnEnd ?? DEFAULTS.bellOnTurnEnd,
     details: validateDetails(parsed.details),
     keybindings: validateKeybindings(parsed.keybindings),
   }
@@ -338,6 +354,10 @@ export function sampleConfig() {
     '# syntaxHighlight = true       # 控制可选模块 src/ui/syntax.mjs 代码块关键字着色',
     '# codeBlockPrefix = true       # 代码块左侧柔和竖轨前缀（false 可获得零前缀纯净复制）',
     '# sidepanelWorkState = true    # 宽屏右侧栏是否展示 [work-state] 进展摘要',
+    '# outerBorder = true           # 全屏 TUI 外边框显示',
+    '# asciiArt = true              # 主菜单与空会话 ASCII-Art 装饰',
+    '# bellOnPending = true         # 收到审批或提问卡片时触发终端响铃',
+    '# bellOnTurnEnd = false        # 后台回合结束时触发终端响铃',
     '',
     '# 分屏前缀键与方向：tmux（Ctrl+B）或 alt；vertical 或 horizontal',
     '# splitKeys = "tmux"',
@@ -360,4 +380,124 @@ export function sampleConfig() {
     '# subagent = "collapsed"    # collapsed / inline',
     '',
   ].join('\n')
+}
+
+const PREF_KEYS = [
+  'theme',
+  'orientation',
+  'splitKeys',
+  'syntaxHighlight',
+  'codeBlockPrefix',
+  'sidepanelWorkState',
+  'outerBorder',
+  'asciiArt',
+  'bellOnPending',
+  'bellOnTurnEnd',
+]
+
+function formatTomlValue(value) {
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'string') return JSON.stringify(value)
+  return null
+}
+
+/**
+ * Persist user UI preferences into config.toml without clobbering [[hosts]] or comments.
+ * Validates the resulting TOML via parseConfigText() before writing to disk.
+ */
+export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
+  const existing = fs.existsSync(filePath)
+    ? fs.readFileSync(filePath, 'utf8')
+    : sampleConfig()
+
+  const lines = existing.split(/\r?\n/)
+  let firstSectionIdx = lines.findIndex(line => /^\s*\[/.test(line))
+  if (firstSectionIdx === -1) firstSectionIdx = lines.length
+
+  const pendingRootInserts = []
+  for (const key of PREF_KEYS) {
+    if (!Object.hasOwn(prefs, key)) continue
+    let val = prefs[key]
+    if (key === 'theme' && val && typeof val === 'object') {
+      val = val.preset ?? val.name
+    }
+    const formatted = formatTomlValue(val)
+    if (formatted === null) continue
+    const assignment = `${key} = ${formatted}`
+    const activeRe = new RegExp(`^\\s*${key}\\s*=`)
+    const commentedRe = new RegExp(`^\\s*#\\s*${key}\\s*=`)
+    let hit = -1
+    for (let i = 0; i < firstSectionIdx; i += 1) {
+      if (activeRe.test(lines[i])) { hit = i; break }
+    }
+    if (hit === -1) {
+      for (let i = 0; i < firstSectionIdx; i += 1) {
+        if (commentedRe.test(lines[i])) { hit = i; break }
+      }
+    }
+    if (hit !== -1) {
+      lines[hit] = assignment
+    } else {
+      pendingRootInserts.push(assignment)
+    }
+  }
+
+  if (pendingRootInserts.length > 0) {
+    let insertAt = firstSectionIdx
+    while (insertAt > 0 && lines[insertAt - 1].trim() === '') insertAt -= 1
+    lines.splice(insertAt, 0, ...pendingRootInserts)
+  }
+
+  const sysLevel = prefs?.details?.system
+  if (typeof sysLevel === 'string' && LEVELS.system.includes(sysLevel)) {
+    const sysLine = `system = ${JSON.stringify(sysLevel)}`
+    const activeHeaderIdx = lines.findIndex(line => /^\s*\[details\]\s*(?:#.*)?$/.test(line))
+    if (activeHeaderIdx !== -1) {
+      let sectionEnd = lines.length
+      for (let i = activeHeaderIdx + 1; i < lines.length; i += 1) {
+        if (/^\s*\[/.test(lines[i])) { sectionEnd = i; break }
+      }
+      let replaced = false
+      for (let i = activeHeaderIdx + 1; i < sectionEnd; i += 1) {
+        if (/^\s*(?:#\s*)?system\s*=/.test(lines[i])) {
+          lines[i] = sysLine
+          replaced = true
+          break
+        }
+      }
+      if (!replaced) lines.splice(activeHeaderIdx + 1, 0, sysLine)
+    } else {
+      const commentedHeaderIdx = lines.findIndex(line => /^\s*#\s*\[details\]/.test(line))
+      if (commentedHeaderIdx !== -1) {
+        lines[commentedHeaderIdx] = '[details]'
+        let replaced = false
+        for (let i = commentedHeaderIdx + 1; i < lines.length; i += 1) {
+          if (/^\s*\[/.test(lines[i])) break
+          if (/^\s*#\s*system\s*=/.test(lines[i])) {
+            lines[i] = sysLine
+            replaced = true
+            break
+          }
+        }
+        if (!replaced) lines.splice(commentedHeaderIdx + 1, 0, sysLine)
+      } else {
+        while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop()
+        lines.push('', '[details]', sysLine)
+      }
+    }
+  }
+
+  const nextText = lines.join('\n').replace(/\n*$/, '\n')
+  parseConfigText(nextText, filePath)
+
+  const dir = path.dirname(filePath)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(dir, 0o700) } catch {}
+  }
+  fs.writeFileSync(filePath, nextText, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(filePath, 0o600) } catch {}
+  }
+  return filePath
 }

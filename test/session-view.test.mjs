@@ -431,3 +431,95 @@ test('openSession supports @ directory drill-down and file insertion via Host fi
   input.emit('data', '\u0004')
   await done
 })
+
+test('openSession supports /home returning { action: "home" }, openSplitPicker, Tab chaining, /theme, prompt history, and bellOnPending', async () => {
+  // 1. /home exits with { action: 'home' } and Tab chains command -> arg completion
+  {
+    const { stream, input } = createFakeTty(100, 30)
+    const mocks = baseMocks()
+    const done = openSession({
+      sessionId: 'session-home-test',
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c=1',
+      rpc: mocks.rpc,
+      config: { colorMode: 'truecolor' },
+      followSession: mocks.followSession,
+      openStream: mocks.openStream,
+      stream,
+      input,
+    })
+    await flush()
+
+    // Type /th + Tab -> completes '/theme ' and shows 6 theme presets
+    input.emit('data', '/th\t')
+    await flush()
+    assert.ok(stripAnsi(stream.text).includes('nord-mist'))
+
+    // Pick first ('midnight') with Tab -> completes '/theme midnight', Enter executes live switch
+    input.emit('data', '\t\r')
+    await flush()
+    assert.ok(stripAnsi(stream.text).includes('已切换主题：midnight'))
+
+    // Send a message, then recall it with Alt+P
+    input.emit('data', 'first prompt\r')
+    await flush()
+    input.emit('data', '\u001bp')
+    await flush()
+    assert.ok(stripAnsi(stream.text).includes('first prompt'))
+
+    // Clear line and run /home
+    input.emit('data', '\u0015/home\r')
+    const outcome = await done
+    assert.deepEqual(outcome, { action: 'home' })
+  }
+
+  // 2. Ctrl+B o opens split picker, picks 2nd session dynamically, and bellOnPending emits \x07
+  {
+    const { stream, input } = createFakeTty(100, 30)
+    const mocks = baseMocks({
+      eventsFrames: [
+        { type: 'ready', clientId: 'client-1' },
+        { type: 'waterfall', agentId: 'session-p1', eventId: 'ev-bell', event: 'approval/request', request: { toolName: 'run_shell', callId: 'c1' } },
+      ],
+      rpcHandler: async method => {
+        if (method === 'session/list') {
+          return {
+            items: [
+              { sessionId: 'session-p1', cwd: 'D:/a', updatedAt: 100, projections: { values: { title: '第一格' } } },
+              { sessionId: 'session-p2', cwd: 'D:/b', updatedAt: 200, projections: { values: { title: '第二格' } } },
+            ],
+          }
+        }
+        return {}
+      },
+    })
+    const done = openSession({
+      sessionId: 'session-p1',
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c=1',
+      rpc: mocks.rpc,
+      config: { colorMode: 'none', bellOnPending: true },
+      followSession: mocks.followSession,
+      openStream: mocks.openStream,
+      stream,
+      input,
+    })
+    await flush()
+    assert.ok(stream.text.includes('\x07'), 'bellOnPending emits BEL on pending card')
+
+    // Trigger Ctrl+B o to open split picker
+    input.emit('data', '\u0002o')
+    await flush()
+    assert.ok(stripAnsi(stream.text).includes('选择分屏会话'))
+
+    // Enter selects the top item ('第二格', sorted first before current) and opens split pane
+    input.emit('data', '\r')
+    await flush()
+    const plain = stripAnsi(stream.text)
+    assert.ok(plain.includes(' \u2502 '), 'split divider rendered after dynamic split')
+    assert.ok(mocks.calls.follow.some(c => c.sessionId === 'session-p2'))
+
+    input.emit('data', '\u0004')
+    await done
+  }
+})

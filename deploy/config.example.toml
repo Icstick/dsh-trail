@@ -26,6 +26,10 @@ base = "http://127.0.0.1:3080"
 # syntaxHighlight = true       # 控制可选模块 src/ui/syntax.mjs 代码块关键字着色
 # codeBlockPrefix = true       # 代码块左侧柔和竖轨前缀（false 可获得零前缀纯净复制）
 # sidepanelWorkState = true    # 宽屏右侧栏是否展示 [work-state] 进展摘要
+# outerBorder = true           # 全屏 TUI 外边框显示
+# asciiArt = true              # 主菜单与空会话 ASCII-Art 装饰
+# bellOnPending = true         # 收到审批或提问卡片时触发终端响铃
+# bellOnTurnEnd = false        # 后台回合结束时触发终端响铃
 
 # 分屏前缀键与方向：tmux（Ctrl+B）或 alt；vertical 或 horizontal
 # splitKeys = "tmux"

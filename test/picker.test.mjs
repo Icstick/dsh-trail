@@ -262,3 +262,50 @@ test('picker strips OSC/DCS/C1 in paste/keys, ignores paste newlines, and preser
   const outcome = await run
   assert.deepEqual(outcome, { quit: true })
 })
+
+test('picker supports Tab filter cycling, Ctrl+S two-pane split open, outerBorder, and action=home forwarding', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(90, 24)
+  const opened = []
+  const run = picker({
+    rpc: async () => ({ items: [sampleItems[0], sampleItems[2]] }),
+    open: async (id, secondId) => {
+      opened.push({ id, secondId })
+      return { action: 'home' }
+    },
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    outerBorder: true,
+    cwd: () => 'D:\\work\\alpha',
+    env: { NO_COLOR: '1' },
+  })
+
+  await new Promise(r => setImmediate(r))
+  assert.equal(frames[0].frame.outerBorder, true)
+
+  // Tab -> running only (1 item: session-1)
+  stdin.emit('data', '\t')
+  let plain = frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+  assert.match(plain, /\[运行中\] 第 1\/1 项/)
+
+  // Tab -> cwd only (D:\work\alpha -> session-3)
+  stdin.emit('data', '\t')
+  plain = frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+  assert.match(plain, /\[当前目录\] 第 1\/1 项/)
+
+  // Tab -> back to all
+  stdin.emit('data', '\t')
+  plain = frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+  assert.match(plain, /\[全部\] 第 1\/2 项/)
+
+  // Ctrl+S picks first pane, Down + Enter picks second pane & forwards action: 'home'
+  stdin.emit('data', '\u0013')
+  plain = frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+  assert.match(plain, /分屏第1格/)
+  stdin.emit('data', '\u001b[B\r')
+  const outcome = await run
+  assert.deepEqual(opened, [{ id: 'session-1', secondId: 'session-3' }])
+  assert.equal(outcome.action, 'home')
+})

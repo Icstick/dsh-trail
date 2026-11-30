@@ -14,6 +14,7 @@ export function createPane({
   follow,
   rpc,
   onUpdate = () => {},
+  onTurnEnd = null,
   wait,
   onTrim = null,
   maxEvents,
@@ -74,8 +75,12 @@ export function createPane({
     }
     if (outcome.kind === 'event') {
       const type = outcome.event?.type
+      const wasRunning = pane.extra.running
       if (type === 'turn/start' || type === 'turn/started') pane.extra.running = true
-      if (type === 'turn/end' || type === 'turn/completed' || type === 'turn/error') pane.extra.running = false
+      if (type === 'turn/end' || type === 'turn/completed' || type === 'turn/error') {
+        pane.extra.running = false
+        if (wasRunning) onTurnEnd?.(pane, outcome.event)
+      }
     }
     touch()
     return outcome

@@ -6,6 +6,7 @@
 import process from 'node:process'
 import { LEVELS } from './detail.mjs'
 import { tokenizeKeys, normalizeKey } from './keymap.mjs'
+import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 
 const INCOMPLETE_CSI_OR_SS3_RE = /(?:\x1b\[[0-9:;<=>?]*[ -/]*|\x1bO)$/u
 const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
@@ -101,17 +102,28 @@ export function attachKeys(ctx, input = process.stdin) {
         if (key === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
         else if (key === 'o') {
           if (layout.panes.length > 1) layout.split = !layout.split
+          else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker(null)
           else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
         } else if (key === 'z') {
           layout.split = !layout.split
         } else if (key === '-' || key === '"') {
-          layout.orientation = 'horizontal'
-          if (layout.panes.length > 1) layout.split = true
+          if (layout.panes.length > 1) {
+            layout.orientation = 'horizontal'
+            layout.split = true
+          } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('horizontal')
           else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
         } else if (key === '|' || key === '\\' || key === '%') {
-          layout.orientation = 'vertical'
-          if (layout.panes.length > 1) layout.split = true
+          if (layout.panes.length > 1) {
+            layout.orientation = 'vertical'
+            layout.split = true
+          } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('vertical')
           else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+        } else if (key === 'h') {
+          if (typeof layout.goHome === 'function') layout.goHome()
+        } else if (key === 's') {
+          if (typeof layout.swapPanes === 'function') layout.swapPanes()
+        } else if (key === 'n') {
+          if (typeof layout.openSplitNew === 'function') void layout.openSplitNew()
         } else if (key === 'x') {
           if (layout.panes.length <= 1) {
             showNote('只剩一格了', 'warn')
@@ -144,6 +156,53 @@ export function attachKeys(ctx, input = process.stdin) {
         clearBurstRefreshTimer()
         refreshCompletions?.()
         stateFlags.needsCompletionRefresh = false
+      }
+
+      // Prompt history navigation (Alt+P/N or Ctrl+Up/Down) before view scroll/bottom
+      if (key === '\u001bp' || key === '\u001b[1;5A') {
+        if (typeof layout.historyPrev === 'function' && layout.historyPrev()) {
+          stateFlags.needsCompletionRefresh = true
+          scheduleRedraw()
+        }
+        continue
+      }
+      if (key === '\u001bn' || key === '\u001b[1;5B') {
+        if (typeof layout.historyNext === 'function' && layout.historyNext()) {
+          stateFlags.needsCompletionRefresh = true
+          scheduleRedraw()
+        }
+        continue
+      }
+
+      // Tab when completion popup is closed: trigger completion or apply single/LCP match
+      if (norm === '\t' && (!Array.isArray(ui.completions) || ui.completions.length === 0)) {
+        if (ui.input.startsWith('/') || /(^|\s)@[^\s@]*$/u.test(ui.input)) {
+          refreshCompletions?.()
+          if (Array.isArray(ui.completions) && ui.completions.length === 1) {
+            const only = ui.completions[0]
+            const next = applyCompletion(ui.input, only)
+            ui.input = next
+            ui.cursor = typeof only.nextCursor === 'number' ? only.nextCursor : next.length
+            if ((only.source === 'at' && only.kind === 'directory') || (only.source !== 'at' && next.endsWith(' '))) {
+              refreshCompletions?.()
+            } else {
+              ui.completions = []
+              ui.completionIndex = 0
+            }
+          } else if (Array.isArray(ui.completions) && ui.completions.length > 1) {
+            const nonAt = ui.completions.every(c => c.source !== 'at')
+            if (nonAt) {
+              const lcp = longestCommonPrefix(ui.completions.map(c => c.replace))
+              if (lcp.length > ui.input.length) {
+                ui.input = lcp
+                ui.cursor = lcp.length
+                refreshCompletions?.()
+              }
+            }
+          }
+          scheduleRedraw()
+          continue
+        }
       }
 
       // Composer + layer stack own input, undo, paste, layers and plain text.
@@ -192,8 +251,20 @@ export function attachKeys(ctx, input = process.stdin) {
       const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
       if (mouse) {
         const button = Number(mouse[1])
-        if (button === 64) scrollBy(3)
-        else if (button === 65) scrollBy(-3)
+        const mx = Number(mouse[2])
+        const my = Number(mouse[3])
+        const kind = mouse[4]
+        const hit = (layout.split && layout.panes.length > 1 && typeof layout.paneIndexAt === 'function')
+          ? layout.paneIndexAt(mx, my)
+          : null
+        if (button === 0 && kind === 'M' && hit !== null && hit !== undefined && hit !== layout.focus) {
+          layout.setFocus(hit)
+          scheduleRedraw()
+        } else if (button === 64) {
+          scrollBy(3, hit)
+        } else if (button === 65) {
+          scrollBy(-3, hit)
+        }
         continue
       }
 

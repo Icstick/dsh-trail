@@ -387,3 +387,73 @@ test('burst-typed slash command + Enter flushes stale completions before layer d
     detach()
   }
 })
+
+test('prefix o / | / - on a single pane triggers openSplitPicker without mutating layout.orientation early', () => {
+  const { input, layout, detach } = harness({ panes: 1 })
+  layout.orientation = 'vertical'
+  const pickedOrientations = []
+  layout.openSplitPicker = ori => { pickedOrientations.push(ori) }
+
+  input.emit('data', '\u0002o')
+  input.emit('data', '\u0002|')
+  input.emit('data', '\u0002-')
+  assert.deepEqual(pickedOrientations, [null, 'vertical', 'horizontal'])
+  assert.equal(layout.orientation, 'vertical', 'orientation must stay unchanged if picker has not confirmed')
+  assert.equal(layout.prefix, false)
+  detach()
+})
+
+test('prefix h/s/n, mouse focus/wheel, Alt+P/N prompt history, and closed-popup Tab LCP work cleanly', () => {
+  const scrolled = []
+  const histCalls = []
+  const h = harness({ panes: 2 })
+  h.layout.split = true
+  let wentHome = 0
+  let swapped = 0
+  let splitNew = 0
+  h.layout.goHome = () => { wentHome += 1 }
+  h.layout.swapPanes = () => { swapped += 1 }
+  h.layout.openSplitNew = () => { splitNew += 1 }
+  h.layout.paneIndexAt = (mx) => (mx <= 40 ? 0 : 1)
+  h.layout.historyPrev = () => { histCalls.push('prev'); h.ui.input = 'prev cmd'; h.ui.cursor = 8; return true }
+  h.layout.historyNext = () => { histCalls.push('next'); h.ui.input = ''; h.ui.cursor = 0; return true }
+
+  h.input.emit('data', '\u0002h')
+  h.input.emit('data', '\u0002s')
+  h.input.emit('data', '\u0002n')
+  assert.equal(wentHome, 1)
+  assert.equal(swapped, 1)
+  assert.equal(splitNew, 1)
+
+  // Mouse click on right pane switches focus from 0 -> 1
+  h.input.emit('data', '\u001b[<0;60;5M')
+  assert.equal(h.layout.focus, 1)
+
+  // Prompt history Alt+P / Alt+N
+  h.input.emit('data', '\u001bp')
+  assert.equal(h.ui.input, 'prev cmd')
+  h.input.emit('data', '\u001bn')
+  assert.equal(h.ui.input, '')
+  assert.deepEqual(histCalls, ['prev', 'next'])
+
+  // Closed-popup Tab triggers completion & extends longest common prefix
+  h.detach()
+
+  const input2 = new EventEmitter()
+  const ui2 = { input: '/bo', cursor: 3, steer: false, clientId: null, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: new Set(), anchor: null }
+  const layout2 = { panes: [{ state: {}, extra: {}, scroll: 0 }], focus: 0, split: false, orientation: 'vertical', prefix: false, state: {}, extra: {}, setFocus() {} }
+  const layers2 = createLayers()
+  const keymap2 = createKeymap()
+  const bottom2 = createBottom({ layers: layers2, keymap: keymap2, state: ui2 })
+  const detach2 = attachKeys({
+    layout: layout2, ui: ui2, pending: { first: null }, layers: layers2, details: createDetails(),
+    bottom: bottom2, config: {}, isApproval: () => false, keymap: keymap2,
+    refreshCompletions: () => { ui2.completions = completionFor(ui2.input); ui2.completionIndex = 0 },
+    redraw: () => {}, requestRedraw: () => {}, noteTimer: () => {}, restore: () => {},
+    submit: () => {}, cancel: () => {}, scrollBy: (d, idx) => scrolled.push([d, idx]), moveAnchor: () => null,
+  }, input2)
+  input2.emit('data', '\t')
+  assert.equal(ui2.input, '/border ')
+  assert.deepEqual(ui2.completions.map(c => c.text), ['on', 'off'])
+  detach2()
+})

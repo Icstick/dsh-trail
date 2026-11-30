@@ -1,6 +1,8 @@
 // Slash commands that need the Session, the RPC or the screen. The composer hands
 // the text here; anything this returns false for is a plain prompt.
 
+import fs from 'node:fs'
+import path from 'node:path'
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { titleOf, shortCwd, shortAge, eventText } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
@@ -12,6 +14,8 @@ import { runWorkspace } from './cmd-workspace.mjs'
 import { runQueue } from './cmd-queue.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
+import { PRESETS } from './theme.mjs'
+import { formatSessionMarkdown } from './export-md.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
@@ -100,6 +104,11 @@ export async function runCommand(text, ctx) {
   const subCtx = { ...ctx, formatNoteError, notifyNote }
 
   if (text === '/quit' || text === '/exit') { exit(); return true }
+  if (text === '/home') {
+    if (typeof ctx.goHome === 'function') ctx.goHome()
+    else exit('home')
+    return true
+  }
 
   if (text === '/help') {
     // Read the labels off the keymap instead of repeating them here: a rebound
@@ -108,11 +117,16 @@ export async function runCommand(text, ctx) {
       label: padTo(cleanInline(keymap?.label(action) || binding.keys[0]), 14) + action,
     }))
     const commands = COMMANDS.map(command => ({ label: padTo(command.name, 14) + command.description }))
-    const atHint = { label: padTo('@路径 / @"路径"', 14) + '引用工作区文件或目录（支持自动补全，目录以 / 结尾）' }
+    const extraHints = [
+      { label: padTo('Tab / Shift+Tab', 16) + '命令/参数/@路径补全与切换（自动补齐公共前缀）' },
+      { label: padTo('Alt+P / Alt+N', 16) + '回溯或前进已发送的输入历史（亦支持 Ctrl+↑/↓）' },
+      { label: padTo('Ctrl+B 子键', 16) + 'o 分屏 · w 切焦点 · |/- 左右/上下 · s 换位 · n 新格 · h 主页 · x 关格' },
+      { label: padTo('@路径 / @"路径"', 16) + '引用工作区文件或目录（支持自动补全，目录以 / 结尾）' },
+    ]
     openList(ui, {
       title: '帮助',
       hint: '↑↓ 翻 · Esc 收起',
-      rows: [...keys, { label: '' }, atHint, ...commands],
+      rows: [...keys, { label: '' }, ...extraHints, { label: '' }, ...commands],
     })
     if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     redraw(); return true
@@ -546,7 +560,9 @@ export async function runCommand(text, ctx) {
       ui.popupOverride = null
       openList(ui, {
         title: '会话 ' + items.length + ' 个' + (hidden > 0 ? '（隐藏 ' + hidden + ' 条归档）' : ''),
-        hint: '↑↓ 选 · Enter 切换 · Esc 收起',
+        hint: typeof ctx.openSplit === 'function'
+          ? '↑↓ 选 · Enter 切换当前格 · s 分屏打开 · Esc 收起'
+          : '↑↓ 选 · Enter 切换 · Esc 收起',
         rows: items.map(item => ({
           // No column padding: a padded row is wide enough to wrap on a normal
           // terminal, and a wrapped row costs two lines for one Session.
@@ -557,6 +573,18 @@ export async function runCommand(text, ctx) {
             notifyNote(ctx, '已切换：' + clipWithEllipsis(titleOf(item), 24), { level: 'info' })
             redraw()
           },
+          ...(typeof ctx.openSplit === 'function'
+            ? {
+              keystrokes: {
+                s: () => {
+                  closeList(ui)
+                  ctx.openSplit(item.sessionId)
+                  notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(titleOf(item), 24), { level: 'success' })
+                  redraw()
+                },
+              },
+            }
+            : {}),
         })),
       })
       if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
@@ -613,6 +641,218 @@ export async function runCommand(text, ctx) {
         failure ? formatNoteError('', failure, 60) : (category + '=' + level),
         { level: failure ? 'warn' : 'success' },
       )
+    }
+    redraw(); return true
+  }
+
+  if (text === '/split' || text.startsWith('/split ')) {
+    const arg = cleanInline(text.slice(6))
+    if (!arg) {
+      if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker(null)
+      else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      redraw(); return true
+    }
+    if (arg === 'vertical' || arg === 'v') {
+      if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker('vertical')
+      else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      redraw(); return true
+    }
+    if (arg === 'horizontal' || arg === 'h') {
+      if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker('horizontal')
+      else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      redraw(); return true
+    }
+    if (arg === 'new') {
+      if (typeof ctx.openSplitNew === 'function') {
+        await ctx.openSplitNew()
+      } else if (typeof ctx.openSplit === 'function') {
+        try {
+          const targetCwd = state.header?.cwd || ctx.cwd || process.cwd()
+          const created = await rpc('session/create', { request: { cwd: targetCwd } })
+          if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
+          ctx.openSplit(created.sessionId)
+          notifyNote(ctx, '已新建分屏会话：' + cleanInline(created.sessionId).replace('session-', '').slice(0, 8), { level: 'success' })
+        } catch (error) {
+          notifyNote(ctx, formatNoteError('分屏新建失败：', error, 50), { level: 'error' })
+        }
+      } else {
+        notifyNote(ctx, '当前视图不支持分屏', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    try {
+      const result = await rpc('session/list', { _request: {} })
+      const needle = arg.toLowerCase()
+      const visible = (result?.items ?? []).filter(item => item?.origin !== 'subagent' && !registry?.isArchived(item.sessionId))
+      const exact = visible.find(item => String(item.sessionId).toLowerCase() === needle)
+      const matches = exact
+        ? [exact]
+        : visible.filter(item =>
+          String(item.sessionId ?? '').toLowerCase().startsWith(needle)
+          || titleOf(item).toLowerCase().includes(needle),
+        )
+      if (matches.length === 0) {
+        notifyNote(ctx, '没有匹配 "' + clipFlat(arg, 24) + '" 的会话', { level: 'warn' })
+      } else if (matches.length === 1 && typeof ctx.openSplit === 'function') {
+        ctx.openSplit(matches[0].sessionId)
+        notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(titleOf(matches[0]), 24), { level: 'success' })
+      } else if (typeof ctx.openSplit === 'function') {
+        ui.completions = []
+        ui.popupOverride = null
+        openList(ui, {
+          title: '分屏匹配 "' + clipFlat(arg, 16) + '" (' + matches.length + ')',
+          hint: '↑↓ 选 · Enter 在分屏打开 · Esc 收起',
+          rows: matches.slice(0, 40).map(item => ({
+            label: clipWithEllipsis(titleOf(item), 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
+            onEnter: () => {
+              closeList(ui)
+              ctx.openSplit(item.sessionId)
+              notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(titleOf(item), 24), { level: 'success' })
+              redraw()
+            },
+          })),
+        })
+      }
+    } catch (error) {
+      notifyNote(ctx, formatNoteError('分屏拉取失败：', error, 50), { level: 'error' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/find' || text.startsWith('/find ')) {
+    const query = cleanInline(text.slice(5))
+    if (!query) {
+      notifyNote(ctx, '用法：/find <关键词>', { level: 'warn' })
+      redraw(); return true
+    }
+    const needle = query.toLowerCase()
+    const matches = []
+    const events = state.events ?? []
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i]
+      if (!ev || typeof ev.seq !== 'number') continue
+      let raw = eventText(ev)
+      if (!raw && (ev.type === 'tool/call' || ev.type === 'tool/ptc-dispatch')) {
+        raw = String(ev.data?.name ?? ev.data?.toolName ?? '') + ' ' + JSON.stringify(ev.data?.arguments ?? ev.data?.input ?? '')
+      }
+      const clean = cleanInline(raw)
+      if (!clean) continue
+      const idx = clean.toLowerCase().indexOf(needle)
+      if (idx === -1) continue
+      const start = Math.max(0, idx - 12)
+      const snippet = (start > 0 ? '…' : '') + clean.slice(start)
+      matches.push({ seq: ev.seq, snippet: clipWithEllipsis(snippet, 56) })
+      if (matches.length >= 40) break
+    }
+    if (matches.length === 0) {
+      closeList(ui)
+      notifyNote(ctx, '已加载记录里没找到 "' + clipFlat(query, 24) + '"', { level: 'info' })
+      redraw(); return true
+    }
+    ui.completions = []
+    ui.popupOverride = null
+    openList(ui, {
+      title: '搜索 "' + clipFlat(query, 18) + '" · ' + matches.length + ' 条命中',
+      hint: '↑↓ 选 · Enter 跳转定位 · Esc 收起',
+      rows: matches.map(hit => ({
+        label: '#' + String(hit.seq).padStart(4) + '  ' + hit.snippet,
+        onEnter: () => {
+          closeList(ui)
+          ui.anchor = 'e' + hit.seq
+          const moved = jumpToSeq ? jumpToSeq(hit.seq) : false
+          notifyNote(
+            ctx,
+            moved ? '已定位到 #' + hit.seq : '这一条不在当前可见历史中',
+            { level: moved ? 'info' : 'warn' },
+          )
+          redraw()
+        },
+      })),
+    })
+    redraw(); return true
+  }
+
+  if (text === '/theme' || text.startsWith('/theme ')) {
+    const arg = cleanInline(text.slice(6)).toLowerCase()
+    const presetNames = ['midnight', 'nord-mist', 'catppuccin-mocha', 'paper-light', 'violet-frost', 'mono']
+    if (!arg) {
+      const currentName = typeof ctx.getThemeName === 'function' ? ctx.getThemeName() : ''
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '主题配色预设 (' + presetNames.length + ')',
+        hint: '↑↓ 选 · Enter 实时切换 · Esc 收起',
+        rows: presetNames.map(name => ({
+          label: (name === currentName ? '● ' : '○ ') + name,
+          onEnter: () => {
+            closeList(ui)
+            if (typeof ctx.setTheme === 'function') {
+              ctx.setTheme(name)
+              notifyNote(ctx, '已切换主题：' + name, { level: 'success' })
+            } else {
+              notifyNote(ctx, '当前模式不支持动态切换主题', { level: 'warn' })
+            }
+            redraw()
+          },
+        })),
+      })
+      redraw(); return true
+    }
+    if (!Object.hasOwn(PRESETS, arg)) {
+      notifyNote(ctx, '未知主题：' + clipFlat(arg, 24) + '（可选 ' + presetNames.join('/') + '）', { level: 'warn' })
+      redraw(); return true
+    }
+    if (typeof ctx.setTheme === 'function') {
+      ctx.setTheme(arg)
+      notifyNote(ctx, '已切换主题：' + arg, { level: 'success' })
+    } else {
+      notifyNote(ctx, '当前模式不支持动态切换主题', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/border' || text.startsWith('/border ')) {
+    const arg = cleanInline(text.slice(7)).toLowerCase()
+    let nextVal = null
+    if (!arg || arg === 'toggle') nextVal = null
+    else if (arg === 'on' || arg === 'true' || arg === '1') nextVal = true
+    else if (arg === 'off' || arg === 'false' || arg === '0') nextVal = false
+    else {
+      notifyNote(ctx, '用法：/border [on|off]', { level: 'warn' })
+      redraw(); return true
+    }
+    if (typeof ctx.setOuterBorder === 'function') {
+      const applied = ctx.setOuterBorder(nextVal)
+      notifyNote(ctx, '全屏 TUI 外边框：' + (applied ? '开启' : '关闭'), { level: 'info' })
+    } else {
+      notifyNote(ctx, '当前模式不支持动态开关外边框', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/export' || text.startsWith('/export ')) {
+    const tokens = text.slice(7).trim().split(/\s+/u).filter(Boolean)
+    const includeTools = tokens.includes('--tools')
+    const rawTarget = tokens.find(t => !t.startsWith('--')) ?? ''
+    const cleanTarget = rawTarget ? stripTerminalControls(rawTarget, { preserveNewlines: false }).trim() : ''
+    const shortId = cleanInline(sessionId).replace(/^session-/, '').slice(0, 8) || 'session'
+    const baseDir = state.header?.cwd || ctx.cwd || process.cwd()
+    const outPath = cleanTarget
+      ? (path.isAbsolute(cleanTarget) ? cleanTarget : path.resolve(baseDir, cleanTarget))
+      : path.join(baseDir, 'dsh-session-' + shortId + '.md')
+    try {
+      const md = formatSessionMarkdown(state, { sessionId, includeTools })
+      const writer = typeof ctx.writeFile === 'function'
+        ? ctx.writeFile
+        : (p, content) => {
+            fs.mkdirSync(path.dirname(p), { recursive: true })
+            fs.writeFileSync(p, content, 'utf8')
+          }
+      await writer(outPath, md)
+      const bytes = Buffer.byteLength(md, 'utf8')
+      notifyNote(ctx, '已导出 Markdown：' + clipFlat(path.basename(outPath), 26) + '（' + bytes + 'B）', { level: 'success' })
+    } catch (error) {
+      notifyNote(ctx, formatNoteError('导出失败：', error, 50), { level: 'error' })
     }
     redraw(); return true
   }

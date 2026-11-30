@@ -42,6 +42,72 @@ const resolvePalette = (frame, fallbackPalette) =>
   ?? fallbackPalette
   ?? paletteOf(null, frame?.capability)
 
+const canDrawOuterBorder = (frame, columns, rows) =>
+  Boolean(frame?.outerBorder) && columns >= 30 && rows >= 8
+
+const buildOuterTopLine = (columns, frame, pal, sgrReset) => {
+  const borderCol = pal.border || pal.dim || ''
+  const titleCol = pal.heading || pal.accent || pal.bold || ''
+  const dimCol = pal.dim || ''
+  const innerTop = Math.max(2, columns - 2)
+  const title = cleanTitleText(frame?.outerTitle || 'dsh-trail')
+  const badge = cleanTitleText(frame?.outerBadge || '')
+
+  if (title && badge && innerTop >= 14) {
+    const maxBadge = Math.max(1, Math.floor(innerTop * 0.45))
+    const badgeStr = clipTo(badge, maxBadge, { ellipsis: '\u2026' })
+    const badgeW = visibleWidth(badgeStr)
+    const titleAvail = innerTop - 7 - badgeW
+    if (titleAvail >= 2) {
+      const titleStr = clipTo(title, titleAvail, { ellipsis: '\u2026' })
+      const gap = Math.max(1, innerTop - 6 - visibleWidth(titleStr) - badgeW)
+      return borderCol + '\u256d\u2500 ' + sgrReset
+        + titleCol + titleStr + sgrReset
+        + borderCol + ' ' + '\u2500'.repeat(gap) + ' ' + sgrReset
+        + dimCol + badgeStr + sgrReset
+        + borderCol + ' \u2500\u256e' + sgrReset
+    }
+  }
+  if (title && innerTop >= 6) {
+    const titleStr = clipTo(title, innerTop - 4, { ellipsis: '\u2026' })
+    const fill = Math.max(1, innerTop - 3 - visibleWidth(titleStr))
+    return borderCol + '\u256d\u2500 ' + sgrReset
+      + titleCol + titleStr + sgrReset
+      + borderCol + ' ' + '\u2500'.repeat(fill) + '\u256e' + sgrReset
+  }
+  return borderCol + '\u256d' + '\u2500'.repeat(innerTop) + '\u256e' + sgrReset
+}
+
+const buildOuterBottomLine = (columns, frame, pal, sgrReset) => {
+  const borderCol = pal.border || pal.dim || ''
+  const dimCol = pal.dim || ''
+  const innerBot = Math.max(2, columns - 2)
+  const footer = cleanTitleText(frame?.outerFooter || '')
+  if (footer && innerBot >= 10) {
+    const footStr = clipTo(footer, innerBot - 4, { ellipsis: '\u2026' })
+    const fill = Math.max(1, innerBot - 3 - visibleWidth(footStr))
+    return borderCol + '\u2570\u2500 ' + sgrReset
+      + dimCol + footStr + sgrReset
+      + borderCol + ' ' + '\u2500'.repeat(fill) + '\u256f' + sgrReset
+  }
+  return borderCol + '\u2570' + '\u2500'.repeat(innerBot) + '\u256f' + sgrReset
+}
+
+const formatPaneHeaderText = (pane, focused, maxW) => {
+  const dot = focused ? '\u25cf' : '\u25cb'
+  const rawSid = String(pane?.sessionId ?? pane?.id ?? '').replace(/^session-/, '')
+  const shortSid = cleanTitleText(rawSid).slice(0, 8)
+  const title = cleanTitleText(pane?.title ?? '')
+  const parts = [shortSid, title].filter(Boolean).join(' \u00b7 ')
+  const focusBadge = focused ? ' [\u7126\u70b9]' : ''
+  const stateBadge = (pane?.hasPending ? ' !' : '') + (pane?.running ? ' \u27f3' : '')
+  const tailBadge = focusBadge + stateBadge
+  const prefixText = dot + (parts ? ' ' : '')
+  const partsBudget = Math.max(0, maxW - visibleWidth(prefixText) - visibleWidth(tailBadge))
+  const clippedParts = parts && partsBudget > 0 ? clipTo(parts, partsBudget, { ellipsis: '\u2026' }) : ''
+  return clipTo(dot + (clippedParts ? ' ' + clippedParts : '') + tailBadge, maxW, { ellipsis: '\u2026' })
+}
+
 const measureComposer = (frame, columns, rows) => {
   const rawInput = String(frame?.input ?? '')
   const typedLines = rawInput.split('\n')
@@ -78,13 +144,30 @@ const measureComposer = (frame, columns, rows) => {
   }
 }
 
-const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow = null) => {
+const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow = null, box = null) => {
   const sgrReset = pal.reset ?? ''
+  const outer = Boolean(box?.outerBorder)
+  const colOff = box?.colOffset ?? 0
+  const rowOff = box?.rowOffset ?? 0
+  const outerCols = box?.outerCols ?? columns
+  const borderCol = pal.border || pal.dim || ''
+  const rowStart = rowNum => ESC + rowNum + ';' + (1 + colOff) + 'H'
+  const wrapRow = (rowNum, content, closeSrc = content, addNewline = true) => {
+    const close = closeCellEscapes(closeSrc, sgrReset)
+    if (!outer) {
+      return rowStart(rowNum) + content + close + CLEAR_LINE + (addNewline ? '\r\n' : '')
+    }
+    return ESC + rowNum + ';1H' + borderCol + '\u2502' + sgrReset
+      + content + close + CLEAR_LINE
+      + ESC + rowNum + ';' + outerCols + 'H' + borderCol + '\u2502' + sgrReset
+      + (addNewline ? '\r\n' : '')
+  }
+
   let out = ''
-  let rowNum = startRow ?? Math.max(1, rows - composer.chromeRows - composer.inputExtra + 1)
+  let rowNum = startRow ?? (rowOff + Math.max(1, rows - composer.chromeRows - composer.inputExtra + 1))
 
   if (composer.toastLine) {
-    out += ESC + rowNum + ';1H' + composer.toastLine + sgrReset + CLEAR_LINE + '\r\n'
+    out += wrapRow(rowNum, composer.toastLine, composer.toastLine, true)
     rowNum += 1
   }
 
@@ -96,12 +179,12 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
       const labelW = visibleWidth(clippedLabel)
       const rightCount = Math.max(0, columns - 1 - labelW)
       const labelStyle = pal.steerAccent || pal.accent || pal.warning || ''
-      out += ESC + rowNum + ';1H'
-        + ruleStyle + '\u2500' + sgrReset
+      const ruleText = ruleStyle + '\u2500' + sgrReset
         + labelStyle + clippedLabel + sgrReset
-        + ruleStyle + '\u2500'.repeat(rightCount) + sgrReset + CLEAR_LINE + '\r\n'
+        + ruleStyle + '\u2500'.repeat(rightCount) + sgrReset
+      out += wrapRow(rowNum, ruleText, '', true)
     } else {
-      out += ESC + rowNum + ';1H' + ruleStyle + '\u2500'.repeat(columns) + sgrReset + CLEAR_LINE + '\r\n'
+      out += wrapRow(rowNum, ruleStyle + '\u2500'.repeat(columns) + sgrReset, '', true)
     }
     rowNum += 1
   }
@@ -120,11 +203,11 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
       const phAvail = Math.max(0, columns - visibleWidth(prefix) - 1)
       const phText = phAvail > 0 ? clipTo(placeholder, phAvail, { ellipsis: '\u2026' }) : ''
       const phStyle = pal.dim || ''
-      out += ESC + rowNum + ';1H'
-        + inputStyle + prefix + (phText ? phStyle + phText : '')
-        + sgrReset + CLEAR_LINE + '\r\n'
+      const rowText = inputStyle + prefix + (phText ? phStyle + phText : '') + sgrReset
+      out += wrapRow(rowNum, rowText, '', true)
     } else {
-      out += ESC + rowNum + ';1H' + inputStyle + clipTo(prefix + line, columns) + sgrReset + CLEAR_LINE + '\r\n'
+      const rowText = inputStyle + clipTo(prefix + line, columns) + sgrReset
+      out += wrapRow(rowNum, rowText, '', true)
     }
     rowNum += 1
   })
@@ -133,18 +216,26 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     ? ((pal.statusBg ?? '') + (pal.statusFg ?? ''))
     : (pal.status ?? '')
   const rawStatus = String(frame?.status ?? '')
-  const statusCols = columns > 20 ? columns - 1 : columns
+  const statusCols = outer ? columns : (columns > 20 ? columns - 1 : columns)
   const fittedStatus = visibleWidth(rawStatus) > statusCols
     ? clipTo(rawStatus, statusCols, { ellipsis: '\u2026' })
     : rawStatus
-  out += ESC + rowNum + ';1H' + statusStyle + padTo(fittedStatus, statusCols) + CLEAR_LINE + sgrReset
+  const statusLine = statusStyle + padTo(fittedStatus, statusCols) + (outer ? sgrReset : '')
+  if (outer) {
+    out += wrapRow(rowNum, statusLine, '', true)
+    rowNum += 1
+    out += ESC + rowNum + ';1H' + buildOuterBottomLine(outerCols, frame, pal, sgrReset)
+  } else {
+    out += ESC + rowNum + ';1H' + statusLine + CLEAR_LINE + sgrReset
+  }
 
-  const firstInputRow = rows - 1 - composer.inputExtra
+  const firstInputRow = rowOff + rows - 1 - composer.inputExtra
   const defaultCursorRow = firstInputRow + composer.cursorLineOffset
-  const cursorRow = frame?.cursorRow ? frame.cursorRow + lead : defaultCursorRow
+  const cursorRow = frame?.cursorRow ? frame.cursorRow + rowOff + lead : defaultCursorRow
   const cursorPrefix = (composer.viewStart + composer.cursorLineOffset) === 0 ? prompt : contPrompt
-  const cursorColumn = frame?.cursorColumn
-    ?? Math.min(columns, visibleWidth(cursorPrefix + composer.cursorColText) + 1)
+  const cursorColumn = frame?.cursorColumn !== undefined && frame?.cursorColumn !== null
+    ? (frame.cursorColumn + colOff)
+    : (Math.min(columns, visibleWidth(cursorPrefix + composer.cursorColText) + 1) + colOff)
 
   out += ESC + Math.max(1, cursorRow) + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
   return out
@@ -179,8 +270,43 @@ export class Screen {
     this.lastTotal = 0
     this.lastBody = 0
     this.palette = null
+    this.layoutMetrics = null
     this.memo = new Map()
     this.memoWidth = 0
+  }
+
+  _beginBox(frame, pal) {
+    const { columns, rows } = this.size()
+    const sgrReset = pal.reset ?? ''
+    const borderOn = canDrawOuterBorder(frame, columns, rows)
+    const innerCols = borderOn ? columns - 2 : columns
+    const innerRows = borderOn ? rows - 2 : rows
+    const colOffset = borderOn ? 1 : 0
+    const rowOffset = borderOn ? 1 : 0
+    const borderCol = pal.border || pal.dim || ''
+    const box = {
+      outerBorder: borderOn,
+      colOffset,
+      rowOffset,
+      outerCols: columns,
+      outerRows: rows,
+    }
+    let out = HOME
+    let rowNum = 1
+    if (borderOn) {
+      out += ESC + '1;1H' + buildOuterTopLine(columns, frame, pal, sgrReset) + CLEAR_LINE + '\r\n'
+      rowNum = 2
+    }
+    const emitRow = (r, content, closeSrc = content) => {
+      const close = closeCellEscapes(closeSrc, sgrReset)
+      if (!borderOn) {
+        return ESC + r + ';1H' + content + close + CLEAR_LINE + '\r\n'
+      }
+      return ESC + r + ';1H' + borderCol + '\u2502' + sgrReset
+        + content + close + CLEAR_LINE
+        + ESC + r + ';' + columns + 'H' + borderCol + '\u2502' + sgrReset + '\r\n'
+    }
+    return { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, out, rowNum, emitRow }
   }
 
   enter() {
@@ -365,26 +491,30 @@ export class Screen {
     }
     if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)
 
-    const { columns, rows } = this.size()
     const pal = resolvePalette(frame, this.palette)
-    const sgrReset = pal.reset ?? ''
-    const composer = measureComposer(frame, columns, rows)
+    const ctx = this._beginBox(frame, pal)
+    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+    let { out, rowNum } = ctx
+
+    const composer = measureComposer(frame, innerCols, innerRows)
     const layerInput = frame.layerEntries ?? frame.layerLines
-    const layerLines = this.layerRows(layerInput, columns, rows, composer.chromeRows, composer.inputExtra)
-    const bodyRows = Math.max(1, rows - composer.chromeRows - layerLines.length - composer.inputExtra)
+    const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
+    const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const count = panes.length
-    const cellWidth = Math.max(1, Math.floor((columns - (count - 1) * 3) / count))
+    const cellWidth = Math.max(1, Math.floor((innerCols - (count - 1) * 3) / count))
     const hasHeader = bodyRows >= 2
     const paneBodyRows = hasHeader ? bodyRows - 1 : bodyRows
     const focusIndex = Math.max(0, Math.min(count - 1, frame.focusIndex ?? 0))
     const divider = (pal.border || pal.dim || '') + ' \u2502 ' + sgrReset
 
     const metrics = []
-    const columns2d = panes.map(pane => {
+    const columns2d = panes.map((pane, index) => {
+      const isLastPane = index === count - 1
+      const wrapW = isLastPane ? Math.max(1, cellWidth - 1) : cellWidth
       const win = this.visibleWindow(
         pane.lines ?? [],
-        cellWidth,
+        wrapW,
         paneBodyRows,
         pane.scroll ?? 0,
         { cacheablePerLine: pane.cacheablePerLine, transientTail: pane.transientTail ?? 0 },
@@ -399,41 +529,54 @@ export class Screen {
     this.lastTotal = metrics[focusIndex]?.total ?? 0
     this.lastBody = metrics[focusIndex]?.bodyRows ?? paneBodyRows
     this.wrapRecord = this.lastTotal
+    this.layoutMetrics = {
+      outerBorder: borderOn,
+      columns,
+      rows,
+      innerCols,
+      innerRows,
+      colOffset,
+      rowOffset,
+      orientation: 'vertical',
+      paneCount: count,
+      cellWidth,
+      bodyStartRow: rowOffset + 1,
+      bodyEndRow: rowOffset + bodyRows,
+      stackedBounds: null,
+    }
 
-    let out = HOME
-    let rowNum = 1
     if (hasHeader) {
       let headerLine = ''
-      let colPos = 1
+      let colPos = 1 + colOffset
       panes.forEach((pane, index) => {
         if (index > 0) {
           headerLine += ESC + colPos + 'G' + divider
           colPos += 3
         }
         const focused = index === focusIndex
-        const dot = focused ? '\u25cf' : '\u25cb'
-        const rawSid = String(pane.sessionId ?? pane.id ?? '').replace(/^session-/, '')
-        const shortSid = cleanTitleText(rawSid).slice(0, 8)
-        const title = cleanTitleText(pane.title ?? '')
-        const parts = [shortSid, title].filter(Boolean).join(' \u00b7 ')
-        const focusBadge = focused ? ' [\u7126\u70b9]' : ''
-        const text = dot + (parts ? ' ' + parts : '') + focusBadge
+        const isLastPane = index === panes.length - 1
+        const maxHeaderW = isLastPane ? Math.max(1, cellWidth - 1) : cellWidth
+        const text = formatPaneHeaderText(pane, focused, maxHeaderW)
         const style = focused
           ? (pal.accent || pal.borderFocus || pal.bold || '')
           : (pal.dim || pal.border || '')
-        headerLine += style + padTo(clipTo(text, cellWidth, { ellipsis: '\u2026' }), cellWidth) + sgrReset
+        const headerCell = isLastPane ? text : padTo(text, cellWidth)
+        headerLine += style + headerCell + sgrReset
         colPos += cellWidth
       })
-      out += ESC + rowNum + ';1H' + headerLine + sgrReset + CLEAR_LINE + '\r\n'
+      out += emitRow(rowNum, headerLine, '')
       rowNum += 1
     }
 
     for (let row = 0; row < paneBodyRows; row += 1) {
-      let rowOut = ESC + rowNum + ';1H'
-      let colPos = 1
+      let rowOut = ''
+      let colPos = 1 + colOffset
       columns2d.forEach((paneRows, index) => {
         const rawCell = paneRows[row] ?? ''
-        const cell = padTo(clipTo(rawCell, Math.max(1, cellWidth)), cellWidth)
+        const isLastPane = index === columns2d.length - 1
+        const cell = isLastPane
+          ? clipTo(rawCell, Math.max(1, cellWidth - 1))
+          : padTo(clipTo(rawCell, Math.max(1, cellWidth)), cellWidth)
         if (index > 0) {
           rowOut += ESC + colPos + 'G' + closeCellEscapes(columns2d[index - 1][row] ?? '', sgrReset) + divider
           colPos += 3
@@ -442,53 +585,56 @@ export class Screen {
         colPos += cellWidth
       })
       const lastCell = columns2d[columns2d.length - 1]?.[row] ?? ''
-      out += rowOut + closeCellEscapes(lastCell, sgrReset) + CLEAR_LINE + '\r\n'
+      out += emitRow(rowNum, rowOut, lastCell)
       rowNum += 1
     }
 
     for (const line of layerLines) {
-      const clipped = clipTo(line, columns)
-      out += ESC + rowNum + ';1H' + clipped + closeCellEscapes(clipped, sgrReset) + CLEAR_LINE + '\r\n'
+      const clipped = clipTo(line, innerCols)
+      out += emitRow(rowNum, clipped, clipped)
       rowNum += 1
     }
-    out += renderComposer(frame, columns, rows, pal, composer, 0, rowNum)
+    out += renderComposer(frame, innerCols, innerRows, pal, composer, 0, rowNum, box)
     this.stream.write(out)
   }
 
   /** Panes stacked top to bottom, separated by a rule. */
   drawStacked(panes, frame = {}) {
-    const { columns, rows } = this.size()
     const pal = resolvePalette(frame, this.palette)
-    const sgrReset = pal.reset ?? ''
-    const composer = measureComposer(frame, columns, rows)
+    const ctx = this._beginBox(frame, pal)
+    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+    let { out, rowNum } = ctx
+
+    const composer = measureComposer(frame, innerCols, innerRows)
     const layerInput = frame.layerEntries ?? frame.layerLines
-    const layerLines = this.layerRows(layerInput, columns, rows, composer.chromeRows, composer.inputExtra)
-    const bodyRows = Math.max(1, rows - composer.chromeRows - layerLines.length - composer.inputExtra)
+    const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
+    const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const count = panes.length
     const separators = count - 1
     const focusIndex = Math.max(0, Math.min(count - 1, frame.focusIndex ?? 0))
     const ruleStyle = pal.border || pal.dim || ''
+    const showStackedHeaders = panes.some(p => p?.sessionId || p?.id || p?.title)
     const metrics = []
+    const stackedBounds = []
 
-    let out = HOME
-    let rowNum = 1
     if (bodyRows < count + separators) {
       panes.forEach((pane, index) => {
         const height = index === focusIndex ? bodyRows : 0
         const win = this.visibleWindow(
           pane.lines ?? [],
-          columns,
+          innerCols,
           Math.max(1, height),
           pane.scroll ?? 0,
           { cacheablePerLine: pane.cacheablePerLine, transientTail: pane.transientTail ?? 0 },
         )
         metrics.push({ total: win.total, bodyRows: height > 0 ? win.bodyRows : 0 })
         if (height > 0) {
+          stackedBounds.push({ index, startRow: rowNum, endRow: rowNum + height - 1 })
           const lead = Math.max(0, height - win.rows.length)
           for (let row = 0; row < height; row += 1) {
-            const cell = clipTo(row < lead ? '' : (win.rows[row - lead] ?? ''), columns)
-            out += ESC + rowNum + ';1H' + cell + closeCellEscapes(cell, sgrReset) + CLEAR_LINE + '\r\n'
+            const cell = clipTo(row < lead ? '' : (win.rows[row - lead] ?? ''), innerCols)
+            out += emitRow(rowNum, cell, cell)
             rowNum += 1
           }
         }
@@ -501,22 +647,37 @@ export class Screen {
 
       panes.forEach((pane, index) => {
         const height = heights[index]
+        const focused = index === focusIndex
+        const hasPaneHeader = showStackedHeaders && height >= 2
+        const paneBodyRows = hasPaneHeader ? height - 1 : height
+        const paneStartRow = rowNum
+
+        if (hasPaneHeader) {
+          const text = formatPaneHeaderText(pane, focused, innerCols)
+          const style = focused
+            ? (pal.accent || pal.borderFocus || pal.bold || '')
+            : (pal.dim || pal.border || '')
+          out += emitRow(rowNum, style + text + sgrReset, '')
+          rowNum += 1
+        }
+
         const win = this.visibleWindow(
           pane.lines ?? [],
-          columns,
-          height,
+          innerCols,
+          paneBodyRows,
           pane.scroll ?? 0,
           { cacheablePerLine: pane.cacheablePerLine, transientTail: pane.transientTail ?? 0 },
         )
         metrics.push({ total: win.total, bodyRows: win.bodyRows })
-        const lead = Math.max(0, height - win.rows.length)
-        for (let row = 0; row < height; row += 1) {
-          const cell = clipTo(row < lead ? '' : (win.rows[row - lead] ?? ''), columns)
-          out += ESC + rowNum + ';1H' + cell + closeCellEscapes(cell, sgrReset) + CLEAR_LINE + '\r\n'
+        const lead = Math.max(0, paneBodyRows - win.rows.length)
+        for (let row = 0; row < paneBodyRows; row += 1) {
+          const cell = clipTo(row < lead ? '' : (win.rows[row - lead] ?? ''), innerCols)
+          out += emitRow(rowNum, cell, cell)
           rowNum += 1
         }
+        stackedBounds.push({ index, startRow: paneStartRow, endRow: rowNum - 1 })
         if (index < separators) {
-          out += ESC + rowNum + ';1H' + ruleStyle + '\u2500'.repeat(columns) + sgrReset + CLEAR_LINE + '\r\n'
+          out += emitRow(rowNum, ruleStyle + '\u2500'.repeat(innerCols) + sgrReset, '')
           rowNum += 1
         }
       })
@@ -527,13 +688,28 @@ export class Screen {
     this.lastTotal = metrics[focusIndex]?.total ?? 0
     this.lastBody = metrics[focusIndex]?.bodyRows ?? 1
     this.wrapRecord = this.lastTotal
+    this.layoutMetrics = {
+      outerBorder: borderOn,
+      columns,
+      rows,
+      innerCols,
+      innerRows,
+      colOffset,
+      rowOffset,
+      orientation: 'horizontal',
+      paneCount: count,
+      cellWidth: innerCols,
+      bodyStartRow: rowOffset + 1,
+      bodyEndRow: rowOffset + bodyRows,
+      stackedBounds,
+    }
 
     for (const line of layerLines) {
-      const clipped = clipTo(line, columns)
-      out += ESC + rowNum + ';1H' + clipped + closeCellEscapes(clipped, sgrReset) + CLEAR_LINE + '\r\n'
+      const clipped = clipTo(line, innerCols)
+      out += emitRow(rowNum, clipped, clipped)
       rowNum += 1
     }
-    out += renderComposer(frame, columns, rows, pal, composer, 0, rowNum)
+    out += renderComposer(frame, innerCols, innerRows, pal, composer, 0, rowNum, box)
     this.stream.write(out)
   }
 
@@ -542,22 +718,24 @@ export class Screen {
    * @param frame { input, cursor, prompt, status, composing, toast, palette, theme, capability }
    */
   draw(lines, frame = {}) {
-    const { columns, rows } = this.size()
     const pal = resolvePalette(frame, this.palette)
-    const sgrReset = pal.reset ?? ''
-    const composer = measureComposer(frame, columns, rows)
+    const ctx = this._beginBox(frame, pal)
+    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+    let { out, rowNum } = ctx
+
+    const composer = measureComposer(frame, innerCols, innerRows)
     const layerInput = frame.layerEntries ?? frame.layerLines
-    const layerLines = this.layerRows(layerInput, columns, rows, composer.chromeRows, composer.inputExtra)
-    const bodyRows = Math.max(1, rows - composer.chromeRows - layerLines.length - composer.inputExtra)
+    const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
+    const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const side = frame.side ?? null
     const rawSideWidth = side ? Math.floor(Number(side.width) || 0) : 0
-    const sideCols = side && columns > 12
-      ? Math.min(rawSideWidth, Math.max(0, columns - 5))
+    const sideCols = side && innerCols > 12
+      ? Math.min(rawSideWidth, Math.max(0, innerCols - 5))
       : 0
-    const showSide = Boolean(side) && sideCols >= 3 && (columns - sideCols - 1) >= 4
-    const bodyColumns = showSide ? (columns - sideCols - 1) : columns
-    const wrapWidth = showSide ? Math.max(1, bodyColumns - 2) : columns
+    const showSide = Boolean(side) && sideCols >= 3 && (innerCols - sideCols - 1) >= 4
+    const bodyColumns = showSide ? (innerCols - sideCols - 1) : innerCols
+    const wrapWidth = showSide ? Math.max(1, bodyColumns - 2) : (borderOn ? Math.max(1, innerCols) : innerCols)
     const win = this.visibleWindow(
       lines ?? [],
       wrapWidth,
@@ -567,11 +745,24 @@ export class Screen {
     )
     this.paneMetrics = [{ total: win.total, bodyRows: win.bodyRows }]
     this.paneTotals = [win.total]
+    this.layoutMetrics = {
+      outerBorder: borderOn,
+      columns,
+      rows,
+      innerCols,
+      innerRows,
+      colOffset,
+      rowOffset,
+      orientation: 'single',
+      paneCount: 1,
+      cellWidth: bodyColumns,
+      bodyStartRow: rowOffset + 1,
+      bodyEndRow: rowOffset + bodyRows,
+      stackedBounds: null,
+    }
 
     const lead = frame.align === 'top' ? 0 : Math.max(0, bodyRows - win.rows.length)
     const borderStyle = pal.border || pal.dim || ''
-    let out = HOME
-    let rowNum = 1
     for (let index = 0; index < bodyRows; index += 1) {
       const line = index < lead ? '' : (win.rows[index - lead] ?? '')
       if (showSide) {
@@ -581,24 +772,24 @@ export class Screen {
         const sideText = clipTo(side.body?.[index] ?? '', sideInner)
         // Lock both physical row and │ column so Windows Terminal DirectWrite wide
         // symbols (e.g. ⚙︎ or … in CJK prose) can never shift │ or auto-wrap/scroll.
-        out += ESC + rowNum + ';1H'
-          + cell
-          + ESC + (bodyColumns + 1) + 'G'
+        const rowContent = cell
+          + ESC + (bodyColumns + 1 + colOffset) + 'G'
           + closeCellEscapes(cell, sgrReset)
           + borderStyle + '\u2502' + sgrReset + ' '
-          + sideText + closeCellEscapes(sideText, sgrReset)
-          + CLEAR_LINE + '\r\n'
+          + sideText
+        out += emitRow(rowNum, rowContent, sideText)
       } else {
-        out += ESC + rowNum + ';1H' + line + closeCellEscapes(line, sgrReset) + CLEAR_LINE + '\r\n'
+        const safeLine = borderOn ? clipTo(line, innerCols) : line
+        out += emitRow(rowNum, safeLine, safeLine)
       }
       rowNum += 1
     }
     for (const line of layerLines) {
-      const clipped = clipTo(line, columns)
-      out += ESC + rowNum + ';1H' + clipped + closeCellEscapes(clipped, sgrReset) + CLEAR_LINE + '\r\n'
+      const clipped = clipTo(line, innerCols)
+      out += emitRow(rowNum, clipped, clipped)
       rowNum += 1
     }
-    out += renderComposer(frame, columns, rows, pal, composer, lead, rowNum)
+    out += renderComposer(frame, innerCols, innerRows, pal, composer, lead, rowNum, box)
     this.stream.write(out)
   }
 }

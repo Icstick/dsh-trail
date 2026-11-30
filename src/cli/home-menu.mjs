@@ -3,6 +3,7 @@
 import { shortAge, shortCwd } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
+import { renderHomeBanner } from '../ui/ascii-art.mjs'
 
 export const THEME_OPTIONS = [
   { id: 'midnight', label: 'midnight', desc: '深蓝夜幕与青色强调（默认）' },
@@ -543,6 +544,41 @@ export function buildMenuPage(menuId, ctx) {
           action: { type: 'toggle-pref', key: 'sidepanelWorkState' },
         },
         {
+          id: 'pref-outer-border',
+          label: '全屏 TUI 外边框',
+          badge: config?.outerBorder === false ? '关' : '开',
+          description: '为工作台、选择器与会话视图绘制全屏圆角外框',
+          action: { type: 'toggle-pref', key: 'outerBorder' },
+        },
+        {
+          id: 'pref-ascii-art',
+          label: 'ASCII-Art 欢迎装饰',
+          badge: config?.asciiArt === false ? '关' : '开',
+          description: '在主菜单与空白会话欢迎页显示猫猫 ASCII-Art 徽标',
+          action: { type: 'toggle-pref', key: 'asciiArt' },
+        },
+        {
+          id: 'pref-bell-pending',
+          label: '待审批/提问终端响铃',
+          badge: config?.bellOnPending === false ? '关' : '开',
+          description: '收到 Host 审批或提问卡片时发出终端响铃提示',
+          action: { type: 'toggle-pref', key: 'bellOnPending' },
+        },
+        {
+          id: 'pref-bell-turn-end',
+          label: '回合结束终端响铃',
+          badge: config?.bellOnTurnEnd === true ? '开' : '关',
+          description: '在 Agent 回合结束时发出终端响铃提示（分屏并行推荐开启）',
+          action: { type: 'toggle-pref', key: 'bellOnTurnEnd' },
+        },
+        {
+          id: 'pref-save-config',
+          label: '保存当前偏好到 config.toml',
+          badge: '持久化写入',
+          description: '将主题、布局、外框、响铃与系统消息档位安全写回 ~/.dsh-trail/config.toml',
+          action: { type: 'save-prefs' },
+        },
+        {
           id: 'pref-init-config',
           label: '生成默认配置文件 (init)',
           badge: '端口 3080',
@@ -707,6 +743,7 @@ export function renderHomeFrame({
   notice,
   pal,
   compact,
+  asciiArt = true,
 }) {
   const bodyRows = Math.max(1, rows - 2)
   const reset = pal.reset || ''
@@ -881,7 +918,16 @@ export function renderHomeFrame({
   const fixedInnerRows = (showStatusInCard ? statusLines.length + 1 : 0)
     + (showDescInCard ? 2 : 0)
     + (showNotice ? 1 : 0)
-  const maxMenuRows = Math.max(1, bodyRows - 2 - fixedInnerRows)
+  const showBanner = asciiArt !== false && page?.id === 'root' && !short
+  const fullBanner = showBanner ? renderHomeBanner(columns, pal, { asciiArt: true, compact }) : []
+  const spareBeforeBanner = bodyRows - (showStatusInCard ? statusLines.length + 1 : 0) - (showDescInCard ? 2 : 0) - (showNotice ? 1 : 0) - 2 - items.length
+  const bannerLines = fullBanner.length > 0 && spareBeforeBanner >= fullBanner.length + 1
+    ? fullBanner
+    : (showBanner && spareBeforeBanner >= 3
+      ? renderHomeBanner(columns, pal, { asciiArt: true, compact: true })
+      : [])
+  const bannerCost = bannerLines.length > 0 ? bannerLines.length + 1 : 0
+  const maxMenuRows = Math.max(1, bodyRows - 2 - fixedInnerRows - bannerCost)
 
   let clampedScroll = Math.max(0, scrollOffset)
   if (sel < clampedScroll) clampedScroll = sel
@@ -946,13 +992,16 @@ export function renderHomeFrame({
     pal,
     reset,
   })
-  const top = Math.max(0, Math.floor((bodyRows - card.length) / 2))
-  cardLines = [...Array(top).fill(''), ...card]
+  const totalBlockLen = card.length + bannerCost
+  const top = Math.max(0, Math.floor((bodyRows - totalBlockLen) / 2))
+  cardLines = bannerLines.length > 0
+    ? [...Array(top).fill(''), ...bannerLines, '', ...card]
+    : [...Array(top).fill(''), ...card]
   statusBarText = `${st.status === 'connected' ? '\u25cf' : (st.status === 'auth_failed' ? '\u25d0' : '\u25cb')} ${cleanInline(st.base)} · ${breadcrumb.join(' ▸ ')}`
 
   return {
     lines: cardLines,
-    cursorRow: Math.min(rows - 2, Math.max(1, top + 2)),
+    cursorRow: Math.min(rows - 2, Math.max(1, top + bannerCost + 2)),
     cursorColumn: Math.min(columns, leftPadCols + 3),
     statusBarText,
     clampedScroll,

@@ -537,3 +537,133 @@ test('home presents workspace picker when workspaces exist, supports @ file/dir 
     fsMod.rmSync(tmpWs, { recursive: true, force: true })
   }
 })
+
+test('home loops seamlessly back into root menu when open() returns { action: "home" }', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(80, 24)
+  const calls = []
+  let refreshCalls = 0
+  const run = home({
+    rpc: async () => ({ sessionId: 's1' }),
+    open: async id => {
+      calls.push(id)
+      return calls.length === 1 ? { action: 'home' } : { action: 'quit' }
+    },
+    list: async () => {},
+    picker: async () => {},
+    actions: {
+      refresh: async () => {
+        refreshCalls += 1
+        return {
+          status: 'connected',
+          base: 'http://127.0.0.1:3080',
+          sourceLabel: '自动发现',
+          totalCount: 1,
+          runningCount: 0,
+          recentSession: { id: 's1', title: 'S1', updatedAt: Date.now() },
+          sessions: [{ id: 's1', title: 'S1', updatedAt: Date.now() }],
+        }
+      },
+    },
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+    initialStatus: {
+      status: 'connected',
+      base: 'http://127.0.0.1:3080',
+      sourceLabel: '自动发现',
+      totalCount: 1,
+      runningCount: 0,
+      recentSession: { id: 's1', title: 'S1', updatedAt: Date.now() },
+      sessions: [{ id: 's1', title: 'S1', updatedAt: Date.now() }],
+    },
+  })
+
+  // Open first session -> returns { action: 'home' } -> loops back to Home Menu!
+  stdin.emit('data', '1')
+  await new Promise(r => setTimeout(r, 20))
+  assert.deepEqual(calls, ['s1'])
+  assert.equal(refreshCalls, 1)
+  assert.equal(screen.entered, 2)
+  assert.match(frameText(frames[frames.length - 1]), /继续最近会话/)
+
+  // Now quit cleanly with Ctrl+D
+  stdin.emit('data', '\u0004')
+  const outcome = await run
+  assert.deepEqual(outcome, { quit: true })
+})
+
+test('home renders ASCII-Art banner on tall terminal, supports outerBorder/asciiArt toggles and save-prefs, and loops when picker returns action=home', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(100, 34)
+  const saved = []
+  let pickCount = 0
+  const cfg = {
+    hosts: [],
+    base: 'http://127.0.0.1:3080',
+    theme: 'midnight',
+    colorMode: 'none',
+    outerBorder: true,
+    asciiArt: true,
+    bellOnPending: true,
+    bellOnTurnEnd: false,
+    details: { system: 'collapsed' },
+  }
+
+  const run = home({
+    rpc: async () => ({ sessionId: 's1' }),
+    open: async () => ({ action: 'home' }),
+    list: async () => {},
+    picker: async () => {
+      pickCount += 1
+      return { chosen: { id: 's1' }, action: 'home' }
+    },
+    saveConfig: async c => {
+      saved.push({ outerBorder: c.outerBorder, asciiArt: c.asciiArt })
+      return 'C:\\tmp\\config.toml'
+    },
+    config: cfg,
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+    initialStatus: {
+      status: 'connected',
+      base: 'http://127.0.0.1:3080',
+      sourceLabel: '自动发现',
+      totalCount: 1,
+      runningCount: 0,
+      recentSession: { id: 's1', title: 'S1', updatedAt: Date.now() },
+      sessions: [{ id: 's1', title: 'S1', updatedAt: Date.now() }],
+    },
+  })
+
+  // Tall terminal renders ASCII-Art cat banner and outerBorder
+  const f0 = frames[0]
+  assert.equal(f0.frame.outerBorder, true)
+  assert.match(frameText(f0), /\/\\\/|\/\\_\//)
+
+  // Enter prefs (6) -> scroll/pick outerBorder toggle -> save-prefs
+  stdin.emit('data', '6')
+  // Prefs menu has 12 items: 0=theme, 1=sys, 2=orient, 3=splitKeys, 4=syntax, 5=codePrefix, 6=sidepanel, 7=outerBorder, 8=asciiArt, 9=bellPending, 10=bellEnd, 11=save-prefs
+  for (let i = 0; i < 7; i += 1) stdin.emit('data', '\u001b[B')
+  stdin.emit('data', '\r') // toggle outerBorder -> false
+  assert.equal(cfg.outerBorder, false)
+  assert.equal(frames[frames.length - 1].frame.outerBorder, false)
+
+  for (let i = 0; i < 4; i += 1) stdin.emit('data', '\u001b[B')
+  stdin.emit('data', '\r') // save-prefs
+  await new Promise(r => setTimeout(r, 15))
+  assert.deepEqual(saved, [{ outerBorder: false, asciiArt: true }])
+
+  // Esc back to root, open sessions workbench (3) -> picker -> action: 'home' loops back!
+  stdin.emit('data', '\u001b')
+  stdin.emit('data', '3')
+  stdin.emit('data', '\r') // first item in sessions = picker
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(pickCount, 1)
+  assert.equal(screen.entered, 2)
+
+  stdin.emit('data', '\u0004')
+  const outcome = await run
+  assert.deepEqual(outcome, { quit: true })
+})
