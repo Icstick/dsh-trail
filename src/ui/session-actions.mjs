@@ -8,7 +8,7 @@ import { runCommand } from './commands-run.mjs'
 import { applyCompletion } from './commands.mjs'
 
 export function createActions(ctx) {
-  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq } = ctx
+  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq, jumpSearch } = ctx
 
   const setInput = value => {
     const next = String(value ?? '')
@@ -89,15 +89,27 @@ export function createActions(ctx) {
       syntaxHighlight: ctx.syntaxHighlight,
       codeBlockPrefix: ctx.codeBlockPrefix,
       sessionId: panes[ctx.focus].sessionId,
-      workspaces, keymap, jumpToSeq,
+      workspaces, keymap, jumpToSeq, jumpSearch,
       // Commands that produce a Session (fork) open it in the pane they came from.
       openInPane: nextId => openInPane(panes[ctx.focus])(nextId),
       openSplit: ctx.openSplit,
       openSplitPicker: ctx.openSplitPicker,
       openSplitNew: ctx.openSplitNew,
+      openRecentSwitcher: ctx.openRecentSwitcher,
       setTheme: ctx.setTheme,
       getThemeName: ctx.getThemeName,
+      setArtPack: ctx.setArtPack,
+      getArtPack: ctx.getArtPack,
+      palette: typeof ctx.getPalette === 'function' ? ctx.getPalette() : ctx.palette,
+      capability: typeof ctx.getCapability === 'function' ? ctx.getCapability() : ctx.capability,
+      width: typeof ctx.getWidth === 'function' ? ctx.getWidth() : ctx.width,
       setOuterBorder: ctx.setOuterBorder,
+      getMascotMode: ctx.getMascotMode,
+      setMascotMode: ctx.setMascotMode,
+      copy: ctx.copy,
+      osc52Available: ctx.osc52Available,
+      clipboardWrite: ctx.clipboardWrite,
+      clipboardExec: ctx.clipboardExec,
       writeFile: ctx.writeFile,
       goHome: ctx.onHome,
       exit: exitHandler,

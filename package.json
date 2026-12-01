@@ -15,11 +15,20 @@
     "terminal",
     "agent"
   ],
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./dist/api.mjs"
+    }
+  },
   "bin": {
     "dsh-trail": "./dist/dsh-trail.mjs"
   },
   "files": [
     "dist/dsh-trail.mjs",
+    "dist/api.mjs",
+    "types/index.d.ts",
     "deploy/config.example.toml",
     "README.md",
     "LICENSE"

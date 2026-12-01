@@ -2,6 +2,7 @@
 import { S } from '../render/symbols.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipWithEllipsis, visibleWidth } from './width.mjs'
+import { artPackOf } from './art-pack.mjs'
 
 const ICONS = {
   info: '\u2022',
@@ -100,9 +101,24 @@ export function createToast(onRedraw = () => {}) {
     const rawW = Number(width)
     const w = Number.isFinite(rawW) && rawW > 0 ? Math.floor(rawW) : 80
     const rawContent = ICONS[active.level] + ' ' + active.text
+    const pack = artPackOf(palette)
     let pillText
     if (w <= 2) {
       pillText = clipWithEllipsis(rawContent, w)
+    } else if (pack === 'engineering') {
+      const maxInner = w >= 10 ? w - 4 : w - 2
+      const body = clipWithEllipsis(rawContent, maxInner)
+      pillText = '[' + body + ']'
+      if (visibleWidth(pillText) > w) {
+        pillText = clipWithEllipsis(rawContent, w)
+      }
+    } else if (pack === 'atelier') {
+      const maxInner = w >= 10 ? w - 6 : w - 2
+      const body = clipWithEllipsis(rawContent, maxInner)
+      pillText = w >= 10 ? ' \u25c8 ' + body + ' ' : ' ' + body + ' '
+      if (visibleWidth(pillText) > w) {
+        pillText = clipWithEllipsis(rawContent, w)
+      }
     } else {
       const maxInner = w >= 10 ? w - 4 : w - 2
       const body = clipWithEllipsis(rawContent, maxInner)

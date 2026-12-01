@@ -107,3 +107,37 @@ test('sidePanel starts at row 0 without leading spacer, renders short cwd, and c
   assert.equal(compact.body.includes(''), false)
   assert.match(stripAnsi(compact.body[0]), /^上下文/)
 })
+
+test('sidePanel shows high-watermark alert >= 85%, live/post timing stats, safe ? fallback, and optional mascotPose', () => {
+  const high = sidePanel(
+    state({ projections: { contextPressure: { projectedTokens: 92000, contextWindow: 100000 } } }),
+    { running: true, turnStartedAt: 1000, streamStartedAt: 1000, streamUpdatedAt: 2000, streamChars: 80 },
+    160,
+    { now: 3000, mascotPose: 'working' },
+  )
+  const plainHigh = high.body.map(stripAnsi).join('\n')
+  assert.match(plainHigh, /92% !/)
+  assert.match(plainHigh, /高水位/)
+  assert.match(plainHigh, /elapsed\s+2\.0s/)
+  assert.match(plainHigh, /rate\s+40 c\/s/)
+  assert.match(plainHigh, /看板娘/)
+  assert.match(plainHigh, /认真干活/)
+
+  const post = sidePanel(
+    state({ projections: { contextPressure: { projectedTokens: 86, contextWindow: 100 } } }),
+    { running: false, lastTurnDurationMs: 1500, lastStreamRateCps: 30 },
+    160,
+  )
+  const plainPost = post.body.map(stripAnsi).join('\n')
+  assert.match(plainPost, /接近上限/)
+  assert.match(plainPost, /last\s+1\.5s/)
+  assert.equal(plainPost.includes('看板娘'), false)
+
+  const invalid = sidePanel(
+    state({ projections: { contextPressure: { projectedTokens: 10, contextWindow: 0 } } }),
+    {},
+    160,
+  )
+  assert.equal(invalid.body.map(stripAnsi).join('\n').includes('NaN'), false)
+  assert.match(invalid.body.map(stripAnsi).join('\n'), /tokens \?/)
+})

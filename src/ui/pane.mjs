@@ -4,6 +4,21 @@ import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
 import { clipFlat } from './width.mjs'
 
+const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+
+const initialExtra = () => ({
+  connected: false,
+  running: false,
+  note: '',
+  queueSize: 0,
+  turnStartedAt: null,
+  lastTurnDurationMs: null,
+  streamStartedAt: null,
+  streamChars: 0,
+  streamUpdatedAt: null,
+  lastStreamRateCps: null,
+})
+
 /**
  * @param options.sessionId  Session to follow
  * @param options.follow     followSession from connect/stream.mjs
@@ -20,13 +35,16 @@ export function createPane({
   onTrim = null,
   maxEvents,
   measureAddedRows: defaultMeasureAddedRows = null,
+  now = Date.now,
 }) {
   // Injected so tests can run the reconnect loop without real timers.
   const sleep = wait ?? abortableSleep
+  const clock = typeof now === 'function' ? now : () => Date.now()
+  let turnStartEventTime = null
   const pane = {
     sessionId,
-    state: createSessionState(),
-    extra: { connected: false, running: false, note: '', queueSize: 0 },
+    state: createSessionState({ now: clock }),
+    extra: initialExtra(),
     controller: new AbortController(),
     scroll: 0,
   }
@@ -53,6 +71,7 @@ export function createPane({
     if (outcome.trimmed?.length > 0) onTrim?.(outcome.trimmed, pane)
     if (outcome.kind === 'snapshot') {
       pane.extra.connected = true
+      turnStartEventTime = null
       if (pane.extra.note === '重连中…') pane.extra.note = ''
       // Say it once instead of failing obscurely later: the journal schema this
       // client reads is fixed, and a Host on another version will differ somewhere.
@@ -65,10 +84,52 @@ export function createPane({
     if (outcome.kind === 'event') {
       const type = outcome.event?.type
       const wasRunning = pane.extra.running
-      if (type === 'turn/start' || type === 'turn/started') pane.extra.running = true
+      if (type === 'turn/start' || type === 'turn/started') {
+        pane.extra.running = true
+        pane.extra.turnStartedAt = clock()
+        turnStartEventTime = isFiniteNumber(outcome.event?.time) ? outcome.event.time : null
+        pane.extra.lastTurnDurationMs = null
+        pane.extra.streamStartedAt = null
+        pane.extra.streamChars = 0
+        pane.extra.streamUpdatedAt = null
+        pane.extra.lastStreamRateCps = null
+      }
       if (type === 'turn/end' || type === 'turn/completed' || type === 'turn/error') {
         pane.extra.running = false
+        const endTs = clock()
+        let durationMs = null
+        if (isFiniteNumber(outcome.event?.time) && isFiniteNumber(turnStartEventTime) && outcome.event.time >= turnStartEventTime) {
+          durationMs = outcome.event.time - turnStartEventTime
+        } else if (isFiniteNumber(pane.extra.turnStartedAt)) {
+          durationMs = Math.max(0, endTs - pane.extra.turnStartedAt)
+        }
+        if (durationMs !== null) pane.extra.lastTurnDurationMs = durationMs
+        if (pane.extra.streamChars > 0 && isFiniteNumber(pane.extra.streamStartedAt)) {
+          const spanMs = Math.max(250, (pane.extra.streamUpdatedAt ?? endTs) - pane.extra.streamStartedAt)
+          pane.extra.lastStreamRateCps = Math.round((pane.extra.streamChars * 1000) / spanMs)
+        }
+        pane.extra.turnStartedAt = null
+        turnStartEventTime = null
         if (wasRunning) onTurnEnd?.(pane, outcome.event)
+      }
+    }
+    if (outcome.kind === 'assistant-stream') {
+      const inner = outcome.inner ?? {}
+      const ts = clock()
+      if (inner.type === 'start' && pane.extra.streamStartedAt === null) {
+        pane.extra.streamStartedAt = ts
+      } else if (inner.type === 'chunk') {
+        const chunk = inner.chunk
+        if (chunk && (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta')) {
+          if (pane.extra.streamStartedAt === null) pane.extra.streamStartedAt = ts
+          pane.extra.streamUpdatedAt = ts
+          if (typeof chunk.text === 'string') pane.extra.streamChars += chunk.text.length
+        }
+      } else if (inner.type === 'end') {
+        if (pane.extra.streamChars > 0 && isFiniteNumber(pane.extra.streamStartedAt)) {
+          const spanMs = Math.max(250, (pane.extra.streamUpdatedAt ?? ts) - pane.extra.streamStartedAt)
+          pane.extra.lastStreamRateCps = Math.round((pane.extra.streamChars * 1000) / spanMs)
+        }
       }
     }
     touch()
@@ -149,8 +210,9 @@ export function createPane({
     stop()
     pane.controller = new AbortController()
     pane.sessionId = nextSessionId
-    pane.state = createSessionState()
-    pane.extra = { connected: false, running: false, note: '', queueSize: 0 }
+    pane.state = createSessionState({ now: clock })
+    pane.extra = initialExtra()
+    turnStartEventTime = null
     pane.scroll = 0
     pane.loadingOlder = false
     start()

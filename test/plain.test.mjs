@@ -249,6 +249,16 @@ test('plain supports list --json, tail --json, exportSession (stdout & file), an
   assert.match(stdout.text(), /exported .*out\.md/)
 
   stdout.chunks.length = 0
+  await plain.exportSession(['s1'], { format: 'json', includeTools: true })
+  const exportedJson = JSON.parse(stdout.text())
+  assert.equal(exportedJson.sessionId, 's1')
+  assert.equal(exportedJson.counts.toolCalls, 1)
+
+  stdout.chunks.length = 0
+  await plain.exportSession(['s1'], { out: 'out.html', writeFile: (p, html) => written.push({ p, html }) })
+  assert.ok(written[1].html.startsWith('<!DOCTYPE html>'))
+
+  stdout.chunks.length = 0
   await plain.send(['s1', 'check', 'status'], { steer: true, json: true })
   assert.equal(prompts[0].request.mode, 'steer')
   assert.equal(prompts[0].request.content[0].text, 'check status')

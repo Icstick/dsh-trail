@@ -2,7 +2,7 @@
 // arrives in one context object, so they can be driven without a terminal.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runCommand, formatNoteError, notifyNote, extractCodeBlocks } from '../src/ui/commands-run.mjs'
+import { runCommand, formatNoteError, notifyNote, extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks } from '../src/ui/commands-run.mjs'
 import { createDetails, CATEGORIES } from '../src/ui/detail.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 
@@ -1046,4 +1046,183 @@ test('/find searches loaded events and jumps to seq on Enter, and /theme + /bord
   assert.match(written[0].content, /## 用户/)
   assert.match(written[0].content, /请检查路由错误/)
   assert.match(written[0].content, /工具调用 `read_file`/)
+})
+
+test('M3 commands: /find highlight+clear+--next/--prev, /copy channel reporting, /export html/json/validation, /recent, /mascot', async () => {
+  const { ctx } = setup()
+  const jumped = []
+  const jumpSearchCalls = []
+  const recentCalls = []
+  const written = []
+  let mascotMode = 'idle'
+
+  ctx.state.events = [
+    { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '排查 route 问题' }] } },
+    { seq: 2, type: 'tool/ptc-dispatch', data: { name: 'grep', content: 'src/route.mjs:10' } },
+    { seq: 3, type: 'turn/error', data: { message: 'route timeout' } },
+    {
+      seq: 4,
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '```js\nconst r = 1\n```' }] } },
+    },
+  ]
+  ctx.jumpToSeq = seq => { jumped.push(seq); return true }
+  ctx.jumpSearch = d => { jumpSearchCalls.push(d); return true }
+  ctx.openRecentSwitcher = async () => { recentCalls.push(true) }
+  ctx.writeFile = (p, content) => { written.push({ path: p, content }) }
+  ctx.getMascotMode = () => mascotMode
+  ctx.setMascotMode = m => { mascotMode = m }
+
+  // 1. /find matches tool/ptc-dispatch + turn/error + sets ui.search, --next/--prev delegates, empty /find clears
+  await runCommand('/find route', ctx)
+  assert.equal(ctx.ui.search.query, 'route')
+  assert.equal(ctx.ui.search.matches.length, 3)
+  await runCommand('/find --next', ctx)
+  await runCommand('/find --prev', ctx)
+  assert.deepEqual(jumpSearchCalls, [1, -1])
+  await runCommand('/find', ctx)
+  assert.equal(ctx.ui.search, null)
+  assert.match(ctx.extra.note, /已清除搜索高亮/)
+
+  // 2. /copy & /copy code channel reporting via ctx.copy
+  ctx.copy = () => ({ ok: true, bytes: 11, channel: 'system', tool: 'pbcopy' })
+  await runCommand('/copy code 1', ctx)
+  assert.match(ctx.extra.note, /系统剪贴板/)
+  ctx.copy = () => ({ ok: true, bytes: 11, channel: 'osc52' })
+  await runCommand('/copy', ctx)
+  assert.match(ctx.extra.note, /OSC52/)
+
+  // 3. /export HTML, JSON, --format validation & unknown flag rejection
+  await runCommand('/export report.html --tools', ctx)
+  assert.match(written[0].path, /report\.html$/)
+  assert.ok(written[0].content.startsWith('<!DOCTYPE html>'))
+  assert.ok(written[0].content.includes('route timeout') === false) // only user/assistant/tool_call/tool_error
+
+  await runCommand('/export --format json --tools', ctx)
+  assert.match(written[1].path, /\.json$/)
+  const jsonOut = JSON.parse(written[1].content)
+  assert.equal(jsonOut.counts.toolCalls, 1)
+
+  await runCommand('/export --format xml', ctx)
+  assert.match(ctx.extra.note, /导出失败/)
+  await runCommand('/export --bogus', ctx)
+  assert.match(ctx.extra.note, /未知选项/)
+
+  // 4. /recent & /split recent
+  await runCommand('/recent', ctx)
+  await runCommand('/split recent', ctx)
+  assert.equal(recentCalls.length, 2)
+
+  // 5. /mascot list, preview, pose, auto, invalid
+  await runCommand('/mascot', ctx)
+  assert.ok(ctx.ui.list)
+  assert.equal(ctx.ui.list.rows.length, 5)
+  ctx.ui.list.rows[2].onEnter()
+  assert.equal(mascotMode, 'slacking')
+
+  await runCommand('/mascot preview duo', ctx)
+  assert.ok(Array.isArray(ctx.ui.popupOverride))
+  assert.ok(ctx.ui.popupOverride[0].includes('双人互动'))
+
+  await runCommand('/mascot auto', ctx)
+  assert.equal(mascotMode, 'auto')
+  await runCommand('/mascot invalid', ctx)
+  assert.match(ctx.extra.note, /用法：\/mascot/)
+})
+
+test('regression F8-3 & F8-1: /copy reports clipboard unavailability separately from empty content and extracts multi-block assistant/message code blocks', async () => {
+  // F8-3: When OSC52 and system clipboard both fail, report clipboard unavailability (not "没有可复制...")
+  const toasts = []
+  const { ctx } = setup()
+  ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
+  ctx.osc52Available = false
+  ctx.clipboardExec = () => ({ status: 1 })
+  ctx.state.events = [
+    {
+      seq: 1,
+      type: 'assistant/message',
+      data: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: '```js\nconst unclosed = 1' },
+            { type: 'text', text: '```py\nprint(2)\n```' },
+          ],
+        },
+      },
+    },
+  ]
+
+  await runCommand('/copy code 1', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：OSC52 与系统剪贴板均不可用')
+  assert.equal(toasts.at(-1).opts.level, 'error')
+
+  await runCommand('/copy', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：OSC52 与系统剪贴板均不可用')
+  assert.equal(toasts.at(-1).opts.level, 'error')
+
+  // write-failed via custom copy fn also reports clipboard unavailability
+  ctx.copy = () => ({ ok: false, reason: 'write-failed', channel: 'none' })
+  await runCommand('/copy code 1', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：OSC52 与系统剪贴板均不可用')
+
+  // too-long keeps its specific warning
+  ctx.copy = () => ({ ok: false, reason: 'too-long', bytes: 99999, channel: 'none' })
+  await runCommand('/copy code 1', ctx)
+  assert.match(toasts.at(-1).msg, /代码块过长/)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+  await runCommand('/copy', ctx)
+  assert.match(toasts.at(-1).msg, /内容过长/)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+
+  // empty reason reserves "没有可复制..."
+  ctx.copy = () => ({ ok: false, reason: 'empty' })
+  await runCommand('/copy code 1', ctx)
+  assert.equal(toasts.at(-1).msg, '没有可复制的代码块')
+  await runCommand('/copy', ctx)
+  assert.equal(toasts.at(-1).msg, '没有可复制的文字')
+
+  // F8-1: extractEventCodeBlocks extracts 2 blocks even when block 1 has an unclosed fence
+  assert.deepEqual(extractEventCodeBlocks(ctx.state.events[0]), ['const unclosed = 1', 'print(2)'])
+  const copied = []
+  ctx.copy = (text) => { copied.push(text); return { ok: true, bytes: Buffer.byteLength(text), channel: 'osc52' } }
+  await runCommand('/copy code 2', ctx)
+  assert.deepEqual(copied, ['print(2)'])
+  assert.match(toasts.at(-1).msg, /已复制代码块/)
+})
+
+test('regression F8-4: extractStreamingCodeBlocks and /copy align with multi-entry state.streaming when first entry has an unclosed fence', async () => {
+  const toasts = []
+  const copied = []
+  const { ctx } = setup()
+  ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
+  ctx.copy = (text) => {
+    copied.push(text)
+    return { ok: true, bytes: Buffer.byteLength(text), channel: 'osc52' }
+  }
+  ctx.state.events = []
+  ctx.state.streaming = new Map([
+    ['attempt-1', { text: '```js\nconst s1 = 1', reasoning: '', done: false }],
+    ['attempt-done', { text: '```ts\nconst ignored = true\n```', reasoning: '', done: true }],
+    ['attempt-2', { text: '```py\nprint(2)\n```', reasoning: '', done: false }],
+  ])
+
+  assert.deepEqual(extractStreamingCodeBlocks(ctx.state), ['const s1 = 1', 'print(2)'])
+
+  // 1. Anchored to stream: /copy code 2 extracts block from attempt-2
+  ctx.ui.anchor = 'stream'
+  await runCommand('/copy code 2', ctx)
+  assert.deepEqual(copied, ['print(2)'])
+  assert.match(toasts.at(-1).msg, /已复制代码块/)
+
+  // 2. Unanchored fallback to streaming: /copy code 2 extracts block from attempt-2
+  ctx.ui.anchor = null
+  await runCommand('/copy code 2', ctx)
+  assert.deepEqual(copied, ['print(2)', 'print(2)'])
+
+  // 3. /copy with selectedCodeBlock on stream copies the selected block #2
+  ctx.ui.anchor = 'stream'
+  ctx.ui.selectedCodeBlock = { unitId: 'stream', blockIndex: 2 }
+  await runCommand('/copy', ctx)
+  assert.deepEqual(copied, ['print(2)', 'print(2)', 'print(2)'])
 })

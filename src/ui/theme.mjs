@@ -1,6 +1,7 @@
 // ANSI colour roles and 4-level capability detection.
 // Values are SGR parameters (without the ESC [ ... m wrapper) so configs can
 // override them with plain "36", "1;33", "38;5;208", or "38;2;R;G;B" strings.
+import { normalizeArtPack, applyArtPackTokens } from './art-pack.mjs'
 
 export const DEFAULT_THEME = {
   user: '36',
@@ -858,7 +859,8 @@ const resolveCapability = options => {
 export function createTheme(overrides = {}, options = {}) {
   const name = resolveName(overrides)
   const capability = resolveCapability(options)
-  const tokens = PRESET_TOKENS[name]
+  const artPack = normalizeArtPack(options?.artPack)
+  const tokens = applyArtPackTokens(name, PRESET_TOKENS[name], artPack)
   const baseCore = capability === 'none'
     ? Object.fromEntries(Object.keys(DEFAULT_THEME).map(key => [key, '']))
     : Object.fromEntries(Object.keys(DEFAULT_THEME).map(key => [key, tokens[capability][key]]))
@@ -879,6 +881,7 @@ export function createTheme(overrides = {}, options = {}) {
   return {
     name,
     capability,
+    artPack,
     values,
     tokens,
     overrides: explicitOverrides,

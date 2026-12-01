@@ -1,6 +1,7 @@
 // Colour roles. A theme only lights up the roles it names; anything else keeps
 // the default, so an incomplete theme cannot render half the screen invisible.
 import { PRESET_TOKENS, SEMANTIC_ROLES, normalizeCapability } from './theme.mjs'
+import { normalizeArtPack } from './art-pack.mjs'
 
 export const DEFAULT_C = {
   reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m',
@@ -21,10 +22,16 @@ const DEFAULT_PALETTE = Object.fromEntries(
 
 const EMPTY_PALETTE = Object.fromEntries(SEMANTIC_ROLES.map(role => [role, '']))
 
+const attachArtPack = (obj, artPack) => {
+  Object.defineProperty(obj, 'artPack', { value: artPack, enumerable: false, configurable: true })
+  return obj
+}
+
 export function paletteOf(theme, capability) {
+  const artPack = normalizeArtPack(theme?.artPack)
   const cap = normalizeCapability(capability ?? theme?.capability) ?? 'basic16'
-  if (cap === 'none') return { ...EMPTY_PALETTE }
-  if (!theme?.values) return { ...DEFAULT_PALETTE }
+  if (cap === 'none') return attachArtPack({ ...EMPTY_PALETTE }, artPack)
+  if (!theme?.values) return attachArtPack({ ...DEFAULT_PALETTE }, artPack)
 
   const hasTokens = Boolean(theme.tokens && typeof theme.tokens === 'object')
   const hasPreset = typeof theme.name === 'string' && Object.hasOwn(PRESET_TOKENS, theme.name)
@@ -57,5 +64,5 @@ export function paletteOf(theme, capability) {
       ? DEFAULT_C[role]
       : ansi(baseTokens[role] ?? '')
   }
-  return out
+  return attachArtPack(out, artPack)
 }

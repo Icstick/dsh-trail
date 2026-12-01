@@ -265,3 +265,123 @@ test('split-pane jumpToSeq and scrollToUnit use focused paneMetrics, and draw fo
 
   toast.dispose()
 })
+
+test('createScreenView enables numbered code blocks, scopes search highlights to focused pane, and supports jumpSearch, cycleCodeBlock & asymmetric splitRatio', () => {
+  const p0 = makePane('s0', {
+    events: [
+      {
+        seq: 1,
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '命中 firstMatch\n```js\nconst a = 1\n```\n```py\nprint(2)\n```' }] } },
+      },
+      {
+        seq: 2,
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '命中 secondMatch' }] } },
+      },
+    ],
+  })
+  const p1 = makePane('s1', {
+    events: [{ seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'other pane firstMatch' }] } }],
+  })
+  const toast = createToast(() => {})
+  const stream = fakeStream(103, 24)
+  const screen = new Screen(stream)
+  const details = createDetails({})
+  const theme = createTheme('midnight', { capability: 'truecolor' })
+  const keymap = createKeymap()
+  const layers = createLayers()
+  const ui = {
+    input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null,
+    search: {
+      query: 'firstMatch',
+      sessionId: 's0',
+      matches: [{ seq: 1, unitId: 'e1', snippet: 'firstMatch' }, { seq: 2, unitId: 'e2', snippet: 'secondMatch' }],
+      index: 0,
+    },
+    selectedCodeBlock: null,
+  }
+  const bottom = createBottom({ layers, keymap, state: ui })
+  let splitRatio = 0.7
+  const view = createScreenView({
+    screen, keymap, details, theme, capability: 'truecolor',
+    panes: [p0, p1], layers, ui, toast,
+    cursor: () => bottom.cursor,
+    focus: () => 0, split: () => true, orientation: () => 'vertical', prefix: () => true,
+    splitRatio: () => splitRatio,
+    state: () => p0.state, extra: () => p0.extra,
+  })
+
+  assert.equal(view.bodyWidth().each, 70)
+  view.draw()
+  const plain = stripAnsi(stream.text)
+  assert.ok(plain.includes('js \u00b7 #1'))
+  assert.ok(plain.includes('py \u00b7 #2'))
+  assert.ok(plain.includes('搜索 "firstMatch" 1/2'))
+  assert.ok(plain.includes('</>|= 比例'))
+  assert.ok(plain.includes('r 最近'))
+
+  // jumpSearch cycles match index
+  assert.equal(view.jumpSearch(1), true)
+  assert.equal(ui.search.index, 1)
+  assert.equal(ui.anchor, 'e2')
+
+  // cycleCodeBlock selects #1 then #2 on code-bearing unit e1
+  ui.anchor = 'e1'
+  assert.deepEqual(view.cycleCodeBlock(1), { unitId: 'e1', blockIndex: 1 })
+  assert.deepEqual(view.cycleCodeBlock(1), { unitId: 'e1', blockIndex: 2 })
+  stream.clear()
+  view.draw()
+  assert.ok(stripAnsi(stream.text).includes('py \u00b7 #2 \u2500\u2500 [已选]'))
+
+  toast.dispose()
+})
+
+test('regression F8-1: cycleCodeBlock aligns with multi-block assistant/message when block 1 has an unclosed fence', () => {
+  const pane = makePane('s-multi', {
+    events: [
+      {
+        seq: 1,
+        type: 'assistant/message',
+        data: {
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: '```js\nconst unclosed = 1' },
+              { type: 'text', text: '```py\nprint(2)\n```' },
+            ],
+          },
+        },
+      },
+    ],
+  })
+  const h = makeScreenHarness({ columns: 90, rows: 24, panes: [pane] })
+  h.view.draw()
+  const firstPlain = stripAnsi(h.stream.text)
+  assert.ok(firstPlain.includes('js \u00b7 #1'))
+  assert.ok(firstPlain.includes('py \u00b7 #2'))
+
+  assert.deepEqual(h.view.cycleCodeBlock(1), { unitId: 'e1', blockIndex: 1 })
+  assert.deepEqual(h.view.cycleCodeBlock(1), { unitId: 'e1', blockIndex: 2 })
+  h.stream.clear()
+  h.view.draw()
+  assert.ok(stripAnsi(h.stream.text).includes('py \u00b7 #2 \u2500\u2500 [已选]'))
+})
+
+test('regression F8-4: cycleCodeBlock aligns with multi-entry state.streaming when first entry has an unclosed fence', () => {
+  const pane = makePane('s-stream-multi')
+  pane.state.streaming.set('a1', { text: '```js\nconst s1 = 1', reasoning: '', done: false })
+  pane.state.streaming.set('a2', { text: '```py\nprint(2)\n```', reasoning: '', done: false })
+
+  const h = makeScreenHarness({ columns: 90, rows: 24, panes: [pane] })
+  h.view.draw()
+  const firstPlain = stripAnsi(h.stream.text)
+  assert.ok(firstPlain.includes('js \u00b7 #1'))
+  assert.ok(firstPlain.includes('py \u00b7 #2'))
+
+  assert.deepEqual(h.view.cycleCodeBlock(1), { unitId: 'stream', blockIndex: 1 })
+  assert.deepEqual(h.view.cycleCodeBlock(1), { unitId: 'stream', blockIndex: 2 })
+  h.stream.clear()
+  h.view.draw()
+  assert.ok(stripAnsi(h.stream.text).includes('py \u00b7 #2 \u2500\u2500 [已选]'))
+})

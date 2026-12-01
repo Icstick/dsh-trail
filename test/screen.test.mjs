@@ -5,7 +5,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { Screen } from '../src/ui/screen.mjs'
+import {
+  Screen,
+  clampSplitRatio,
+  computeVerticalPaneWidths,
+  computeHorizontalPaneHeights,
+} from '../src/ui/screen.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
@@ -490,5 +495,38 @@ test('outerBorder draws full-viewport rounded frame across draw, drawPanes, draw
     const palette = paletteOf(theme, 'none')
     screen.draw(['hi'], { outerBorder: true, outerTitle: 'dsh-trail', input: '', status: 'S', palette, capability: 'none' })
     assert.equal(/\x1b\[[0-9;]*m/.test(stream.text), false)
+  }
+})
+
+test('splitRatio helpers clamp to min bounds and Screen.drawPanes/drawStacked record accurate paneBounds', () => {
+  assert.deepEqual(computeVerticalPaneWidths(103, 2, 0.7), [70, 30])
+  // Clamp to MIN_VERTICAL_PANE_WIDTH (20)
+  assert.deepEqual(computeVerticalPaneWidths(103, 2, 0.05), [20, 80])
+  assert.deepEqual(computeVerticalPaneWidths(103, 2, 0.95), [80, 20])
+  // Small terminal fallback (< 40 avail) keeps equal/bounded non-overflowing split
+  assert.deepEqual(computeVerticalPaneWidths(38, 2, 0.9), [18, 17])
+  assert.deepEqual(computeVerticalPaneWidths(37, 2, 0.9), [17, 17])
+
+  assert.deepEqual(computeHorizontalPaneHeights(21, 2, 0.75), [15, 5])
+  assert.deepEqual(computeHorizontalPaneHeights(21, 2, 0.05), [4, 16])
+  assert.equal(clampSplitRatio(0.95, 100, 20), 0.8)
+
+  const { screen, stream } = screenOf(103, 20)
+  screen.drawPanes({
+    panes: [
+      { sessionId: 's0', title: 'Left', lines: ['L'] },
+      { sessionId: 's1', title: 'Right', lines: ['R'] },
+    ],
+    splitRatio: 0.7,
+    input: '',
+    status: 'S',
+  })
+  assert.equal(screen.layoutMetrics.paneBounds.length, 2)
+  assert.equal(screen.layoutMetrics.paneBounds[0].startCol, 1)
+  assert.equal(screen.layoutMetrics.paneBounds[0].endCol, 70)
+  assert.equal(screen.layoutMetrics.paneBounds[1].startCol, 74)
+  assert.equal(screen.layoutMetrics.paneBounds[1].endCol, 103)
+  for (const row of stripAnsi(stream.text).split('\r\n')) {
+    assert.ok(visibleWidth(row) <= 103)
   }
 })

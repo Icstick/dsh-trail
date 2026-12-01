@@ -58,6 +58,7 @@ export function createCli({
       stdin,
       stdout,
       theme: config?.theme ?? theme,
+      artPack: config?.artPack ?? 'default',
       colorMode: config?.colorMode ?? colorMode,
       outerBorder: Boolean(config?.outerBorder),
       env,

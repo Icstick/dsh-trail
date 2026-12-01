@@ -416,3 +416,69 @@ export function padTo(text, width, align = 'left') {
   }
   return str + ' '.repeat(diff)
 }
+
+const escapeRegExp = str => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Case-insensitively highlight all occurrences of `query` inside ANSI-styled
+ * text while preserving active SGR styles, OSC 8 hyperlinks, and visibleWidth.
+ */
+export function highlightAnsi(text, query, { highlight = '', reset = '\x1b[0m' } = {}) {
+  if (text === null || text === undefined) return ''
+  const str = String(text)
+  const q = typeof query === 'string' ? query : ''
+  if (!q || !highlight || !reset || str.length === 0) return str
+
+  const tokens = tokenizeAnsi(str)
+  let plain = ''
+  for (const token of tokens) {
+    if (token.type === 'text') plain += token.raw
+  }
+  if (plain.length === 0) return str
+
+  const re = new RegExp(escapeRegExp(q), 'giu')
+  const matches = []
+  let m
+  while ((m = re.exec(plain)) !== null) {
+    if (m[0].length === 0) break
+    matches.push({ start: m.index, end: m.index + m[0].length })
+  }
+  if (matches.length === 0) return str
+
+  const style = { sgr: '', osc8: '' }
+  let out = ''
+  let pos = 0
+  let matchIdx = 0
+
+  for (const token of tokens) {
+    if (token.type === 'ansi') {
+      out += token.raw
+      updateStyleState(style, token)
+      continue
+    }
+    const tStart = pos
+    const tEnd = pos + token.raw.length
+    let cur = tStart
+    while (matchIdx < matches.length && matches[matchIdx].end <= tStart) matchIdx += 1
+    while (cur < tEnd) {
+      if (matchIdx < matches.length && matches[matchIdx].start < tEnd) {
+        const hit = matches[matchIdx]
+        if (hit.start > cur) {
+          out += token.raw.slice(cur - tStart, hit.start - tStart)
+          cur = hit.start
+        }
+        const sliceEnd = Math.min(tEnd, hit.end)
+        const slice = token.raw.slice(cur - tStart, sliceEnd - tStart)
+        out += highlight + slice + reset + style.sgr
+        cur = sliceEnd
+        if (cur >= hit.end) matchIdx += 1
+      } else {
+        out += token.raw.slice(cur - tStart)
+        cur = tEnd
+      }
+    }
+    pos = tEnd
+  }
+
+  return out
+}

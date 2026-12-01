@@ -618,7 +618,7 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
       return { chosen: { id: 's1' }, action: 'home' }
     },
     saveConfig: async c => {
-      saved.push({ outerBorder: c.outerBorder, asciiArt: c.asciiArt })
+      saved.push({ artPack: c.artPack, outerBorder: c.outerBorder, asciiArt: c.asciiArt })
       return 'C:\\tmp\\config.toml'
     },
     config: cfg,
@@ -642,9 +642,15 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   assert.equal(f0.frame.outerBorder, true)
   assert.match(frameText(f0), /█▀▄.*DeepSeek Harness/s)
 
-  // Enter prefs (6) -> scroll/pick outerBorder toggle -> save-prefs
+  // Enter prefs (6) -> switch artPack via 视觉风格 submenu (2) -> atelier (3) -> Esc back -> outerBorder toggle -> save-prefs
   stdin.emit('data', '6')
-  // Prefs menu has 12 items: 0=theme, 1=sys, 2=orient, 3=splitKeys, 4=syntax, 5=codePrefix, 6=sidepanel, 7=outerBorder, 8=asciiArt, 9=bellPending, 10=bellEnd, 11=save-prefs
+  stdin.emit('data', '2') // opens prefs-art-pack (hotkey 2 -> prefs selectedIndex is 1)
+  stdin.emit('data', '3') // atelier
+  assert.equal(cfg.artPack, 'atelier')
+  assert.equal(frames[frames.length - 1].frame.palette.artPack, 'atelier')
+  stdin.emit('data', '\u001b') // back to prefs (cursor stays at index 1 = artPack)
+
+  // Prefs menu: 0=theme, 1=artPack, ..., 8=outerBorder, 9=asciiArt, ..., 12=save-prefs
   for (let i = 0; i < 7; i += 1) stdin.emit('data', '\u001b[B')
   stdin.emit('data', '\r') // toggle outerBorder -> false
   assert.equal(cfg.outerBorder, false)
@@ -653,7 +659,7 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   for (let i = 0; i < 4; i += 1) stdin.emit('data', '\u001b[B')
   stdin.emit('data', '\r') // save-prefs
   await new Promise(r => setTimeout(r, 15))
-  assert.deepEqual(saved, [{ outerBorder: false, asciiArt: true }])
+  assert.deepEqual(saved, [{ artPack: 'atelier', outerBorder: false, asciiArt: true }])
 
   // Esc back to root, open sessions workbench (3) -> picker -> action: 'home' loops back!
   stdin.emit('data', '\u001b')

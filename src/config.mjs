@@ -5,6 +5,7 @@ import path from 'node:path'
 import { parse } from 'smol-toml'
 import { DOCUMENTED_PORTS, listenerPorts, probeCandidates } from './connect/probe.mjs'
 import { PRESETS, SEMANTIC_ROLES, normalizeCapability } from './ui/theme.mjs'
+import { ART_PACKS, isValidArtPack } from './ui/art-pack.mjs'
 import { CATEGORIES, LEVELS } from './ui/detail.mjs'
 import { parseKey } from './ui/keymap.mjs'
 
@@ -26,11 +27,14 @@ export const CACHE_DIR = process.env.DSH_TRAIL_CACHE ?? path.join(CONFIG_DIR, 'c
 
 export const MAX_CONFIG_BYTES = 256 * 1024
 
+export const MCP_PERMISSIONS = Object.freeze(['read-only', 'allow-prompt-and-readwrite'])
+
 const DEFAULTS = {
   base: 'http://127.0.0.1:3080',
   splitKeys: 'tmux',
   orientation: 'vertical',
   theme: 'midnight',
+  artPack: 'default',
   colorMode: 'auto',
   syntaxHighlight: true,
   codeBlockPrefix: true,
@@ -39,6 +43,7 @@ const DEFAULTS = {
   asciiArt: true,
   bellOnPending: true,
   bellOnTurnEnd: false,
+  mcpPermission: 'read-only',
   details: {},
   keybindings: {},
 }
@@ -189,6 +194,14 @@ function validateKeybindings(keybindings) {
   return out
 }
 
+function formatInvalidConfigValue(value) {
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (value !== null && typeof value === 'object') {
+    try { return JSON.stringify(value) } catch { return '[object]' }
+  }
+  return String(value)
+}
+
 export function validateConfig(parsed) {
   if (!isPlainObject(parsed)) {
     throw new Error('config: root must be a TOML table')
@@ -205,12 +218,12 @@ export function validateConfig(parsed) {
 
   const splitKeys = parsed.splitKeys === undefined ? DEFAULTS.splitKeys : parsed.splitKeys
   if (splitKeys !== 'tmux' && splitKeys !== 'alt') {
-    throw new Error('config: splitKeys must be "tmux" or "alt" (got ' + String(splitKeys) + ')')
+    throw new Error('config: splitKeys must be "tmux" or "alt" (got ' + formatInvalidConfigValue(splitKeys) + ')')
   }
 
   const orientation = parsed.orientation === undefined ? DEFAULTS.orientation : parsed.orientation
   if (orientation !== 'vertical' && orientation !== 'horizontal') {
-    throw new Error('config: orientation must be "vertical" or "horizontal" (got ' + String(orientation) + ')')
+    throw new Error('config: orientation must be "vertical" or "horizontal" (got ' + formatInvalidConfigValue(orientation) + ')')
   }
 
   const colorMode = parsed.colorMode === undefined ? DEFAULTS.colorMode : parsed.colorMode
@@ -236,12 +249,33 @@ export function validateConfig(parsed) {
     }
   }
 
+  const artPack = parsed.artPack === undefined ? DEFAULTS.artPack : parsed.artPack
+  if (!isValidArtPack(artPack)) {
+    throw new Error(
+      'config: artPack must be one of: '
+      + ART_PACKS.join(', ')
+      + ' (got '
+      + formatInvalidConfigValue(artPack)
+      + ')',
+    )
+  }
+
+  const mcpPermission = parsed.mcpPermission === undefined ? DEFAULTS.mcpPermission : parsed.mcpPermission
+  if (mcpPermission !== 'read-only' && mcpPermission !== 'allow-prompt-and-readwrite') {
+    throw new Error(
+      'config: mcpPermission must be "read-only" or "allow-prompt-and-readwrite" (got '
+      + formatInvalidConfigValue(mcpPermission)
+      + ')',
+    )
+  }
+
   return {
     hosts,
     base,
     splitKeys,
     orientation,
     theme: validateTheme(parsed.theme),
+    artPack,
     colorMode: normalizedColor === 'auto' ? 'auto' : normalizeCapability(normalizedColor),
     syntaxHighlight: parsed.syntaxHighlight ?? DEFAULTS.syntaxHighlight,
     codeBlockPrefix: parsed.codeBlockPrefix ?? DEFAULTS.codeBlockPrefix,
@@ -250,6 +284,7 @@ export function validateConfig(parsed) {
     asciiArt: parsed.asciiArt ?? DEFAULTS.asciiArt,
     bellOnPending: parsed.bellOnPending ?? DEFAULTS.bellOnPending,
     bellOnTurnEnd: parsed.bellOnTurnEnd ?? DEFAULTS.bellOnTurnEnd,
+    mcpPermission,
     details: validateDetails(parsed.details),
     keybindings: validateKeybindings(parsed.keybindings),
   }
@@ -347,6 +382,7 @@ export function sampleConfig() {
     '# 主题与界面：midnight / nord-mist / catppuccin-mocha / paper-light / violet-frost / mono',
     '# theme = "midnight"',
     '# theme = { preset = "midnight", user = "36", tool = "33" }',
+    '# artPack = "default"          # 视觉风格：default / engineering / atelier',
     '# colorMode = "auto"           # auto / truecolor / 256 / 16 / none',
     '# syntaxHighlight = true       # 代码块语法高亮',
     '# codeBlockPrefix = true       # 代码块左侧竖线（false 方便直接框选复制）',
@@ -359,6 +395,9 @@ export function sampleConfig() {
     '# 分屏：splitKeys = "tmux" (Ctrl+B) | "alt"；orientation = "vertical" | "horizontal"',
     '# splitKeys = "tmux"',
     '# orientation = "vertical"',
+    '',
+    '# MCP Server 权限边界：read-only（默认，写操作需确认）| allow-prompt-and-readwrite（放行写操作）',
+    '# mcpPermission = "read-only"',
     '',
     '# 自定义键位（设为 null / false 解绑）',
     '# [keybindings]',
@@ -381,6 +420,7 @@ export function sampleConfig() {
 
 const PREF_KEYS = [
   'theme',
+  'artPack',
   'orientation',
   'splitKeys',
   'syntaxHighlight',

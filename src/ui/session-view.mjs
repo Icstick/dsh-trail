@@ -1,9 +1,19 @@
 // The full-screen session view: panes, composer, layers, keys and the two streams.
 import process from 'node:process'
-import { Screen } from './screen.mjs'
+import {
+  Screen,
+  clampSplitRatio,
+  DEFAULT_SPLIT_RATIO,
+  SPLIT_RATIO_STEP,
+  MIN_VERTICAL_PANE_WIDTH,
+  MIN_HORIZONTAL_PANE_HEIGHT,
+} from './screen.mjs'
+import { MASCOT_MODES } from './ascii-art.mjs'
 import { createPending, isApproval } from '../session/pending.mjs'
 import { createDetails } from './detail.mjs'
 import { createTheme } from './theme.mjs'
+import { normalizeArtPack } from './art-pack.mjs'
+import { paletteOf } from './palette.mjs'
 import { createLayers } from './layers.mjs'
 import { createKeymap, normalizeKey } from './keymap.mjs'
 import { createBottom } from './bottom.mjs'
@@ -67,7 +77,8 @@ export async function openSession({
   let currentThemeName = typeof safeConfig.theme === 'string'
     ? safeConfig.theme
     : (safeConfig.theme?.preset ?? safeConfig.theme?.name ?? 'midnight')
-  let theme = createTheme(safeConfig.theme, { colorMode: resolvedColorMode, env, stream })
+  let currentArtPack = normalizeArtPack(safeConfig.artPack)
+  let theme = createTheme(safeConfig.theme, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
   const screen = new Screen(stream)
   const paneCaches = new WeakMap()
 
@@ -113,6 +124,7 @@ export async function openSession({
           folded: ui.folded,
           syntaxHighlight: useSyntaxHighlight,
           codeBlockPrefix: useCodeBlockPrefix,
+          codeBlockNumbers: true,
           cache,
         })
         let rows = 0
@@ -132,6 +144,14 @@ export async function openSession({
   let focus = 0
   let split = panes.length > 1
   let orientation = safeConfig.orientation === 'horizontal' ? 'horizontal' : 'vertical'
+  let splitRatio = typeof safeConfig.splitRatio === 'number' && Number.isFinite(safeConfig.splitRatio)
+    ? safeConfig.splitRatio
+    : DEFAULT_SPLIT_RATIO
+  const rawMascot = typeof safeConfig.mascotMode === 'string' ? safeConfig.mascotMode.trim().toLowerCase() : 'idle'
+  let mascotMode = MASCOT_MODES.includes(rawMascot) ? rawMascot : 'idle'
+  const mruTimestamps = new Map()
+  mruTimestamps.set(sessionId, Date.now())
+  if (secondId) mruTimestamps.set(secondId, Date.now())
   let prefix = false
   let state = panes[0].state
   let extra = panes[0].extra
@@ -143,6 +163,8 @@ export async function openSession({
     popupOverride: null, editing: null, folded: new Set(),
     // anchor: the unit Ctrl+P/N is standing on; the transcript marks it.
     anchor: null,
+    search: null,
+    selectedCodeBlock: null,
   }
 
   let restored = false
@@ -180,11 +202,17 @@ export async function openSession({
    * the old one would keep feeding the status bar the previous Session's numbers.
    */
   const openInPane = pane => nextSessionId => {
+    const prevId = pane.sessionId
+    if (nextSessionId) mruTimestamps.set(nextSessionId, Date.now())
     paneCaches.get(pane)?.clear()
     const idx = panes.indexOf(pane)
     if (idx >= 0) toast.clearForPane(idx)
     pane.retarget(nextSessionId)
+    if (panes[focus] === pane || ui.search?.sessionId === prevId) {
+      ui.search = null
+    }
     if (panes[focus] === pane) {
+      ui.selectedCodeBlock = null
       state = pane.state
       extra = pane.extra
     }
@@ -195,8 +223,13 @@ export async function openSession({
     focus = index
     state = panes[focus].state
     extra = panes[focus].extra
+    if (panes[focus]?.sessionId) mruTimestamps.set(panes[focus].sessionId, Date.now())
     ui.input = ''
     ui.cursor = 0
+    ui.selectedCodeBlock = null
+    if (ui.search && panes[index]?.sessionId !== ui.search.sessionId) {
+      ui.search = null
+    }
     if (prevFocus !== index) toast.clearForPane(prevFocus)
     requestRedraw()
   }
@@ -211,7 +244,7 @@ export async function openSession({
     onChange: () => requestRedraw(),
   })
 
-  const { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt } = createSplitController({
+  const { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher } = createSplitController({
     panes,
     rpc,
     ui,
@@ -223,13 +256,22 @@ export async function openSession({
     setOrientation: value => { orientation = value },
     setSplit: value => { split = value },
     syncFocusedRefs: () => {
+      const prevSessionId = panes.find(p => p.state === state)?.sessionId
       state = panes[focus].state
       extra = panes[focus].extra
+      const nextSessionId = panes[focus]?.sessionId
+      if (prevSessionId !== nextSessionId) {
+        ui.selectedCodeBlock = null
+      }
+      if (ui.search && nextSessionId !== ui.search.sessionId) {
+        ui.search = null
+      }
     },
     isFinished: () => finished,
     createPaneFor,
     openInPane,
     requestRedraw,
+    getMruTimestamp: id => mruTimestamps.get(id) ?? 0,
   })
 
   const promptHistory = createPromptHistory()
@@ -251,11 +293,21 @@ export async function openSession({
 
   const setTheme = presetName => {
     currentThemeName = presetName
-    theme = createTheme(presetName, { colorMode: resolvedColorMode, env, stream })
+    theme = createTheme(presetName, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
     if (safeConfig && typeof safeConfig === 'object') safeConfig.theme = presetName
     for (const p of panes) paneCaches.get(p)?.clear()
     screen.memo.clear()
     requestRedraw()
+  }
+
+  const setArtPack = packName => {
+    currentArtPack = normalizeArtPack(packName)
+    theme = createTheme(currentThemeName, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
+    if (safeConfig && typeof safeConfig === 'object') safeConfig.artPack = currentArtPack
+    for (const p of panes) paneCaches.get(p)?.clear()
+    screen.memo.clear()
+    requestRedraw()
+    return currentArtPack
   }
 
   const setOuterBorder = (nextVal = null) => {
@@ -263,6 +315,59 @@ export async function openSession({
     if (safeConfig && typeof safeConfig === 'object') safeConfig.outerBorder = currentOuterBorder
     requestRedraw()
     return currentOuterBorder
+  }
+
+  const setMascotMode = nextMode => {
+    const norm = typeof nextMode === 'string' ? nextMode.trim().toLowerCase() : 'idle'
+    mascotMode = MASCOT_MODES.includes(norm) ? norm : 'idle'
+    if (safeConfig && typeof safeConfig === 'object') safeConfig.mascotMode = mascotMode
+    requestRedraw()
+    return mascotMode
+  }
+
+  const adjustSplitRatio = (delta = SPLIT_RATIO_STEP) => {
+    if (!split || panes.length < 2) {
+      toast.show('当前未开启分屏', { level: 'warn', paneIndex: focus })
+      requestRedraw()
+      return false
+    }
+    const { columns, rows } = screen.size()
+    const borderOn = currentOuterBorder && columns >= 30 && rows >= 8
+    const innerCols = borderOn ? columns - 2 : columns
+    const innerRows = borderOn ? rows - 2 : rows
+    const avail = orientation === 'horizontal'
+      ? Math.max(1, innerRows - 5)
+      : Math.max(1, innerCols - 3)
+    const minBound = orientation === 'horizontal' ? MIN_HORIZONTAL_PANE_HEIGHT : MIN_VERTICAL_PANE_WIDTH
+    if (avail <= minBound * 2) {
+      toast.show('终端尺寸过小，无法继续调整分屏比例', { level: 'warn', paneIndex: focus })
+      requestRedraw()
+      return false
+    }
+    const next = clampSplitRatio(splitRatio + delta, avail, minBound)
+    splitRatio = Math.round(next * 1000) / 1000
+    if (safeConfig && typeof safeConfig === 'object') safeConfig.splitRatio = splitRatio
+    screen.memo.clear()
+    for (const p of panes) paneCaches.get(p)?.clear()
+    const pct0 = Math.round(splitRatio * 100)
+    toast.show('分屏比例 ' + pct0 + '% / ' + (100 - pct0) + '%', { level: 'info', paneIndex: focus })
+    requestRedraw()
+    return true
+  }
+
+  const resetSplitRatio = () => {
+    if (!split || panes.length < 2) {
+      toast.show('当前未开启分屏', { level: 'warn', paneIndex: focus })
+      requestRedraw()
+      return false
+    }
+    splitRatio = DEFAULT_SPLIT_RATIO
+    if (safeConfig && typeof safeConfig === 'object') safeConfig.splitRatio = splitRatio
+    screen.memo.clear()
+    for (const p of panes) paneCaches.get(p)?.clear()
+    toast.show('分屏比例已重置为 50% / 50%', { level: 'info', paneIndex: focus })
+    requestRedraw()
+    return true
   }
 
   const layout = {
@@ -273,6 +378,8 @@ export async function openSession({
     set split(value) { split = value },
     get orientation() { return orientation },
     set orientation(value) { orientation = value },
+    get splitRatio() { return splitRatio },
+    set splitRatio(value) { splitRatio = value },
     get focus() { return focus },
     set focus(value) { focus = value },
     get state() { return state },
@@ -283,6 +390,9 @@ export async function openSession({
     openSplit,
     openSplitPicker,
     openSplitNew,
+    openRecentSwitcher,
+    adjustSplitRatio,
+    resetSplitRatio,
     swapPanes,
     paneIndexAt,
     historyPrev,
@@ -307,11 +417,14 @@ export async function openSession({
     getUnitCache: pane => paneCaches.get(pane),
     syntaxHighlight: useSyntaxHighlight,
     codeBlockPrefix: useCodeBlockPrefix,
+    codeBlockNumbers: true,
     sidepanelWorkState: useSidepanelWorkState,
     outerBorder: currentOuterBorder,
     getOuterBorder: () => currentOuterBorder,
     asciiArt: currentAsciiArt,
     getAsciiArt: () => currentAsciiArt,
+    getMascotMode: () => mascotMode,
+    splitRatio: () => splitRatio,
     hasPendingFor: sid => {
       const target = String(sid)
       return pending.first?.agentId !== undefined && String(pending.first.agentId) === target
@@ -399,13 +512,22 @@ export async function openSession({
     openSplit,
     openSplitPicker,
     openSplitNew,
+    openRecentSwitcher,
     recordHistory,
     setTheme,
     getThemeName: () => currentThemeName,
+    setArtPack,
+    getArtPack: () => currentArtPack,
+    getPalette: () => paletteOf(theme, theme.capability),
+    getCapability: () => theme.capability,
+    getWidth: () => screen.size().columns,
     setOuterBorder,
+    getMascotMode: () => mascotMode,
+    setMascotMode,
     workspaces,
     keymap,
     jumpToSeq: screenView.jumpToSeq,
+    jumpSearch: screenView.jumpSearch,
     openInPane: pane => nextId => openInPane(pane)(nextId),
     get focus() { return focus },
     get state() { return state },
@@ -488,7 +610,16 @@ export async function openSession({
     refreshCompletions, redraw, requestRedraw, noteTimer, restore, toast,
     onExit: requestExit,
     submit, cancel, scrollBy, moveAnchor: screenView.moveAnchor,
+    jumpSearch: screenView.jumpSearch,
+    cycleCodeBlock: screenView.cycleCodeBlock,
   }, input)
+
+  const liveTick = setInterval(() => {
+    if (!finished && panes.some(p => p.extra?.running && p.extra?.turnStartedAt != null)) {
+      requestRedraw()
+    }
+  }, 1000)
+  liveTick.unref?.()
 
   const onSignal = () => { requestExit() }
   process.on('SIGINT', onSignal)
@@ -527,6 +658,7 @@ export async function openSession({
       clearTimeout(initialPromptTimer)
       initialPromptTimer = null
     }
+    clearInterval(liveTick)
     try { detachKeys?.() } catch {}
     try { eventsHandle?.abort?.() } catch {}
     try { workspaces?.stop?.() } catch {}

@@ -107,6 +107,7 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/find <关键词>` | 搜索已加载消息并跳转 |
 | `/details [类别] [档位]` | 调整消息详细度（如 `/details system hidden\|collapsed\|full`） |
 | `/theme [名称]` | 切换主题（`midnight` / `nord-mist` / `catppuccin-mocha` / `paper-light` / `violet-frost` / `mono`） |
+| `/artpack [default\|engineering\|atelier]` | 切换内置视觉风格（`default` 基线 / `engineering` 工程风 / `atelier` 画室风） |
 | `/border [on\|off]` | 开关全屏外边框 |
 | `/model [序号 \| global <序号>]` | 查看或切换模型 |
 | `/rename <标题>` / `/fork [atSeq]` | 重命名 / 分叉会话 |
@@ -143,6 +144,7 @@ base = "http://127.0.0.1:3080"
 # allow_insecure = false
 
 # theme = "midnight"
+# artPack = "default"
 # colorMode = "auto"
 # outerBorder = true
 # asciiArt = true

@@ -4,6 +4,7 @@
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { highlightCodeLine } from './syntax.mjs'
 import { clipTo, padTo, visibleWidth, wrap } from './width.mjs'
+import { artPackOf } from './art-pack.mjs'
 
 const FENCE_OPEN = /^\s*(\u0060{3,}|~{3,})(.*)$/
 const HEADING = /^(#{1,6})\s+(.*)$/
@@ -304,6 +305,9 @@ export function markdownLines(text, options = {}) {
     osc8 = true,
     syntaxHighlight = true,
     codeBlockPrefix = true,
+    codeBlockNumbers = false,
+    codeBlockCounter = null,
+    codeBlockStart = 1,
   } = options && typeof options === 'object' ? options : {}
 
   const clean = stripTerminalControls(String(text ?? ''), { preserveNewlines: true })
@@ -317,6 +321,9 @@ export function markdownLines(text, options = {}) {
   let fenceLen = 0
   let fenceLabel = 'code'
   let syntaxState = null
+  let blockCount = codeBlockCounter && typeof codeBlockCounter.value === 'number'
+    ? codeBlockCounter.value
+    : (Number.isFinite(codeBlockStart) ? codeBlockStart - 1 : 0)
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const raw = lines[idx]
@@ -344,7 +351,7 @@ export function markdownLines(text, options = {}) {
       } else {
         codeLine = (codeBlockPrefix !== false ? '\u258e ' : '') + hi.line
       }
-      out.push({ line: codeLine, kind: 'code', meta: { lang: fenceLabel, codeHeader: false } })
+      out.push({ line: codeLine, kind: 'code', meta: { lang: fenceLabel, codeHeader: false, blockIndex: blockCount } })
       continue
     }
 
@@ -356,12 +363,20 @@ export function markdownLines(text, options = {}) {
       const langMatch = open[2].trim().match(/^([^\s`~]+)/)
       fenceLabel = langMatch ? langMatch[1] : 'code'
       syntaxState = null
-      const header = '\u2500\u2500 ' + fenceLabel + ' \u2500\u2500'
+      blockCount += 1
+      if (codeBlockCounter && typeof codeBlockCounter === 'object') codeBlockCounter.value = blockCount
+      const pack = artPackOf(palette)
+      const codePrefix = pack === 'engineering'
+        ? '\u2500\u2500 [CODE] \u2500\u2500 '
+        : (pack === 'atelier' ? '\u2500\u2500 \u2726\uFE0E \u2500\u2500 ' : '\u2500\u2500 ')
+      const header = codeBlockNumbers
+        ? codePrefix + fenceLabel + ' \u00b7 #' + blockCount + ' \u2500\u2500'
+        : codePrefix + fenceLabel + ' \u2500\u2500'
       const headerCol = reset ? (palette?.codeHeader || '') : ''
       out.push({
         line: headerCol ? headerCol + header + reset : header,
         kind: 'code',
-        meta: { codeHeader: true, lang: fenceLabel },
+        meta: { codeHeader: true, lang: fenceLabel, blockIndex: blockCount },
       })
       continue
     }
@@ -369,11 +384,15 @@ export function markdownLines(text, options = {}) {
     const heading = raw.match(HEADING)
     if (heading) {
       const level = heading[1].length
+      const pack = artPackOf(palette)
       const hCol = reset
         ? (level === 1 ? (palette?.heading || '') : level === 2 ? (palette?.accent || palette?.heading || '') : (palette?.bold || ''))
         : ''
+      const hPrefix = pack === 'engineering'
+        ? (level === 1 ? '\u25a0 ' : level === 2 ? '\u25b8 ' : '')
+        : (pack === 'atelier' ? (level === 1 ? '\u2726\uFE0E ' : level === 2 ? '\u25c8 ' : '\u25b8 ') : '')
       out.push({
-        line: renderInline(heading[2].trim(), palette, { osc8, baseColor: hCol }),
+        line: (hPrefix ? (hCol ? hCol + hPrefix + reset : hPrefix) : '') + renderInline(heading[2].trim(), palette, { osc8, baseColor: hCol }),
         kind: 'heading',
         meta: { level },
       })
@@ -381,8 +400,16 @@ export function markdownLines(text, options = {}) {
     }
 
     if (HR.test(raw)) {
+      const pack = artPackOf(palette)
       const ruleLen = width > 0 ? Math.max(8, Math.min(width - 4, 48)) : 24
-      out.push({ line: '\u2500'.repeat(ruleLen), kind: 'hr', meta: {} })
+      let hrLine = '\u2500'.repeat(ruleLen)
+      if (pack === 'engineering') {
+        hrLine = '\u2501'.repeat(ruleLen)
+      } else if (pack === 'atelier') {
+        const side = Math.max(2, Math.floor((ruleLen - 3) / 2))
+        hrLine = '\u2500'.repeat(side) + ' \u2726\uFE0E ' + '\u2500'.repeat(side)
+      }
+      out.push({ line: hrLine, kind: 'hr', meta: {} })
       continue
     }
 

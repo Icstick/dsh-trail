@@ -41,9 +41,18 @@ test('package.json satisfies standalone product distribution manifest contract',
   assert.equal(pkg.version, '0.2.0')
   assert.equal(Object.hasOwn(pkg, 'private'), false)
   assert.equal(pkg.license, 'MIT')
+  assert.equal(pkg.types, './types/index.d.ts')
+  assert.deepEqual(pkg.exports, {
+    '.': {
+      types: './types/index.d.ts',
+      import: './dist/api.mjs',
+    },
+  })
   assert.deepEqual(pkg.bin, { 'dsh-trail': './dist/dsh-trail.mjs' })
   assert.deepEqual(pkg.files, [
     'dist/dsh-trail.mjs',
+    'dist/api.mjs',
+    'types/index.d.ts',
     'deploy/config.example.toml',
     'README.md',
     'LICENSE',
@@ -58,6 +67,7 @@ test('package.json satisfies standalone product distribution manifest contract',
   assert.equal(pkg.scripts?.test, 'node --test test/*.test.mjs')
   assert.equal(pkg.scripts?.['test:live'], 'node --test test/integration/*.test.mjs')
   assert.ok(fs.existsSync(path.join(ROOT, 'LICENSE')))
+  assert.ok(fs.existsSync(path.join(ROOT, 'types', 'index.d.ts')))
 })
 
 test('.gitignore ignores local backups, bundle outputs, executables, and SEA blobs', () => {
@@ -331,16 +341,20 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
     const built = await buildBundles({ root: ROOT, outdir, quiet: true })
     assert.ok(fs.existsSync(built.esmPath))
     assert.ok(fs.existsSync(built.cjsPath))
+    assert.ok(fs.existsSync(built.apiPath))
     assert.ok(built.esmBytes > 100_000)
     assert.ok(built.cjsBytes > 100_000)
+    assert.ok(built.apiBytes > 100_000)
 
     const esmText = fs.readFileSync(built.esmPath, 'utf8')
     const cjsText = fs.readFileSync(built.cjsPath, 'utf8')
+    const apiText = fs.readFileSync(built.apiPath, 'utf8')
     const [line1 = '', line2 = ''] = esmText.split(/\r?\n/, 2)
     assert.ok(line1.startsWith('#!/usr/bin/env node'))
     assert.equal(line2.startsWith('#!'), false)
+    assert.equal(apiText.startsWith('#!'), false, 'dist/api.mjs must not have a CLI shebang')
 
-    for (const [label, content] of [['esm', esmText], ['cjs', cjsText]]) {
+    for (const [label, content] of [['esm', esmText], ['cjs', cjsText], ['api', apiText]]) {
       assert.match(content, /Squirrel Chat|BSD-3-Clause/, `${label} missing smol-toml license`)
       assert.match(content, /Einar Otto Stangvik|MIT License/, `${label} missing ws license`)
     }
@@ -446,6 +460,187 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
       })
       assert.equal(wsRes.status, 0, wsRes.stderr)
       assert.match(wsRes.stdout, /hello bundle ws/)
+
+      // Verify isolated npm pack tarball + consumer `import { ... } from 'dsh-trail'` with zero runtime dependencies
+      const stageDir = path.join(tmpRoot, 'pkg-stage')
+      fs.mkdirSync(path.join(stageDir, 'dist'), { recursive: true })
+      fs.mkdirSync(path.join(stageDir, 'types'), { recursive: true })
+      fs.mkdirSync(path.join(stageDir, 'deploy'), { recursive: true })
+      fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(stageDir, 'package.json'))
+      fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(stageDir, 'README.md'))
+      fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(stageDir, 'LICENSE'))
+      fs.copyFileSync(path.join(ROOT, 'types', 'index.d.ts'), path.join(stageDir, 'types', 'index.d.ts'))
+      fs.copyFileSync(path.join(ROOT, 'deploy', 'config.example.toml'), path.join(stageDir, 'deploy', 'config.example.toml'))
+      fs.copyFileSync(built.esmPath, path.join(stageDir, 'dist', 'dsh-trail.mjs'))
+      fs.copyFileSync(built.apiPath, path.join(stageDir, 'dist', 'api.mjs'))
+
+      const packRes = process.platform === 'win32'
+        ? spawnSync(
+            process.env.ComSpec || 'cmd.exe',
+            ['/d', '/s', '/c', 'npm', 'pack', '--ignore-scripts', '--json'],
+            { cwd: stageDir, encoding: 'utf8', timeout: 30000 },
+          )
+        : spawnSync(
+            'npm',
+            ['pack', '--ignore-scripts', '--json'],
+            { cwd: stageDir, encoding: 'utf8', timeout: 30000 },
+          )
+      assert.equal(packRes.status, 0, packRes.stderr)
+      const packJson = JSON.parse(packRes.stdout)
+      assert.ok(Array.isArray(packJson) && packJson.length === 1)
+      const packedFiles = new Set((packJson[0].files ?? []).map(f => f.path))
+      for (const expected of [
+        'dist/dsh-trail.mjs',
+        'dist/api.mjs',
+        'types/index.d.ts',
+        'deploy/config.example.toml',
+        'README.md',
+        'LICENSE',
+        'package.json',
+      ]) {
+        assert.ok(packedFiles.has(expected), `tarball missing ${expected}`)
+      }
+      const tgzPath = path.join(stageDir, packJson[0].filename)
+      assert.ok(fs.existsSync(tgzPath))
+
+      const consumerDir = path.join(tmpRoot, 'consumer')
+      const pkgInstallDir = path.join(consumerDir, 'node_modules', 'dsh-trail')
+      fs.mkdirSync(pkgInstallDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(consumerDir, 'package.json'),
+        JSON.stringify({ name: 'consumer-test', private: true, type: 'module' }),
+      )
+
+      const tarRes = spawnSync(
+        'tar',
+        ['-xzf', tgzPath, '-C', pkgInstallDir, '--strip-components=1'],
+        { encoding: 'utf8', timeout: 20000 },
+      )
+      assert.equal(tarRes.status, 0, tarRes.stderr)
+      assert.equal(fs.existsSync(path.join(consumerDir, 'node_modules', 'ws')), false)
+      assert.equal(fs.existsSync(path.join(consumerDir, 'node_modules', 'smol-toml')), false)
+
+      // Spin up a local mock HTTP + WS Host for end-to-end consumer SDK test
+      const apiServer = http.createServer((req, res) => {
+        if (req.method === 'GET' && req.url === '/api/health') {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true }))
+          return
+        }
+        const chunks = []
+        req.on('data', c => chunks.push(c))
+        req.on('end', () => {
+          const method = req.url?.replace(/^\/api\//, '') ?? ''
+          let value = {}
+          if (method === 'session/list') {
+            value = { items: [{ sessionId: 's-pack', origin: 'user' }] }
+          } else if (method === 'session/state') {
+            value = { cursor: 1, active: true, running: false, queue: [], pendingInput: [] }
+          } else if (method === 'session/prompt') {
+            value = { accepted: true }
+          }
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ type: 'server-response', result: { ok: true, value } }))
+        })
+      })
+      const apiWss = new WebSocketServer({ server: apiServer, path: '/api/remote.mux' })
+      apiWss.on('connection', ws => {
+        ws.on('message', raw => {
+          try {
+            const msg = JSON.parse(String(raw))
+            if (msg.type === 'open' && msg.endpoint === 'session/follow') {
+              ws.send(JSON.stringify({
+                type: 'item',
+                streamId: msg.streamId,
+                value: {
+                  type: 'snapshot',
+                  header: { id: 's-pack', cwd: 'D:/pack' },
+                  projections: { values: { title: 'Packed SDK' } },
+                  cursor: 1,
+                  hasMore: false,
+                  records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }] } } }],
+                },
+              }))
+              setTimeout(() => {
+                ws.send(JSON.stringify({
+                  type: 'item',
+                  streamId: msg.streamId,
+                  value: {
+                    type: 'event',
+                    seq: 2,
+                    event: { seq: 2, type: 'assistant/message', data: { content: [{ type: 'text', text: 'packed reply' }] } },
+                  },
+                }))
+                ws.send(JSON.stringify({
+                  type: 'item',
+                  streamId: msg.streamId,
+                  value: {
+                    type: 'event',
+                    seq: 3,
+                    event: { seq: 3, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+                  },
+                }))
+              }, 20)
+            }
+          } catch {}
+        })
+      })
+      await new Promise(resolve => apiServer.listen(0, '127.0.0.1', resolve))
+      const apiPort = apiServer.address().port
+      try {
+        const consumerScript = [
+          "import assert from 'node:assert/strict'",
+          "import { createClient, parseConfigText, createSessionState, formatSessionMarkdown, runDoctor } from 'dsh-trail'",
+          "assert.equal(typeof createSessionState, 'function')",
+          "assert.equal(typeof formatSessionMarkdown, 'function')",
+          "assert.equal(typeof runDoctor, 'function')",
+          "const cfg = parseConfigText('base = \"http://127.0.0.1:3080\"\\n')",
+          "assert.equal(cfg.base, 'http://127.0.0.1:3080')",
+          `const client = createClient({ base: 'http://127.0.0.1:${apiPort}', allowUnauthenticated: true })`,
+          'await client.connect()',
+          'const sessions = await client.listSessions()',
+          "assert.deepEqual(sessions.map(s => s.sessionId), ['s-pack'])",
+          "const turn = await client.promptAndWait('s-pack', 'hello')",
+          "assert.equal(turn.status, 'completed')",
+          "assert.equal(turn.text, 'packed reply')",
+          "const events = []",
+          "for await (const ev of client.watchSession('s-pack')) { events.push(ev.kind); if (ev.type === 'turn/end') break }",
+          "assert.ok(events.includes('snapshot'))",
+          "const md = await client.exportMarkdown('s-pack', { exportedAt: new Date('2026-01-01T00:00:00Z') })",
+          "assert.match(md, /# Packed SDK/)",
+          'await client.close()',
+          "process.stdout.write('CONSUMER_OK\\n')",
+        ].join('\n')
+        const consumerScriptPath = path.join(consumerDir, 'smoke.mjs')
+        fs.writeFileSync(consumerScriptPath, consumerScript)
+
+        const consumerRes = await new Promise((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [consumerScriptPath],
+            { cwd: consumerDir, env, stdio: ['ignore', 'pipe', 'pipe'] },
+          )
+          let stdout = ''
+          let stderr = ''
+          child.stdout.setEncoding('utf8')
+          child.stderr.setEncoding('utf8')
+          child.stdout.on('data', d => { stdout += d })
+          child.stderr.on('data', d => { stderr += d })
+          const timer = setTimeout(() => {
+            try { child.kill() } catch {}
+            reject(new Error('consumer smoke script timed out'))
+          }, 15000)
+          child.once('error', err => { clearTimeout(timer); reject(err) })
+          child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr }) })
+        })
+        assert.equal(consumerRes.status, 0, consumerRes.stderr)
+        assert.equal(consumerRes.stdout.trim(), 'CONSUMER_OK')
+        assert.equal(consumerRes.stderr, '')
+      } finally {
+        for (const client of apiWss.clients) { try { client.terminate() } catch {} }
+        apiWss.close()
+        await new Promise(resolve => apiServer.close(resolve))
+      }
     } finally {
       for (const client of wss.clients) { try { client.terminate() } catch {} }
       wss.close()

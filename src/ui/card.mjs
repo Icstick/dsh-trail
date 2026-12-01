@@ -1,6 +1,7 @@
 // Bounded rounded-border card frame for modal overlays (pending & list-layer).
 import { cleanInline } from '../render/text-utils.mjs'
 import { wrap, padTo, clipWithEllipsis, visibleWidth } from './width.mjs'
+import { artPackOf } from './art-pack.mjs'
 
 const hasOpenOsc8 = text => {
   const idx = text.lastIndexOf('\x1b]8;')
@@ -45,15 +46,27 @@ export function renderCard({
   const { outerMargin, cardWidth, innerWidth } = cardDimensions(width, maxWidth)
   const margin = ' '.repeat(outerMargin)
   const pal = palette ?? {}
+  const pack = artPackOf(pal)
   const border = pal[borderRole] || pal.borderFocus || pal.border || ''
   const reset = pal.reset ?? ''
   const titleStyle = pal.bold || pal.heading || ''
-  const badgeStyle = pal.dim || ''
+  const badgeStyle = pack === 'atelier' ? (pal.accent || pal.dim || '') : (pal.dim || '')
   const hintStyle = pal.dim || ''
+  const surface = pack === 'atelier' && reset ? (pal.surfacePopup || '') : ''
 
-  const cleanTitle = cleanInline(title)
-  const cleanBadge = cleanInline(badge)
-  const cleanHint = cleanInline(hint)
+  const rawTitle = cleanInline(title)
+  const rawBadge = cleanInline(badge)
+  const rawHint = cleanInline(hint)
+  const cleanTitle = pack === 'atelier' && rawTitle ? '\u2726\uFE0E ' + rawTitle : rawTitle
+  const cleanBadge = pack === 'engineering' && rawBadge
+    ? '[' + rawBadge + ']'
+    : (pack === 'atelier' && rawBadge ? '\u25c8 ' + rawBadge : rawBadge)
+  const cleanHint = pack === 'atelier' && rawHint ? '\u25c7 ' + rawHint : rawHint
+
+  const tl = pack === 'engineering' ? '\u250c' : '\u256d'
+  const tr = pack === 'engineering' ? '\u2510' : '\u256e'
+  const bl = pack === 'engineering' ? '\u2514' : '\u2570'
+  const br = pack === 'engineering' ? '\u2518' : '\u256f'
 
   const innerTop = cardWidth - 2
   let topLine = ''
@@ -68,11 +81,11 @@ export function renderCard({
       const gap = Math.max(1, innerTop - 6 - visibleWidth(titleText) - badgeW)
       topLine =
         margin +
-        border + '\u256d\u2500 ' + reset +
+        border + tl + '\u2500 ' + reset +
         titleStyle + titleText + reset +
         border + ' ' + '\u2500'.repeat(gap) + ' ' + reset +
         badgeStyle + badgeText + reset +
-        border + ' \u2500\u256e' + reset
+        border + ' \u2500' + tr + reset
     }
   }
 
@@ -81,9 +94,9 @@ export function renderCard({
     const fill = Math.max(1, innerTop - 3 - visibleWidth(titleText))
     topLine =
       margin +
-      border + '\u256d\u2500 ' + reset +
+      border + tl + '\u2500 ' + reset +
       titleStyle + titleText + reset +
-      border + ' ' + '\u2500'.repeat(fill) + '\u256e' + reset
+      border + ' ' + '\u2500'.repeat(fill) + tr + reset
   }
 
   if (!topLine && cleanBadge && innerTop >= 5) {
@@ -91,13 +104,13 @@ export function renderCard({
     const fill = Math.max(1, innerTop - 3 - visibleWidth(badgeText))
     topLine =
       margin +
-      border + '\u256d' + '\u2500'.repeat(fill) + ' ' + reset +
+      border + tl + '\u2500'.repeat(fill) + ' ' + reset +
       badgeStyle + badgeText + reset +
-      border + ' \u2500\u256e' + reset
+      border + ' \u2500' + tr + reset
   }
 
   if (!topLine) {
-    topLine = margin + border + '\u256d' + '\u2500'.repeat(innerTop) + '\u256e' + reset
+    topLine = margin + border + tl + '\u2500'.repeat(innerTop) + tr + reset
   }
 
   const out = [topLine]
@@ -110,10 +123,13 @@ export function renderCard({
         const cell = padTo(piece, innerWidth)
         const oscClose = hasOpenOsc8(cell) ? '\x1b]8;;\x07' : ''
         const cellReset = reset || (cell.includes('\x1b[') ? '\x1b[0m' : '')
+        const bodyCell = surface
+          ? surface + ' ' + cell.replaceAll(reset, reset + surface) + oscClose + ' ' + reset
+          : ' ' + cell + oscClose + cellReset + ' '
         out.push(
           margin +
           border + '\u2502' + reset +
-          ' ' + cell + oscClose + cellReset + ' ' +
+          bodyCell +
           border + '\u2502' + reset,
         )
       }
@@ -126,11 +142,11 @@ export function renderCard({
     const fill = Math.max(1, innerTop - 3 - visibleWidth(hintText))
     bottomLine =
       margin +
-      border + '\u2570\u2500 ' + reset +
+      border + bl + '\u2500 ' + reset +
       hintStyle + hintText + reset +
-      border + ' ' + '\u2500'.repeat(fill) + '\u256f' + reset
+      border + ' ' + '\u2500'.repeat(fill) + br + reset
   } else {
-    bottomLine = margin + border + '\u2570' + '\u2500'.repeat(innerTop) + '\u256f' + reset
+    bottomLine = margin + border + bl + '\u2500'.repeat(innerTop) + br + reset
   }
   out.push(bottomLine)
   return out

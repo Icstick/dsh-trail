@@ -296,3 +296,47 @@ test('trimmedMaxSeq blocks live event re-append after head eviction while keepin
   assert.equal(afterReset.kind, 'event')
   assert.equal(freshState.events.at(-1).seq, 5)
 })
+
+test('createSessionState tracks startedAt, updatedAt, endedAt, and streamChars on assistant-stream with injected clock', () => {
+  let tick = 1000
+  const state = createSessionState({ now: () => tick })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'att-1', turn: 1, step: 1 } })
+  let entry = state.streaming.get('att-1')
+  assert.equal(entry.startedAt, 1000)
+  assert.equal(entry.updatedAt, 1000)
+  assert.equal(entry.endedAt, null)
+  assert.equal(entry.streamChars, 0)
+
+  tick = 1500
+  state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-1', chunk: { type: 'text-delta', text: 'hello' } } })
+  tick = 2000
+  state.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'att-1', chunk: { type: 'reasoning-delta', text: 'think' } } })
+  entry = state.streaming.get('att-1')
+  assert.equal(entry.startedAt, 1000)
+  assert.equal(entry.updatedAt, 2000)
+  assert.equal(entry.streamChars, 10)
+
+  tick = 2500
+  state.ingest({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'att-1' } })
+  entry = state.streaming.get('att-1')
+  assert.equal(entry.done, true)
+  assert.equal(entry.endedAt, 2500)
+  assert.equal(entry.updatedAt, 2500)
+  assert.equal(entry.streamChars, 10)
+})
+
+test('regression F6-1: assistant-stream start guards epoch-1970 startedAt against wall-clock skew while honoring plausible timestamps', () => {
+  const realClock = 1_700_000_001_000
+  const skewed = createSessionState({ now: () => realClock })
+  skewed.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', startedAt: 1000 } })
+  assert.equal(skewed.streaming.get('a1').startedAt, realClock)
+
+  // Plausible wall-clock startedAt within 24h is preserved
+  skewed.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a2', startedAt: realClock - 500 } })
+  assert.equal(skewed.streaming.get('a2').startedAt, realClock - 500)
+
+  // Small deterministic test clocks within 24h preserve startedAt
+  const small = createSessionState({ now: () => 2000 })
+  small.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3', startedAt: 1000 } })
+  assert.equal(small.streaming.get('a3').startedAt, 1000)
+})

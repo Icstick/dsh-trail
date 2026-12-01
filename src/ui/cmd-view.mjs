@@ -4,12 +4,14 @@ import { eventText } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { padTo, clipFlat } from './width.mjs'
-import { copyText } from './clipboard.mjs'
+import { copyWithFallback } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { lastVisibleUnitId } from './view.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
 import { PRESETS } from './theme.mjs'
+import { ART_PACK_OPTIONS, ART_PACKS, isValidArtPack, normalizeArtPack } from './art-pack.mjs'
+import { MASCOT_MODES, MASCOT_POSES, resolveMascotPose, renderMascotPreview } from './ascii-art.mjs'
 
 const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
 
@@ -49,6 +51,28 @@ export function extractCodeBlocks(rawText) {
   return blocks
 }
 
+export function extractEventCodeBlocks(event) {
+  if (event?.type === 'assistant/message' && Array.isArray(event?.data?.message?.content)) {
+    const blocks = []
+    for (const block of event.data.message.content) {
+      if (block?.type === 'text' && typeof block.text === 'string') {
+        blocks.push(...extractCodeBlocks(block.text))
+      }
+    }
+    return blocks
+  }
+  return extractCodeBlocks(eventText(event))
+}
+
+export function extractStreamingCodeBlocks(state) {
+  const blocks = []
+  for (const entry of state?.streaming?.values?.() ?? []) {
+    if (!entry || entry.done || typeof entry.text !== 'string' || !entry.text) continue
+    blocks.push(...extractCodeBlocks(entry.text))
+  }
+  return blocks
+}
+
 const streamingTextOf = state => {
   const parts = []
   for (const [, entry] of state?.streaming ?? []) {
@@ -71,6 +95,8 @@ const ACTION_LABELS = {
   'input:backspace': '退格',
   'unit:prev': '选中上一条',
   'unit:next': '选中下一条',
+  'search:next': '下一处搜索命中',
+  'search:prev': '上一处搜索命中',
   'scroll:up': '向上滚动',
   'scroll:down': '向下滚动',
   'scroll:top': '滚到顶部',
@@ -88,7 +114,9 @@ export async function runViewCommand(text, ctx) {
     const extraHints = [
       { label: padTo('Tab / Shift+Tab', 16) + '补全命令、参数或 @路径' },
       { label: padTo('Alt+P / Alt+N', 16) + '翻阅输入历史（或 Ctrl+↑/↓）' },
-      { label: padTo('Ctrl+B 子键', 16) + 'o 分屏 · w 焦点 · |/- 方向 · s 换位 · n 新格 · h 主页 · x 关格' },
+      { label: padTo('Ctrl+B 子键', 16) + 'o 分屏 · r 最近 · w 焦点 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格' },
+      { label: padTo('F3 / Shift+F3', 16) + '跳转上/下一处搜索命中（或 Ctrl+G / Alt+G）' },
+      { label: padTo('Alt+C', 16) + '切换选中代码块（配合 /copy 复制）' },
       { label: padTo('@路径', 16) + '引用文件或目录' },
     ]
     openList(ui, {
@@ -246,17 +274,17 @@ export async function runViewCommand(text, ctx) {
         : (ui.selectedCodeBlock?.blockIndex ?? ui.selectedCodeBlock?.index ?? 1)
       let blocks = []
       if (id === 'stream') {
-        blocks = extractCodeBlocks(streamingTextOf(state))
+        blocks = extractStreamingCodeBlocks(state)
       } else if (id && id.startsWith('e')) {
         const anchored = events.find(event => 'e' + event?.seq === id)
-        blocks = extractCodeBlocks(eventText(anchored))
+        blocks = extractEventCodeBlocks(anchored)
       } else {
-        const streamBlocks = extractCodeBlocks(streamingTextOf(state))
+        const streamBlocks = extractStreamingCodeBlocks(state)
         if (streamBlocks.length > 0) {
           blocks = streamBlocks
         } else {
           for (let i = events.length - 1; i >= 0; i -= 1) {
-            const found = extractCodeBlocks(eventText(events[i]))
+            const found = extractEventCodeBlocks(events[i])
             if (found.length > 0) { blocks = found; break }
           }
         }
@@ -269,16 +297,25 @@ export async function runViewCommand(text, ctx) {
         notifyNote(ctx, '没有第 ' + wantedIdx + ' 个代码块（共 ' + blocks.length + ' 个）', { level: 'warn' })
         redraw(); return true
       }
-      const result = copyText(blocks[wantedIdx - 1])
-      notifyNote(
-        ctx,
-        result.ok
-          ? '已复制代码块 ' + result.bytes + 'B (OSC52)'
-          : result.reason === 'too-long'
-            ? '代码块过长（' + result.bytes + 'B），超出剪贴板上限'
-            : '没有可复制的代码块',
-        { level: result.ok ? 'success' : 'warn' },
-      )
+      const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
+      const copyOpts = {
+        osc52Available: ctx.osc52Available,
+        write: ctx.clipboardWrite,
+        exec: ctx.clipboardExec,
+      }
+      const result = copyFn(blocks[wantedIdx - 1], copyOpts)
+      const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
+      const message = result.ok
+        ? '已复制代码块 ' + result.bytes + 'B (' + channelLabel + ')'
+        : result.reason === 'too-long'
+          ? '代码块过长（' + result.bytes + 'B），超出剪贴板上限'
+          : (result.reason === 'unavailable' || result.reason === 'write-failed')
+            ? '复制失败：OSC52 与系统剪贴板均不可用'
+            : '没有可复制的代码块'
+      const level = result.ok
+        ? 'success'
+        : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
+      notifyNote(ctx, message, { level })
       redraw(); return true
     }
 
@@ -293,16 +330,25 @@ export async function runViewCommand(text, ctx) {
     if (!value.trim()) {
       notifyNote(ctx, '没有可复制的文字' + (id ? '（选中项为空）' : ''), { level: 'warn' })
     } else {
-      const result = copyText(value)
-      notifyNote(
-        ctx,
-        result.ok
-          ? '已复制 ' + result.bytes + 'B (OSC52)'
-          : result.reason === 'too-long'
-            ? '内容过长（' + result.bytes + 'B），超出剪贴板上限'
-            : '没有可复制的文字',
-        { level: result.ok ? 'success' : 'warn' },
-      )
+      const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
+      const copyOpts = {
+        osc52Available: ctx.osc52Available,
+        write: ctx.clipboardWrite,
+        exec: ctx.clipboardExec,
+      }
+      const result = copyFn(value, copyOpts)
+      const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
+      const message = result.ok
+        ? '已复制 ' + result.bytes + 'B (' + channelLabel + ')'
+        : result.reason === 'too-long'
+          ? '内容过长（' + result.bytes + 'B），超出剪贴板上限'
+          : (result.reason === 'unavailable' || result.reason === 'write-failed')
+            ? '复制失败：OSC52 与系统剪贴板均不可用'
+            : '没有可复制的文字'
+      const level = result.ok
+        ? 'success'
+        : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
+      notifyNote(ctx, message, { level })
     }
     redraw(); return true
   }
@@ -391,6 +437,47 @@ export async function runViewCommand(text, ctx) {
     redraw(); return true
   }
 
+  if (text === '/artpack' || text.startsWith('/artpack ')) {
+    const arg = cleanInline(text.slice(8)).toLowerCase()
+    if (!arg) {
+      const curPack = typeof ctx.getArtPack === 'function' ? ctx.getArtPack() : 'default'
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '视觉风格 (' + ART_PACK_OPTIONS.length + ')',
+        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        rows: ART_PACK_OPTIONS.map(opt => ({
+          label: (opt.id === curPack ? '● ' : '○ ') + padTo(opt.label, 14) + opt.desc,
+          onEnter: () => {
+            closeList(ui)
+            if (typeof ctx.setArtPack === 'function') {
+              ctx.setArtPack(opt.id)
+              notifyNote(ctx, '已切换视觉风格：' + opt.id, { level: 'success' })
+            } else {
+              notifyNote(ctx, '当前模式不支持切换视觉风格', { level: 'warn' })
+            }
+            redraw()
+          },
+        })),
+      })
+      redraw(); return true
+    }
+    const normalized = isValidArtPack(arg)
+      ? arg
+      : (arg === '1' || arg === '2' || arg === 'engineering-order' || arg === 'whale-cat-atelier' ? normalizeArtPack(arg) : null)
+    if (!normalized || !ART_PACKS.includes(normalized)) {
+      notifyNote(ctx, '未知视觉风格：' + clipFlat(arg, 24) + '（可选 ' + ART_PACKS.join('/') + '）', { level: 'warn' })
+      redraw(); return true
+    }
+    if (typeof ctx.setArtPack === 'function') {
+      ctx.setArtPack(normalized)
+      notifyNote(ctx, '已切换视觉风格：' + normalized, { level: 'success' })
+    } else {
+      notifyNote(ctx, '当前模式不支持切换视觉风格', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
   if (text === '/border' || text.startsWith('/border ')) {
     const arg = cleanInline(text.slice(7)).toLowerCase()
     let nextVal = null
@@ -406,6 +493,79 @@ export async function runViewCommand(text, ctx) {
       notifyNote(ctx, '外边框：' + (applied ? '开' : '关'), { level: 'info' })
     } else {
       notifyNote(ctx, '当前模式不支持切换外边框', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/mascot' || text.startsWith('/mascot ')) {
+    const raw = cleanInline(text.slice(7)).toLowerCase()
+    const currentMode = typeof ctx.getMascotMode === 'function' ? ctx.getMascotMode() : 'idle'
+    const running = Boolean(ctx.extra?.running)
+    const previewPose = target => {
+      const resolved = resolveMascotPose({ mode: target || currentMode, running })
+      const previewWidth = typeof ctx.getWidth === 'function' ? ctx.getWidth() : (ctx.width ?? 60)
+      const previewPalette = typeof ctx.getPalette === 'function' ? ctx.getPalette() : (ctx.palette ?? null)
+      const previewCapability = typeof ctx.getCapability === 'function' ? ctx.getCapability() : (ctx.capability ?? null)
+      ui.completions = []
+      closeList(ui)
+      ui.popupOverride = renderMascotPreview(resolved, previewWidth, previewPalette, { capability: previewCapability })
+      notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+    }
+
+    if (!raw || raw === 'list') {
+      const items = [
+        { id: 'auto', label: 'auto (自动联动)', description: '运行时认真干活，深夜/午休摸鱼，傍晚双人贴贴' },
+        ...Object.values(MASCOT_POSES).map(p => ({ id: p.id, label: p.id + ' · ' + p.label, description: p.description })),
+      ]
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '看板娘姿态 (当前: ' + currentMode + ')',
+        hint: '↑↓ 选 · Enter 切换 · p 预览 · Esc 关闭',
+        rows: items.map(item => ({
+          label: (item.id === currentMode ? '● ' : '○ ') + padTo(item.label, 22) + ' ' + item.description,
+          onEnter: () => {
+            closeList(ui)
+            if (typeof ctx.setMascotMode === 'function') {
+              ctx.setMascotMode(item.id)
+              notifyNote(ctx, '看板娘：' + item.label, { level: 'success' })
+            } else {
+              notifyNote(ctx, '当前模式不支持切换看板娘', { level: 'warn' })
+            }
+            redraw()
+          },
+          keystrokes: {
+            p: () => {
+              previewPose(item.id)
+              redraw()
+            },
+          },
+        })),
+      })
+      redraw(); return true
+    }
+
+    if (raw === 'preview' || raw.startsWith('preview ')) {
+      const arg = raw.slice(7).trim()
+      if (arg && !MASCOT_MODES.includes(arg)) {
+        notifyNote(ctx, '未知看板娘姿态：' + clipFlat(arg, 20) + '（可选 ' + MASCOT_MODES.join('/') + '）', { level: 'warn' })
+        redraw(); return true
+      }
+      previewPose(arg || currentMode)
+      redraw(); return true
+    }
+
+    if (!MASCOT_MODES.includes(raw)) {
+      notifyNote(ctx, '用法：/mascot [auto|idle|slacking|working|duo|list|preview]', { level: 'warn' })
+      redraw(); return true
+    }
+
+    if (typeof ctx.setMascotMode === 'function') {
+      ctx.setMascotMode(raw)
+      const label = raw === 'auto' ? 'auto (自动联动)' : MASCOT_POSES[raw].label
+      notifyNote(ctx, '看板娘：' + label, { level: 'success' })
+    } else {
+      notifyNote(ctx, '当前模式不支持切换看板娘', { level: 'warn' })
     }
     redraw(); return true
   }

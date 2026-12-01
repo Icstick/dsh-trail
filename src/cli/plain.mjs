@@ -9,7 +9,7 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/background.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
-import { formatSessionMarkdown } from '../ui/export-md.mjs'
+import { resolveExportFormat, formatSession } from '../ui/export-format.mjs'
 
 export function createPlain({ rpc, BASE, cookie, followSession, authority, stdout = process.stdout, env = process.env }) {
   const write = text => { stdout.write(String(text ?? '')) }
@@ -189,9 +189,10 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
     write(clean.replace(/\n?$/, '\n'))
   }
 
-  const exportSession = async (args, { out = null, includeTools = false, writeFile = null } = {}) => {
+  const exportSession = async (args, { out = null, includeTools = false, format = null, writeFile = null } = {}) => {
     const sessionId = args[0]
     if (!sessionId) throw new Error('export needs a sessionId')
+    const resolvedFormat = resolveExportFormat({ format, path: out })
     const state = createSessionState()
     const controller = new AbortController()
     let sawSnapshot = false
@@ -217,19 +218,19 @@ export function createPlain({ rpc, BASE, cookie, followSession, authority, stdou
     if (!sawSnapshot && state.events.length === 0) {
       throw new Error('no snapshot received for ' + cleanInline(sessionId))
     }
-    const md = formatSessionMarkdown(state, { sessionId, includeTools })
+    const content = formatSession(state, { sessionId, format: resolvedFormat, includeTools })
     if (out) {
       const target = path.resolve(String(out))
       const writer = typeof writeFile === 'function'
         ? writeFile
-        : (p, content) => {
+        : (p, body) => {
             fs.mkdirSync(path.dirname(p), { recursive: true })
-            fs.writeFileSync(p, content, 'utf8')
+            fs.writeFileSync(p, body, 'utf8')
           }
-      await writer(target, md)
-      writeLine('exported ' + target + ' (' + Buffer.byteLength(md, 'utf8') + ' bytes)')
+      await writer(target, content)
+      writeLine('exported ' + target + ' (' + Buffer.byteLength(content, 'utf8') + ' bytes)')
     } else {
-      write(md)
+      write(content)
     }
   }
 

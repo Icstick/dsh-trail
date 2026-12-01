@@ -523,3 +523,256 @@ test('openSession supports /home returning { action: "home" }, openSplitPicker, 
     await done
   }
 })
+
+test('openSession integration: /find + F3 + session switch reset, Ctrl+B > / = / r, and /mascot mode', async () => {
+  const { stream, input } = createFakeTty(110, 30)
+  const mocks = baseMocks({
+    snapshotRecords: [
+      { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'first alpha keyword' }] } },
+      { seq: 2, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'second alpha match' }] } } },
+    ],
+    rpcHandler: async method => {
+      if (method === 'session/list') {
+        const baseTs = Date.now()
+        return {
+          items: [
+            { sessionId: 'session-1', cwd: 'D:/a', updatedAt: baseTs - 2000, projections: { values: { title: '会话一' } } },
+            { sessionId: 'session-2', cwd: 'D:/b', updatedAt: baseTs - 1000, projections: { values: { title: '会话二' } } },
+            { sessionId: 'session-3', cwd: 'D:/c', updatedAt: baseTs + 5000, projections: { values: { title: '最近三' } } },
+          ],
+        }
+      }
+      return {}
+    },
+  })
+
+  const done = openSession({
+    sessionId: 'session-1',
+    secondId: 'session-2',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'truecolor' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // 1. /find sets active search, Esc closes popup leaving search active, F3 jumps, second Esc clears
+  input.emit('data', '/find alpha\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('搜索 "alpha"'))
+  input.emit('data', '\u001b') // closes list popup
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('搜索 "alpha"'))
+
+  stream.clear()
+  input.emit('data', '\u001bOR') // F3 jumps to next match
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('命中'))
+
+  // 2. Ctrl+B > adjusts split ratio and Ctrl+B = resets
+  stream.clear()
+  input.emit('data', '\u0002>')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('分屏比例 55% / 45%'))
+
+  stream.clear()
+  input.emit('data', '\u0002=')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('50% / 50%'))
+
+  // 3. Ctrl+B r opens recent switcher, Enter switches focused pane and resets search
+  stream.clear()
+  input.emit('data', '\u0002r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('最近会话'))
+  stream.clear()
+  input.emit('data', '\r')
+  await flush()
+  assert.ok(mocks.calls.follow.some(c => c.sessionId === 'session-3'))
+  assert.equal(stripAnsi(stream.text).includes('搜索 "alpha"'), false, 'session switch resets search')
+
+  // 4. /mascot working updates mascot mode cleanly
+  stream.clear()
+  input.emit('data', '/mascot working\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('认真干活'))
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('regression F7-1: switching split-pane focus via Ctrl+B w clears ui.search from the previous session', async () => {
+  const { stream, input } = createFakeTty(110, 30)
+  const followSession = async function* (opts) {
+    const text = opts.sessionId === 'session-1' ? 'needleAlpha in pane one' : 'unrelated pane two'
+    yield {
+      type: 'snapshot',
+      header: { id: opts.sessionId, title: opts.sessionId },
+      cursor: 1,
+      hasMore: false,
+      records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text }] } } }],
+    }
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const mocks = baseMocks()
+  const done = openSession({
+    sessionId: 'session-1',
+    secondId: 'session-2',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  input.emit('data', '/find needleAlpha\r')
+  await flush()
+  input.emit('data', '\u001b') // close list popup, search remains active on session-1
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('搜索 "needleAlpha"'))
+
+  // Switch focus from session-1 to session-2 via Ctrl+B w
+  stream.clear()
+  input.emit('data', '\u0002w')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('搜索 "needleAlpha"'), false)
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('regression F7-2: swapping split panes via Ctrl+B s clears ui.search and ui.selectedCodeBlock across sessions, while preserving search for same sessionId', async () => {
+  // 1. Different sessions (session-1 vs session-2): Ctrl+B s clears ui.search and ui.selectedCodeBlock
+  {
+    const { stream, input } = createFakeTty(110, 30)
+    const followSession = async function* (opts) {
+      const text = opts.sessionId === 'session-1'
+        ? 'needleAlpha\n\n```js\nconst s1 = 1\n```'
+        : 'needleAlpha in pane two\n\n```py\nprint(2)\n```'
+      yield {
+        type: 'snapshot',
+        header: { id: opts.sessionId, title: opts.sessionId },
+        cursor: 1,
+        hasMore: false,
+        records: [{ event: { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text }] } } } }],
+      }
+      await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+    }
+    const mocks = baseMocks()
+    const done = openSession({
+      sessionId: 'session-1',
+      secondId: 'session-2',
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c=1',
+      rpc: mocks.rpc,
+      config: { colorMode: 'none' },
+      followSession,
+      openStream: mocks.openStream,
+      stream,
+      input,
+    })
+    await flush()
+
+    // Activate /find search and select a code block on session-1
+    input.emit('data', '/find needleAlpha\r')
+    await flush()
+    input.emit('data', '\u001b') // Esc closes popup, search remains active
+    await flush()
+    input.emit('data', '\u001bc') // Alt+C selects code block #1 on session-1
+    await flush()
+    const beforePlain = stripAnsi(stream.text)
+    assert.ok(beforePlain.includes('搜索 "needleAlpha"'))
+    assert.ok(beforePlain.includes('[已选]'))
+
+    // Swap panes via Ctrl+B s -> focus remains 0, now holding session-2
+    stream.clear()
+    input.emit('data', '\u0002s')
+    await flush()
+    const afterPlain = stripAnsi(stream.text)
+    assert.ok(afterPlain.includes('session-2 [焦点]'))
+    assert.equal(afterPlain.includes('搜索 "needleAlpha"'), false, 'Ctrl+B s clears search across sessions')
+    assert.equal(afterPlain.includes('[已选]'), false, 'Ctrl+B s clears selectedCodeBlock across sessions')
+
+    input.emit('data', '\u0004')
+    await done
+  }
+
+  // 2. Same session in both panes (session-1 vs session-1): Ctrl+B s preserves ui.search
+  {
+    const { stream, input } = createFakeTty(110, 30)
+    const followSession = async function* (opts) {
+      yield {
+        type: 'snapshot',
+        header: { id: opts.sessionId, title: opts.sessionId },
+        cursor: 1,
+        hasMore: false,
+        records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'needleSame' }] } } }],
+      }
+      await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+    }
+    const mocks = baseMocks()
+    const done = openSession({
+      sessionId: 'session-1',
+      secondId: 'session-1',
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c=1',
+      rpc: mocks.rpc,
+      config: { colorMode: 'none' },
+      followSession,
+      openStream: mocks.openStream,
+      stream,
+      input,
+    })
+    await flush()
+
+    input.emit('data', '/find needleSame\r')
+    await flush()
+    input.emit('data', '\u001b')
+    await flush()
+    assert.ok(stripAnsi(stream.text).includes('搜索 "needleSame"'))
+
+    stream.clear()
+    input.emit('data', '\u0002s')
+    await flush()
+    assert.ok(stripAnsi(stream.text).includes('搜索 "needleSame"'), 'Ctrl+B s preserves search when both panes watch same sessionId')
+
+    input.emit('data', '\u0004')
+    await done
+  }
+})
+
+test('Tier5 Finding 5: openSession /mascot preview duo renders truecolor ANSI escapes within 40-col terminal width', async () => {
+  const { stream, input } = createFakeTty(40, 30)
+  const mocks = baseMocks()
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { theme: 'midnight', colorMode: 'truecolor' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+  stream.clear()
+
+  input.emit('data', '/mascot preview duo\r')
+  await flush()
+
+  const rendered = stream.text
+  assert.ok(stripAnsi(rendered).includes('看板娘预览'), 'preview header must render')
+  assert.ok(rendered.includes('\x1b[38;2;'), 'preview sprite must include truecolor ANSI escapes')
+
+  input.emit('data', '/quit\r')
+  await done
+})

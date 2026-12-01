@@ -7,6 +7,7 @@ import {
   createUnitCache,
   evictUnitCacheBefore,
   evictUnitCacheSeqs,
+  resolveTimingStats,
   statusBar,
 } from '../src/ui/view.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
@@ -252,4 +253,149 @@ test('buildUnits classifies agent/inbox/spliced with inserted[].text only as sys
   assert.equal(units[1].anchored, true)
   assert.equal(units[1].folded, true)
   assert.match(stripAnsi(units[1].lines[0]), /^▸\s+⤴ 已折叠 2 行/)
+})
+
+test('statusBar renders context mini-bar, high-watermark alert, streaming rate/duration before running marker, and narrow/compact degrade', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const st = state([], {
+    projections: { contextPressure: { projectedTokens: 90, contextWindow: 100 } },
+  })
+  const runningExtra = {
+    connected: true,
+    running: true,
+    turnStartedAt: 1000,
+    streamStartedAt: 1000,
+    streamUpdatedAt: 2000,
+    streamChars: 120,
+  }
+  const wide = stripAnsi(statusBar(st, runningExtra, 100, { palette: pal, now: 3000 }))
+  assert.ok(wide.includes('ctx 90%'), wide)
+  assert.ok(wide.includes('90% \u2593'), wide)
+  assert.ok(wide.includes('!'), wide)
+  assert.ok(wide.includes('60c/s'), wide)
+  assert.ok(wide.includes('2.0s'), wide)
+  assert.ok(wide.trimEnd().endsWith('\u27f3 运行中'), wide)
+
+  const finishedExtra = { connected: true, running: false, lastTurnDurationMs: 2400 }
+  const post = stripAnsi(statusBar(st, finishedExtra, 100, { palette: pal }))
+  assert.ok(post.includes('耗时 2.4s'), post)
+
+  const narrow = stripAnsi(statusBar(st, runningExtra, 50, { palette: pal, now: 3000 }))
+  assert.ok(narrow.includes('ctx 90%!'), narrow)
+  assert.equal(narrow.includes('\u2593'), false)
+  assert.ok(visibleWidth(narrow) <= 50)
+
+  const compact = stripAnsi(statusBar(st, runningExtra, 36, { palette: pal, now: 3000 }))
+  assert.ok(visibleWidth(compact) <= 36)
+  assert.equal(compact.includes('c/s'), false)
+
+  // Invalid contextWindow <= 0 or NaN emits neither NaN nor ctx
+  const badCtx = statusBar(state([], { projections: { contextPressure: { projectedTokens: 10, contextWindow: 0 } } }), { connected: true }, 100)
+  assert.equal(/ctx|NaN/.test(badCtx), false)
+})
+
+test('buildUnits highlights searchQuery post-cache without invalidating cache and numbers/selects code blocks when enabled', () => {
+  const theme = createTheme('midnight', { capability: 'truecolor' })
+  const pal = paletteOf(theme, 'truecolor')
+  const cache = createUnitCache()
+  const store = createSessionState()
+  store.ingest({
+    type: 'snapshot',
+    cursor: 2,
+    hasMore: false,
+    records: [
+      {
+        seq: 1,
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              { type: 'text', text: '路由匹配正文\n```js\nconst route = 1\n```\n第二段\n```py\nprint("route")\n```' },
+            ],
+          },
+        },
+      },
+      {
+        seq: 2,
+        type: 'tool/call',
+        data: { callId: 'c1', name: 'read_file', arguments: { path: 'route.mjs' } },
+      },
+    ],
+  })
+
+  const details = createDetails({ toolCall: 'full' }).values
+  const u1 = buildUnits(store, {
+    width: 80,
+    details,
+    theme,
+    capability: 'truecolor',
+    cache,
+    codeBlockNumbers: true,
+    selectedCodeBlock: { unitId: 'e1', blockIndex: 2 },
+    searchQuery: 'route',
+  })
+  assert.equal(cache.size, 2)
+  const plain1 = u1[0].lines.map(stripAnsi)
+  assert.ok(plain1.some(l => l.includes('js \u00b7 #1')))
+  assert.ok(plain1.some(l => l.includes('py \u00b7 #2') && l.includes('[已选]')))
+  assert.ok(u1[0].lines.some(l => l.includes(pal.selectionBg) && stripAnsi(l).includes('route')))
+  assert.ok(u1[1].lines.some(l => l.includes(pal.selectionBg) && stripAnsi(l).includes('route')))
+
+  // Clearing searchQuery and selectedCodeBlock hits the cached baseLines without mutating them
+  const cachedEntry = cache.entries.get('e1')
+  assert.equal(cachedEntry.baseLines.some(l => stripAnsi(l).includes('[已选]')), false)
+
+  const u2 = buildUnits(store, { width: 80, details, theme, capability: 'truecolor', cache, codeBlockNumbers: true })
+  assert.equal(u2[0].lines.some(l => l.includes(pal.selectionBg)), false)
+  assert.equal(u2[0].lines.some(l => stripAnsi(l).includes('[已选]')), false)
+})
+
+test('regression F8-2: prose matching ── ... ── before a numbered code block never steals [已选]', () => {
+  const store = createSessionState()
+  store.ingest({
+    type: 'snapshot',
+    cursor: 1,
+    hasMore: false,
+    records: [
+      {
+        seq: 1,
+        type: 'assistant/message',
+        data: {
+          message: {
+            content: [
+              { type: 'text', text: '\u2500\u2500 summary \u2500\u2500\n\n```js\nconst x = 1\n```' },
+            ],
+          },
+        },
+      },
+    ],
+  })
+  const units = buildUnits(store, {
+    width: 80,
+    details: createDetails().values,
+    theme: createTheme('midnight', { capability: 'truecolor' }),
+    capability: 'truecolor',
+    codeBlockNumbers: true,
+    selectedCodeBlock: { unitId: 'e1', blockIndex: 1 },
+  })
+  const plain = units[0].lines.map(stripAnsi)
+  assert.equal(plain.some(l => l.includes('summary') && l.includes('[已选]')), false)
+  assert.ok(plain.some(l => l.includes('js \u00b7 #1 \u2500\u2500 [已选]')))
+})
+
+test('regression F6-1: resolveTimingStats guards epoch-1970 startedAt against real wall clock while keeping small deterministic timestamps working', () => {
+  const skewedState = {
+    streaming: new Map([['a1', { done: false, startedAt: 1000, updatedAt: 1000, streamChars: 50 }]]),
+  }
+  const skewed = resolveTimingStats(skewedState, { running: true }, 1_700_000_001_000)
+  assert.equal(skewed.elapsedMs, null)
+  assert.equal(skewed.rateCps, null)
+
+  // Deterministic unit tests where both clockNow and startedAt are small (< 1e12) still work
+  const smallState = {
+    streaming: new Map([['a2', { done: false, startedAt: 1000, updatedAt: 2000, streamChars: 100 }]]),
+  }
+  const small = resolveTimingStats(smallState, { running: true }, 3000)
+  assert.equal(small.elapsedMs, 2000)
+  assert.equal(small.rateCps, 50)
 })

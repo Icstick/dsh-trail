@@ -1,14 +1,17 @@
 // Slash commands and their argument completion. Pure functions so the input
 // line only has to ask "what should I show above me now".
 import { CATEGORIES, LEVELS } from './detail.mjs'
+import { ART_PACK_OPTIONS } from './art-pack.mjs'
 
 export const COMMANDS = [
   { name: '/details', description: '九类消息详细度 [类别] [档位]' },
   { name: '/steer', description: '插话 [消息]' },
   { name: '/sessions', description: '切换会话 [关键词]' },
-  { name: '/split', description: '分屏 [new|vertical|horizontal|关键词]' },
-  { name: '/find', description: '搜索消息 <关键词>' },
+  { name: '/split', description: '分屏 [new|vertical|horizontal|recent|关键词]' },
+  { name: '/recent', description: '最近会话快捷切换' },
+  { name: '/find', description: '搜索消息 <关键词>（无参清除高亮）' },
   { name: '/theme', description: '切换主题 [名称]' },
+  { name: '/artpack', description: '视觉风格 [default|engineering|atelier]' },
   { name: '/border', description: '外边框 [on|off]' },
   { name: '/model', description: '切换模型 [序号 | global <序号>]' },
   { name: '/rename', description: '重命名 <标题>' },
@@ -19,8 +22,9 @@ export const COMMANDS = [
   { name: '/fork', description: '分叉会话 [atSeq]' },
   { name: '/fold', description: '折叠消息（/unfold 展开）' },
   { name: '/copy', description: '复制消息或代码块 [code [序号]]' },
-  { name: '/export', description: '导出 Markdown [文件] [--tools]' },
+  { name: '/export', description: '导出会话 [文件] [--format md|html|json] [--tools]' },
   { name: '/trajectory', description: '本轮轨迹' },
+  { name: '/mascot', description: '看板娘姿态 [auto|idle|slacking|working|duo|preview]' },
   { name: '/help', description: '快捷键与命令' },
   { name: '/home', description: '返回主菜单' },
   { name: '/quit', description: '退出' },
@@ -35,6 +39,7 @@ export const NO_ARG_COMMANDS = new Set([
   '/archive',
   '/unarchive',
   '/trajectory',
+  '/recent',
 ])
 
 const THEME_HINTS = [
@@ -132,6 +137,13 @@ export function completionFor(input, opts = {}) {
       .map(([name, description]) => ({ text: name, description, replace: '/theme ' + name }))
   }
 
+  if (head === '/artpack' && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    return ART_PACK_OPTIONS
+      .filter(opt => opt.id.startsWith(q))
+      .map(opt => ({ text: opt.id, description: opt.desc, replace: '/artpack ' + opt.id }))
+  }
+
   if (head === '/border' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return [
@@ -209,17 +221,45 @@ export function completionFor(input, opts = {}) {
     return out
   }
 
-  if (head === '/export' && parts.length <= 3) {
+  if (head === '/export' && parts.length <= 6) {
     const last = parts[parts.length - 1].toLowerCase()
+    const prev = parts.length >= 2 ? parts[parts.length - 2].toLowerCase() : ''
     const shortId = String(opts?.sessionId ?? '').replace(/^session-/, '').slice(0, 8) || 'session'
-    const defaultName = 'dsh-session-' + shortId + '.md'
     const basePrefix = parts.slice(0, -1).join(' ')
     const candidates = []
-    if (parts.length === 2 && (!last || defaultName.startsWith(last))) {
+
+    if (prev === '--format') {
+      const formats = [
+        ['md', 'Markdown 文档（默认）'],
+        ['html', '独立 HTML 单文件'],
+        ['json', '结构化 JSON 数据'],
+      ]
+      for (const [fmt, description] of formats) {
+        if (!last || fmt.startsWith(last)) {
+          candidates.push({ text: fmt, description, replace: basePrefix + ' ' + fmt })
+        }
+      }
+      return candidates
+    }
+
+    const hasTarget = parts.slice(1, -1).some((tok, idx) => !tok.startsWith('--') && parts[idx]?.toLowerCase() !== '--format')
+    if (!hasTarget) {
+      const fileSuggestions = [
+        ['dsh-session-' + shortId + '.md', '导出 Markdown 到当前目录'],
+        ['dsh-session-' + shortId + '.html', '导出 HTML 到当前目录'],
+        ['dsh-session-' + shortId + '.json', '导出 JSON 到当前目录'],
+      ]
+      for (const [name, description] of fileSuggestions) {
+        if (!last || name.startsWith(last)) {
+          candidates.push({ text: name, description, replace: basePrefix + ' ' + name })
+        }
+      }
+    }
+    if (!parts.includes('--format') && !parts.some(p => p.startsWith('--format=')) && '--format'.startsWith(last)) {
       candidates.push({
-        text: defaultName,
-        description: '导出到当前目录',
-        replace: '/export ' + defaultName,
+        text: '--format',
+        description: '指定导出格式 (md|html|json)',
+        replace: basePrefix + ' --format ',
       })
     }
     if (!parts.includes('--tools') && '--tools'.startsWith(last)) {
@@ -230,6 +270,36 @@ export function completionFor(input, opts = {}) {
       })
     }
     return candidates
+  }
+
+  if (head === '/mascot' && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    const subs = [
+      ['auto', '按运行状态与时段自动联动'],
+      ['idle', '日常待机（默认）'],
+      ['slacking', '摸鱼打盹 · Zzz'],
+      ['working', '认真干活 · 星星能量'],
+      ['duo', '鲸鱼娘 ♥ 哈基米贴贴互动'],
+      ['list', '打开姿态选择列表'],
+      ['preview', '弹窗预览当前/指定姿态'],
+    ]
+    return subs
+      .filter(([name]) => name.startsWith(q))
+      .map(([name, description]) => ({
+        text: name,
+        description,
+        replace: name === 'preview' ? '/mascot preview ' : '/mascot ' + name,
+      }))
+  }
+
+  if (head === '/find' && parts.length === 2 && parts[1].startsWith('-')) {
+    const q = parts[1].toLowerCase()
+    return [
+      ['--next', '跳到下一处搜索命中'],
+      ['--prev', '跳到上一处搜索命中'],
+    ]
+      .filter(([flag]) => flag.startsWith(q))
+      .map(([flag, description]) => ({ text: flag, description, replace: '/find ' + flag }))
   }
 
   if (head === '/new' && parts.length === 2 && Array.isArray(opts?.workspaces) && opts.workspaces.length > 0) {

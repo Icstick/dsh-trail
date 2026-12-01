@@ -52,6 +52,7 @@ export const home = async ({
     splitKeys: 'tmux',
     orientation: 'vertical',
     theme: theme ?? 'midnight',
+    artPack: 'default',
     colorMode: colorMode ?? 'auto',
     syntaxHighlight: true,
     codeBlockPrefix: true,
@@ -66,10 +67,22 @@ export const home = async ({
   if (theme && !config) localConfig.theme = theme
 
   let capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
-  let pal = paletteOf(createTheme(localConfig.theme ?? theme, { capability, env, stream: stdout, colorMode: localConfig.colorMode ?? colorMode }), capability)
+  let pal = paletteOf(createTheme(localConfig.theme ?? theme, {
+    capability,
+    env,
+    stream: stdout,
+    colorMode: localConfig.colorMode ?? colorMode,
+    artPack: localConfig.artPack,
+  }), capability)
   const refreshPalette = () => {
     capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
-    const themeObj = createTheme(localConfig.theme ?? theme, { capability, env, stream: stdout, colorMode: localConfig.colorMode ?? colorMode })
+    const themeObj = createTheme(localConfig.theme ?? theme, {
+      capability,
+      env,
+      stream: stdout,
+      colorMode: localConfig.colorMode ?? colorMode,
+      artPack: localConfig.artPack,
+    })
     pal = paletteOf(themeObj, capability)
   }
 

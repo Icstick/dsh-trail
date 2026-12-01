@@ -10,11 +10,13 @@ import path from 'node:path'
 import process from 'node:process'
 import { homeDir, credentialsFile } from './connect/credentials.mjs'
 import { createConnectionManager } from './connect/attach.mjs'
+import { createClient } from './api.mjs'
 import { loadConfig, resolveHost, cookiePathFor, CONFIG_FILE, CACHE_DIR, sampleConfig, saveUserPreferences } from './config.mjs'
 import { parseArgs, formatUsage, KNOWN_COMMANDS } from './cli/args.mjs'
 import { createCli } from './cli/commands.mjs'
 import { cacheLines } from './cli/cache.mjs'
 import { runDoctor } from './cli/doctor.mjs'
+import { runMcpServer } from './mcp/server.mjs'
 import {
   pidFile,
   lockFile,
@@ -44,6 +46,9 @@ import { getBuildInfo, getBundledConfigExample, getVersion, runtimeMode } from '
 
 process.stdout?.on?.('error', error => {
   if (error?.code === 'EPIPE') process.exit(0)
+})
+process.stderr?.on?.('error', error => {
+  if (error?.code === 'EPIPE') return
 })
 
 const printError = text => {
@@ -86,6 +91,7 @@ async function main() {
   const BASE_FROM_ENV = (process.env.DSH_TRAIL_BASE?.trim() || process.env.DSH_TUI_BASE?.trim()) || undefined
   const COOKIE_FROM_ENV = process.env.DSH_TRAIL_COOKIE_FILE ?? process.env.DSH_TUI_COOKIE_FILE
   const CACHE_ROOT = flag('--cache-dir') ?? CACHE_DIR
+  const CONFIG_PATH = flag('--config') ?? CONFIG_FILE
   const hostName = flag('--host')
 
   let config = {
@@ -98,12 +104,17 @@ async function main() {
     syntaxHighlight: true,
     codeBlockPrefix: true,
     sidepanelWorkState: true,
+    outerBorder: true,
+    asciiArt: true,
+    bellOnPending: true,
+    bellOnTurnEnd: false,
+    mcpPermission: 'read-only',
     details: {},
     keybindings: {},
   }
   let configError = null
   try {
-    config = loadConfig()
+    config = loadConfig(CONFIG_PATH)
   } catch (error) {
     configError = String(error?.message ?? error)
   }
@@ -133,6 +144,7 @@ async function main() {
     const result = await runDoctor(rawArgv, {
       config,
       configError,
+      configFile: CONFIG_PATH,
       hostName,
       cookieFileFlag: flag('--cookie-file'),
       cacheDirFlag: flag('--cache-dir'),
@@ -159,7 +171,7 @@ async function main() {
   }
 
   if (configError && command !== 'where' && !(command === 'init' && hasFlag('--force'))) {
-    printError('dsh-trail: 配置文件读不出来：' + CONFIG_FILE)
+    printError('dsh-trail: 配置文件读不出来：' + CONFIG_PATH)
     printError('  ' + configError)
     printError('  修复配置或通过 DSH_TRAIL_CONFIG 指定其他文件（dsh-trail where 可查当前路径）。')
     process.exitCode = 1
@@ -167,16 +179,16 @@ async function main() {
   }
 
   if (command === 'init') {
-    if (fs.existsSync(CONFIG_FILE) && !hasFlag('--force')) {
-      printError('config exists: ' + CONFIG_FILE + ' (use --force to overwrite)')
+    if (fs.existsSync(CONFIG_PATH) && !hasFlag('--force')) {
+      printError('config exists: ' + CONFIG_PATH + ' (use --force to overwrite)')
       process.exitCode = 1
       return
     }
-    ensurePrivateDir(path.dirname(CONFIG_FILE))
+    ensurePrivateDir(path.dirname(CONFIG_PATH))
     const example = getBundledConfigExample(sampleConfig)
-    fs.writeFileSync(CONFIG_FILE, example, { mode: 0o600 })
-    ensurePrivateFile(CONFIG_FILE)
-    console.log('wrote ' + CONFIG_FILE)
+    fs.writeFileSync(CONFIG_PATH, example, { mode: 0o600 })
+    ensurePrivateFile(CONFIG_PATH)
+    console.log('wrote ' + CONFIG_PATH)
     return
   }
 
@@ -210,7 +222,7 @@ async function main() {
           }
         : null,
       boot: null,
-      configFile: CONFIG_FILE,
+      configFile: CONFIG_PATH,
       configError,
       ...(hostError ? { hostError } : {}),
       credentials: whereCookieFile ?? credentialsFile(),
@@ -268,6 +280,84 @@ async function main() {
   const isInteractiveHome = command === undefined && Boolean(process.stdout?.isTTY)
   const resolvedBase = BASE_FROM_ENV ?? hostEntry.base ?? config.base
   const cookieFile = flag('--cookie-file') ?? COOKIE_FROM_ENV ?? cookiePathFor(hostEntry)
+
+  if (command === 'mcp') {
+    if (rest.length > 0) {
+      printError('dsh-trail: mcp 不接受额外位置参数：' + rest.join(' '))
+      process.exitCode = 1
+      return
+    }
+    const mcpOutput = process.stdout
+    const origConsoleLog = console.log
+    const origConsoleInfo = console.info
+    const origConsoleDebug = console.debug
+    console.log = console.error
+    console.info = console.error
+    console.debug = console.error
+
+    const mcpConn = createConnectionManager({
+      config,
+      hostEntry,
+      hostName,
+      base: resolvedBase,
+      baseFromEnv: BASE_FROM_ENV,
+      explicitProbe: hasFlag('--probe'),
+      cookieFile,
+      cookieFromEnv: COOKIE_FROM_ENV,
+      cacheRoot: CACHE_ROOT,
+      bootProfile,
+      bootPort: flag('--boot-port'),
+      bootCommand: flag('--boot-command'),
+      bootTimeoutMs: bootTimeoutSec * 1000,
+      allowUnauthenticated: false,
+      onWarning: emitWarning,
+      onStdout: line => {
+        const clean = stripTerminalControls(String(line ?? ''), { preserveNewlines: true })
+        if (clean) process.stderr.write(clean + '\n')
+      },
+    })
+    const client = createClient({ connectionManager: mcpConn })
+    const onMcpExitCleanup = () => mcpConn.cleanup()
+    process.on('exit', onMcpExitCleanup)
+
+    let mcpFailed = false
+    try {
+      await runMcpServer({
+        config,
+        client,
+        input: process.stdin,
+        output: mcpOutput,
+        log: emitWarning,
+        doctorDeps: {
+          config,
+          configError,
+          configFile: CONFIG_PATH,
+          hostName,
+          cookieFileFlag: flag('--cookie-file'),
+          cacheDirFlag: CACHE_ROOT,
+          baseFromEnv: BASE_FROM_ENV,
+          cookieFromEnv: COOKIE_FROM_ENV,
+        },
+      })
+    } catch (error) {
+      mcpFailed = true
+      printError('dsh-trail: ' + (error?.message ?? error))
+      process.exitCode = 1
+    } finally {
+      process.off('exit', onMcpExitCleanup)
+      console.log = origConsoleLog
+      console.info = origConsoleInfo
+      console.debug = origConsoleDebug
+      await client.close().catch(() => {})
+    }
+    if (process.stdout.writable && !process.stdout.destroyed && !process.stdout.writableEnded) {
+      await new Promise(resolve => process.stdout.write('', () => resolve()))
+    }
+    if (process.stderr.writable && !process.stderr.destroyed && !process.stderr.writableEnded) {
+      await new Promise(resolve => process.stderr.write('', () => resolve()))
+    }
+    process.exit(mcpFailed ? (process.exitCode || 1) : (process.exitCode ?? 0))
+  }
 
   const conn = createConnectionManager({
     config,
@@ -525,6 +615,7 @@ async function main() {
       const res = await runDoctor(docArgv, {
         config,
         configError,
+        configFile: CONFIG_PATH,
         hostName: conn.hostEntry?.name && conn.hostEntry.name !== 'default' && conn.hostEntry.name !== 'probe' && conn.hostEntry.name !== 'manual' && conn.hostEntry.name !== 'boot'
           ? conn.hostEntry.name
           : hostName,
@@ -568,7 +659,7 @@ async function main() {
       authority: conn.authority,
       sourceLabel: conn.sourceLabel,
       allowInsecure: conn.allowInsecure,
-      configFile: CONFIG_FILE,
+      configFile: CONFIG_PATH,
       credentials: conn.cookieFile ?? credentialsFile(),
       cacheDir: CACHE_ROOT,
       hosts: config.hosts.map(host => host.name),
@@ -576,14 +667,14 @@ async function main() {
     })
 
     const initConfig = async () => {
-      if (fs.existsSync(CONFIG_FILE)) {
-        return `配置文件已存在：${CONFIG_FILE}`
+      if (fs.existsSync(CONFIG_PATH)) {
+        return `配置文件已存在：${CONFIG_PATH}`
       }
-      ensurePrivateDir(path.dirname(CONFIG_FILE))
+      ensurePrivateDir(path.dirname(CONFIG_PATH))
       const example = getBundledConfigExample(sampleConfig)
-      fs.writeFileSync(CONFIG_FILE, example, { mode: 0o600 })
-      ensurePrivateFile(CONFIG_FILE)
-      return `已生成配置：${CONFIG_FILE}`
+      fs.writeFileSync(CONFIG_PATH, example, { mode: 0o600 })
+      ensurePrivateFile(CONFIG_PATH)
+      return `已生成配置：${CONFIG_PATH}`
     }
 
     const cli = createCli({
@@ -608,7 +699,7 @@ async function main() {
       runDoctorInline,
       whereInfo,
       initConfig,
-      saveConfig: prefs => saveUserPreferences(prefs, CONFIG_FILE),
+      saveConfig: prefs => saveUserPreferences(prefs, CONFIG_PATH),
       theme: config.theme,
       colorMode: config.colorMode,
       followSession: options => conn.replayFollow(options),

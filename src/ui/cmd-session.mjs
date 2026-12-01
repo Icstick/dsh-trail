@@ -7,9 +7,51 @@ import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
-import { formatSessionMarkdown } from './export-md.mjs'
+import { resolveExportFormat, formatSession } from './export-format.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
+
+export function searchableEventText(ev) {
+  if (!ev || typeof ev !== 'object') return ''
+  const parts = []
+  const base = eventText(ev)
+  if (base) parts.push(base)
+
+  if (ev.type === 'assistant/message') {
+    const content = ev.data?.message?.content ?? ev.data?.content
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (block?.type === 'reasoning' && block.text) parts.push(String(block.text))
+      }
+    }
+  } else if (ev.type === 'tool/call' && !base) {
+    parts.push(String(ev.data?.name ?? ev.data?.toolName ?? ''))
+    if (ev.data?.arguments !== undefined || ev.data?.input !== undefined) {
+      parts.push(typeof ev.data?.arguments === 'string'
+        ? ev.data.arguments
+        : JSON.stringify(ev.data?.arguments ?? ev.data?.input ?? ''))
+    }
+  } else if (ev.type === 'tool/ptc-dispatch') {
+    parts.push(String(ev.data?.name ?? ev.data?.toolName ?? ''))
+    if (ev.data?.content !== undefined) {
+      parts.push(typeof ev.data.content === 'string' ? ev.data.content : JSON.stringify(ev.data.content))
+    }
+    if (ev.data?.arguments !== undefined) {
+      parts.push(typeof ev.data.arguments === 'string' ? ev.data.arguments : JSON.stringify(ev.data.arguments))
+    }
+  } else if (ev.type === 'approval/asked') {
+    parts.push(String(ev.data?.toolName ?? ev.data?.tool ?? ''))
+    if (ev.data?.reason) parts.push(String(ev.data.reason))
+  } else if (ev.type === 'turn/error' || ev.type === 'agent/error') {
+    const msg = ev.data?.message ?? ev.data?.error?.message ?? ev.data?.reason ?? ''
+    if (msg) parts.push(typeof msg === 'string' ? msg : JSON.stringify(msg))
+  } else if (ev.type === 'job/registered' || ev.type === 'job/settled') {
+    if (ev.data?.kind) parts.push(String(ev.data.kind))
+    if (ev.data?.label) parts.push(String(ev.data.label))
+  }
+
+  return cleanInline(parts.filter(Boolean).join(' '))
+}
 
 export async function runSessionCommand(text, ctx) {
   const { state, rpc, ui, noteTimer, redraw, openInPane, sessionId, workspaces, jumpToSeq, formatNoteError, notifyNote } = ctx
@@ -240,11 +282,22 @@ export async function runSessionCommand(text, ctx) {
     redraw(); return true
   }
 
+  if (text === '/recent') {
+    if (typeof ctx.openRecentSwitcher === 'function') await ctx.openRecentSwitcher()
+    else notifyNote(ctx, '当前视图不支持最近会话切换', { level: 'warn' })
+    redraw(); return true
+  }
+
   if (text === '/split' || text.startsWith('/split ')) {
     const arg = cleanInline(text.slice(6))
     if (!arg) {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker(null)
       else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      redraw(); return true
+    }
+    if (arg === 'recent') {
+      if (typeof ctx.openRecentSwitcher === 'function') await ctx.openRecentSwitcher()
+      else notifyNote(ctx, '当前视图不支持最近会话切换', { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'vertical' || arg === 'v') {
@@ -317,43 +370,89 @@ export async function runSessionCommand(text, ctx) {
   if (text === '/find' || text.startsWith('/find ')) {
     const query = cleanInline(text.slice(5))
     if (!query) {
-      notifyNote(ctx, '用法：/find <关键词>', { level: 'warn' })
+      if (ui.search?.query) {
+        ui.search = null
+        closeList(ui)
+        notifyNote(ctx, '已清除搜索高亮', { level: 'info' })
+      } else {
+        notifyNote(ctx, '用法：/find <关键词>（无参清除高亮）', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    if (query === '--next' || query === '--prev') {
+      const delta = query === '--prev' ? -1 : 1
+      if (typeof ctx.jumpSearch === 'function') {
+        ctx.jumpSearch(delta)
+      } else if (ui.search?.matches?.length > 0) {
+        const len = ui.search.matches.length
+        const cur = typeof ui.search.index === 'number' ? ui.search.index : -1
+        const nextIdx = (((cur + delta) % len) + len) % len
+        ui.search.index = nextIdx
+        const hit = ui.search.matches[nextIdx]
+        ui.anchor = hit.unitId
+        jumpToSeq?.(hit.seq)
+        notifyNote(ctx, '命中 ' + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info' })
+      } else {
+        notifyNote(ctx, '当前没有活跃的搜索结果', { level: 'info' })
+      }
       redraw(); return true
     }
     const needle = query.toLowerCase()
-    const matches = []
+    const chronoMatches = []
     const events = state.events ?? []
-    for (let i = events.length - 1; i >= 0; i -= 1) {
+    for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]
       if (!ev || typeof ev.seq !== 'number') continue
-      let raw = eventText(ev)
-      if (!raw && (ev.type === 'tool/call' || ev.type === 'tool/ptc-dispatch')) {
-        raw = String(ev.data?.name ?? ev.data?.toolName ?? '') + ' ' + JSON.stringify(ev.data?.arguments ?? ev.data?.input ?? '')
-      }
-      const clean = cleanInline(raw)
+      const clean = searchableEventText(ev)
       if (!clean) continue
       const idx = clean.toLowerCase().indexOf(needle)
       if (idx === -1) continue
       const start = Math.max(0, idx - 12)
       const snippet = (start > 0 ? '…' : '') + clean.slice(start)
-      matches.push({ seq: ev.seq, snippet: clipWithEllipsis(snippet, 56) })
-      if (matches.length >= 40) break
+      chronoMatches.push({ seq: ev.seq, unitId: 'e' + ev.seq, snippet: clipWithEllipsis(snippet, 56) })
     }
-    if (matches.length === 0) {
+    let hasStreamMatch = false
+    for (const [, entry] of state?.streaming ?? []) {
+      if (!entry || entry.done) continue
+      const combined = cleanInline((entry.text ?? '') + ' ' + (entry.reasoning ?? ''))
+      if (combined.toLowerCase().includes(needle)) {
+        hasStreamMatch = true
+        break
+      }
+    }
+    if (chronoMatches.length === 0 && !hasStreamMatch) {
+      ui.search = null
       closeList(ui)
       notifyNote(ctx, '已加载记录里没找到 "' + clipFlat(query, 24) + '"', { level: 'info' })
       redraw(); return true
     }
+    ui.search = {
+      query,
+      sessionId: sessionId ?? null,
+      matches: chronoMatches,
+      index: chronoMatches.length > 0 ? chronoMatches.length - 1 : -1,
+    }
+    if (chronoMatches.length === 0 && hasStreamMatch) {
+      closeList(ui)
+      ui.anchor = 'stream'
+      notifyNote(ctx, '流式输出命中 "' + clipFlat(query, 20) + '"（Esc 清除）', { level: 'info' })
+      redraw(); return true
+    }
+    const popupMatches = chronoMatches.slice(-40).reverse()
     ui.completions = []
     ui.popupOverride = null
     openList(ui, {
-      title: '搜索 "' + clipFlat(query, 18) + '" · ' + matches.length + ' 条命中',
-      hint: '↑↓ 选 · Enter 跳转 · Esc 关闭',
-      rows: matches.map(hit => ({
+      title: '搜索 "' + clipFlat(query, 18) + '" · ' + chronoMatches.length + ' 条命中',
+      hint: '↑↓ 选 · Enter 跳转 · F3/Alt+G 下一处 · Esc 关',
+      rows: popupMatches.map(hit => ({
         label: '#' + String(hit.seq).padStart(4) + '  ' + hit.snippet,
         onEnter: () => {
           closeList(ui)
           ui.anchor = 'e' + hit.seq
+          if (ui.search) {
+            const foundIdx = chronoMatches.findIndex(m => m.seq === hit.seq)
+            if (foundIdx >= 0) ui.search.index = foundIdx
+          }
           const moved = jumpToSeq ? jumpToSeq(hit.seq) : false
           notifyNote(
             ctx,
@@ -369,25 +468,67 @@ export async function runSessionCommand(text, ctx) {
 
   if (text === '/export' || text.startsWith('/export ')) {
     const tokens = text.slice(7).trim().split(/\s+/u).filter(Boolean)
-    const includeTools = tokens.includes('--tools')
-    const rawTarget = tokens.find(t => !t.startsWith('--')) ?? ''
+    let includeTools = false
+    let explicitFormat = null
+    let rawTarget = ''
+    let parseError = null
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]
+      if (tok === '--tools') {
+        includeTools = true
+      } else if (tok === '--format') {
+        const next = tokens[i + 1]
+        if (!next || next.startsWith('--')) {
+          parseError = '用法：/export [文件] [--format md|html|json] [--tools]'
+          break
+        }
+        explicitFormat = next
+        i += 1
+      } else if (tok.startsWith('--format=')) {
+        explicitFormat = tok.slice(9)
+        if (!explicitFormat) {
+          parseError = '用法：/export [文件] [--format md|html|json] [--tools]'
+          break
+        }
+      } else if (tok.startsWith('--')) {
+        parseError = '未知选项：' + clipFlat(tok, 20) + '（用法：/export [文件] [--format md|html|json] [--tools]）'
+        break
+      } else if (!rawTarget) {
+        rawTarget = tok
+      } else {
+        parseError = '用法：/export [文件] [--format md|html|json] [--tools]'
+        break
+      }
+    }
+
+    if (parseError) {
+      notifyNote(ctx, parseError, { level: 'warn' })
+      redraw(); return true
+    }
+
     const cleanTarget = rawTarget ? stripTerminalControls(rawTarget, { preserveNewlines: false }).trim() : ''
     const shortId = cleanInline(sessionId).replace(/^session-/, '').slice(0, 8) || 'session'
     const baseDir = state.header?.cwd || ctx.cwd || process.cwd()
-    const outPath = cleanTarget
-      ? (path.isAbsolute(cleanTarget) ? cleanTarget : path.resolve(baseDir, cleanTarget))
-      : path.join(baseDir, 'dsh-session-' + shortId + '.md')
     try {
-      const md = formatSessionMarkdown(state, { sessionId, includeTools })
+      const resolvedFormat = resolveExportFormat({ format: explicitFormat, path: cleanTarget })
+      const outPath = cleanTarget
+        ? (path.isAbsolute(cleanTarget) ? cleanTarget : path.resolve(baseDir, cleanTarget))
+        : path.join(baseDir, 'dsh-session-' + shortId + '.' + resolvedFormat)
+      const content = formatSession(state, { sessionId, format: resolvedFormat, includeTools })
       const writer = typeof ctx.writeFile === 'function'
         ? ctx.writeFile
-        : (p, content) => {
+        : (p, body) => {
             fs.mkdirSync(path.dirname(p), { recursive: true })
-            fs.writeFileSync(p, content, 'utf8')
+            fs.writeFileSync(p, body, 'utf8')
           }
-      await writer(outPath, md)
-      const bytes = Buffer.byteLength(md, 'utf8')
-      notifyNote(ctx, '已导出：' + clipFlat(path.basename(outPath), 26) + ' (' + bytes + 'B)', { level: 'success' })
+      await writer(outPath, content)
+      const bytes = Buffer.byteLength(content, 'utf8')
+      notifyNote(
+        ctx,
+        '已导出 [' + resolvedFormat.toUpperCase() + ']：' + clipFlat(path.basename(outPath), 24) + ' (' + bytes + 'B)',
+        { level: 'success' },
+      )
     } catch (error) {
       notifyNote(ctx, formatNoteError('导出失败：', error, 50), { level: 'error' })
     }

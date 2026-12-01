@@ -6,9 +6,21 @@ import {
   GEMINI_CAT_SPRITE,
   HOME_CHIBI_SPRITE,
   COMPACT_CHIBI_SPRITE,
+  COMPACT_CAT_SPRITE,
+  WHALE_GIRL_SLACKING_SPRITE,
+  GEMINI_CAT_SLACKING_SPRITE,
+  WHALE_GIRL_WORKING_SPRITE,
+  GEMINI_CAT_WORKING_SPRITE,
+  WHALE_GIRL_DUO_SPRITE,
+  GEMINI_CAT_DUO_SPRITE,
+  MASCOT_DUO_SCENE_SPRITE,
+  MASCOT_POSES,
+  MASCOT_MODES,
+  resolveMascotPose,
   renderPixelSprite,
   renderHomeBanner,
   renderEmptySessionArt,
+  renderMascotPreview,
 } from '../src/ui/ascii-art.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -167,4 +179,66 @@ test('renderEmptySessionArt renders Whale-Girl + Gemini Cat on wide panes, Whale
   assert.ok(narrow.some(l => stripAnsi(l).includes('直接输入开始新会话')))
   assert.ok(narrow.some(l => l.includes('\x1b[')))
   for (const line of narrow) assert.ok(visibleWidth(stripAnsi(line)) <= 28)
+})
+
+test('extended mascot sprites are even-height, uniform-width, palette-valid, and 1-cell safe across all capabilities', () => {
+  const newSprites = [
+    COMPACT_CAT_SPRITE,
+    WHALE_GIRL_SLACKING_SPRITE,
+    GEMINI_CAT_SLACKING_SPRITE,
+    WHALE_GIRL_WORKING_SPRITE,
+    GEMINI_CAT_WORKING_SPRITE,
+    WHALE_GIRL_DUO_SPRITE,
+    GEMINI_CAT_DUO_SPRITE,
+    MASCOT_DUO_SCENE_SPRITE,
+  ]
+  for (const sprite of newSprites) {
+    assert.ok(sprite.width > 0 && sprite.height > 0)
+    assert.equal(sprite.height % 2, 0)
+    assert.equal(sprite.rows.length, sprite.height)
+    for (const row of sprite.rows) {
+      assert.equal(row.length, sprite.width)
+      for (const ch of row) {
+        if (ch === '.') continue
+        const rgb = sprite.palette[ch]
+        assert.ok(Array.isArray(rgb) && rgb.length === 3, `missing palette key ${ch}`)
+      }
+    }
+    for (const cap of ['truecolor', 'ansi256', 'basic16', 'none']) {
+      const rendered = renderPixelSprite(sprite, cap)
+      assert.equal(rendered.length, sprite.height / 2)
+      for (const r of rendered) {
+        assert.equal(hasUnclosedSgr(r), false)
+        assert.equal(visibleWidth(stripAnsi(r)), sprite.width)
+        if (cap === 'none') assert.equal(stripAnsi(r), r)
+      }
+    }
+  }
+  assert.deepEqual(MASCOT_MODES, ['auto', 'idle', 'slacking', 'working', 'duo'])
+  assert.ok(MASCOT_POSES.duo.combined === MASCOT_DUO_SCENE_SPRITE)
+})
+
+test('resolveMascotPose, renderEmptySessionArt poses, and renderMascotPreview work across modes and widths', () => {
+  assert.equal(resolveMascotPose({ mode: 'slacking', running: true }), 'slacking')
+  assert.equal(resolveMascotPose({ mode: 'auto', running: true, now: new Date(2026, 0, 1, 10, 0) }), 'working')
+  assert.equal(resolveMascotPose({ mode: 'auto', running: false, now: new Date(2026, 0, 1, 23, 0) }), 'slacking')
+  assert.equal(resolveMascotPose({ mode: 'auto', running: false, now: new Date(2026, 0, 1, 12, 30) }), 'slacking')
+  assert.equal(resolveMascotPose({ mode: 'auto', running: false, now: new Date(2026, 0, 1, 20, 0) }), 'duo')
+  assert.equal(resolveMascotPose({ mode: 'auto', running: false, now: new Date(2026, 0, 1, 10, 0) }), 'idle')
+
+  const palTc = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  for (const pose of ['slacking', 'working', 'duo']) {
+    for (const w of [80, 50, 28]) {
+      const art = renderEmptySessionArt(w, palTc, { asciiArt: true, capability: 'truecolor', pose })
+      assert.ok(art.some(l => stripAnsi(l).includes(MASCOT_POSES[pose].caption)))
+      for (const line of art) assert.ok(visibleWidth(stripAnsi(line)) <= w)
+    }
+    const previewWide = renderMascotPreview(pose, 60, palTc, { capability: 'truecolor' })
+    assert.ok(previewWide.some(l => stripAnsi(l).includes(MASCOT_POSES[pose].label)))
+    for (const line of previewWide) assert.ok(visibleWidth(stripAnsi(line)) <= 60)
+
+    const previewNarrow = renderMascotPreview(pose, 36, palTc, { capability: 'truecolor' })
+    assert.equal(previewNarrow.length, (MASCOT_POSES[pose].compact.height / 2) + 5)
+    for (const line of previewNarrow) assert.ok(visibleWidth(stripAnsi(line)) <= 36)
+  }
 })

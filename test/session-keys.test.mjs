@@ -457,3 +457,68 @@ test('prefix h/s/n, mouse focus/wheel, Alt+P/N prompt history, and closed-popup 
   assert.deepEqual(ui2.completions.map(c => c.text), ['on', 'off'])
   detach2()
 })
+
+test('M3 keys: Ctrl+B </>/=/r, F3/Shift+F3/Ctrl+G/Alt+G search jump, Esc search->anchor cascade, and Alt+C code block cycle', () => {
+  const input = new EventEmitter()
+  input.setEncoding = () => {}
+  input.resume = () => {}
+  input.pause = () => {}
+  const ui = {
+    input: '', cursor: 0, steer: false, clientId: null, completions: [], completionIndex: 0,
+    popupOverride: null, anchor: 'e5',
+    search: { query: 'foo', matches: [{ seq: 1, unitId: 'e1' }], index: 0 },
+    selectedCodeBlock: { unitId: 'e5', blockIndex: 1 },
+  }
+  const events = []
+  const layout = {
+    panes: [{ state: {}, extra: {}, scroll: 0 }, { state: {}, extra: {}, scroll: 0 }],
+    prefix: false, focus: 0, split: true, orientation: 'vertical',
+    state: {}, extra: {},
+    setFocus() {},
+    adjustSplitRatio(d) { events.push(['ratio', d]) },
+    resetSplitRatio() { events.push(['resetRatio']) },
+    openRecentSwitcher() { events.push(['recent']) },
+  }
+  const keymap = createKeymap()
+  const layers = createLayers()
+  const details = createDetails()
+  const bottom = createBottom({ layers, keymap, state: ui })
+  const detach = attachKeys({
+    layout, ui, keymap, layers, details, bottom, config: {},
+    refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
+    noteTimer: () => {}, restore: () => {},
+    submit: () => {}, cancel: () => {}, scrollBy: () => {}, moveAnchor: () => null,
+    jumpSearch: d => events.push(['jumpSearch', d]),
+    cycleCodeBlock: d => events.push(['cycleCode', d]),
+  }, input)
+
+  input.emit('data', '\u0002<')
+  input.emit('data', '\u0002>')
+  input.emit('data', '\u0002=')
+  input.emit('data', '\u0002r')
+  input.emit('data', '\u001bOR')
+  input.emit('data', '\u001b[1;2R')
+  input.emit('data', '\u0007')
+  input.emit('data', '\u001bg')
+  input.emit('data', '\u001bc')
+  assert.deepEqual(events, [
+    ['ratio', -0.05],
+    ['ratio', 0.05],
+    ['resetRatio'],
+    ['recent'],
+    ['jumpSearch', 1],
+    ['jumpSearch', -1],
+    ['jumpSearch', 1],
+    ['jumpSearch', 1],
+    ['cycleCode', 1],
+  ])
+
+  // First Esc clears ui.search while keeping ui.anchor; second Esc clears ui.anchor and ui.selectedCodeBlock
+  input.emit('data', '\u001b')
+  assert.equal(ui.search, null)
+  assert.equal(ui.anchor, 'e5')
+  input.emit('data', '\u001b')
+  assert.equal(ui.anchor, null)
+  assert.equal(ui.selectedCodeBlock, null)
+  detach()
+})

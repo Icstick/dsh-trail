@@ -212,7 +212,7 @@ export async function* followSession({
   maxInbox,
   pingIntervalMs,
 }) {
-  yield* openStream({
+  const stream = openStream({
     base,
     cookie,
     authority,
@@ -226,9 +226,17 @@ export async function* followSession({
     args: { request: {
       address: { kind: 'session', sessionId },
       activate: true,
-      assistantStream,
+      assistantStream: true,
       throughSeq,
       maxMessages,
     } },
   })
+  if (assistantStream !== false) {
+    yield* stream
+    return
+  }
+  for await (const frame of stream) {
+    if (frame?.type === 'assistant-stream') continue
+    yield frame
+  }
 }

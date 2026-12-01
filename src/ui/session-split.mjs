@@ -21,6 +21,7 @@ export function createSplitController({
   createPaneFor,
   openInPane,
   requestRedraw,
+  getMruTimestamp = () => 0,
 }) {
   const openSplit = (nextSessionId, nextOrientation = null) => {
     if (!nextSessionId) return
@@ -126,6 +127,81 @@ export function createSplitController({
     }
   }
 
+  let recentSwitcherLoading = false
+  const openRecentSwitcher = async () => {
+    if (recentSwitcherLoading || isFinished()) return
+    recentSwitcherLoading = true
+    const focus = getFocus()
+    try {
+      const result = await rpc('session/list', { _request: {} })
+      if (isFinished()) return
+      const currentId = panes[focus]?.sessionId
+      const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
+      const scoreOf = item => Math.max(Number(item?.updatedAt) || 0, Number(getMruTimestamp(item?.sessionId)) || 0)
+      const items = (result?.items ?? [])
+        .filter(item => item?.origin !== 'subagent' && !isArchived(item.sessionId))
+        .sort((left, right) => {
+          const leftCur = left.sessionId === currentId ? 1 : 0
+          const rightCur = right.sessionId === currentId ? 1 : 0
+          if (leftCur !== rightCur) return leftCur - rightCur
+          return scoreOf(right) - scoreOf(left)
+        })
+        .slice(0, 40)
+      if (items.length === 0) {
+        toast.show('没有可切换的最近会话', { level: 'info', paneIndex: focus })
+        requestRedraw()
+        return
+      }
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '最近会话 · 格 ' + (focus + 1) + ' (' + items.length + ')',
+        hint: panes.length > 1
+          ? '↑↓ 选 · Enter 换当前格 · o/s 换另一格 · Esc 关闭'
+          : '↑↓ 选 · Enter 切换 · s 分屏打开 · Esc 关闭',
+        rows: items.map(item => ({
+          label: (item.sessionId === currentId ? '[当前] ' : '')
+            + clipWithEllipsis(titleOf(item), 26)
+            + '  ·  '
+            + shortCwd(item.cwd)
+            + '  ·  '
+            + shortAge(item.updatedAt),
+          onEnter: () => {
+            closeList(ui)
+            openInPane(panes[getFocus()])(item.sessionId)
+            toast.show('已切换当前格：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+            requestRedraw()
+          },
+          keystrokes: {
+            ...(panes.length > 1
+              ? {
+                  o: () => {
+                    closeList(ui)
+                    openSplit(item.sessionId)
+                    toast.show('已切换分屏：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+                    requestRedraw()
+                  },
+                }
+              : {}),
+            s: () => {
+              closeList(ui)
+              openSplit(item.sessionId)
+              toast.show('已切换分屏：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+              requestRedraw()
+            },
+          },
+        })),
+      })
+      requestRedraw()
+    } catch (error) {
+      const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
+      toast.show('拉取最近会话失败：' + msg, { level: 'error', paneIndex: getFocus() })
+      requestRedraw()
+    } finally {
+      recentSwitcherLoading = false
+    }
+  }
+
   const paneIndexAt = (mx, my) => {
     const m = screen.layoutMetrics
     if (!m || m.paneCount <= 1) return null
@@ -136,6 +212,10 @@ export function createSplitController({
       return hit ? hit.index : null
     }
     if (m.orientation === 'vertical') {
+      if (Array.isArray(m.paneBounds)) {
+        const hit = m.paneBounds.find(b => mx >= b.startCol && mx <= b.endCol)
+        return hit ? hit.index : null
+      }
       const relX = mx - m.colOffset - 1
       const stride = m.cellWidth + 3
       const idx = Math.floor(relX / stride)
@@ -144,5 +224,5 @@ export function createSplitController({
     return null
   }
 
-  return { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt }
+  return { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher }
 }

@@ -60,6 +60,7 @@ test('loadConfig returns defaults when file does not exist and validates full Ph
   assert.equal(defaults.syntaxHighlight, true)
   assert.equal(defaults.codeBlockPrefix, true)
   assert.equal(defaults.sidepanelWorkState, true)
+  assert.equal(defaults.mcpPermission, 'read-only')
   assert.deepEqual(defaults.hosts, [])
 
   const fullFile = path.join(dir, 'full.toml')
@@ -72,6 +73,7 @@ test('loadConfig returns defaults when file does not exist and validates full Ph
     'syntaxHighlight = false',
     'codeBlockPrefix = false',
     'sidepanelWorkState = false',
+    'mcpPermission = "allow-prompt-and-readwrite"',
     '',
     '[[hosts]]',
     'name = "lan"',
@@ -106,6 +108,7 @@ test('loadConfig returns defaults when file does not exist and validates full Ph
   assert.equal(loaded.syntaxHighlight, false)
   assert.equal(loaded.codeBlockPrefix, false)
   assert.equal(loaded.sidepanelWorkState, false)
+  assert.equal(loaded.mcpPermission, 'allow-prompt-and-readwrite')
   assert.equal(loaded.hosts.length, 2)
   assert.equal(loaded.hosts[0].allow_insecure, true)
   assert.equal(loaded.hosts[1].allow_insecure, false)
@@ -132,6 +135,8 @@ test('loadConfig rejects oversized config and invalid schema values', async () =
     ['invalid ssh_local_port', '[[hosts]]\nname = "a"\nssh_local_port = 70000\n'],
     ['invalid allow_insecure type', '[[hosts]]\nname = "a"\nallow_insecure = "yes"\n'],
     ['unknown theme preset', 'theme = "unknown-theme"\n'],
+    ['unknown artPack preset', 'artPack = "cyberpunk"\n'],
+    ['non-string artPack', 'artPack = 123\n'],
     ['invalid theme SGR', 'theme = { user = "not-sgr" }\n'],
     ['invalid colorMode', 'colorMode = "rainbow"\n'],
     ['non-boolean syntaxHighlight', 'syntaxHighlight = "true"\n'],
@@ -140,11 +145,24 @@ test('loadConfig rejects oversized config and invalid schema values', async () =
     ['invalid keybinding', '[keybindings]\n"app:prefix" = "not-a-valid-key-spec"\n'],
     ['invalid splitKeys', 'splitKeys = "emacs"\n'],
     ['invalid orientation', 'orientation = "diagonal"\n'],
+    ['invalid mcpPermission readwrite', 'mcpPermission = "readwrite"\n'],
+    ['invalid mcpPermission read-write', 'mcpPermission = "read-write"\n'],
+    ['invalid mcpPermission empty', 'mcpPermission = ""\n'],
+    ['invalid mcpPermission whitespace', 'mcpPermission = " read-only"\n'],
+    ['invalid mcpPermission case', 'mcpPermission = "READ-ONLY"\n'],
+    ['invalid mcpPermission bool', 'mcpPermission = true\n'],
+    ['invalid mcpPermission number', 'mcpPermission = 123\n'],
+    ['invalid mcpPermission table', 'mcpPermission = {}\n'],
+    ['invalid mcpPermission array', 'mcpPermission = ["read-only"]\n'],
   ]
 
   for (const [label, toml] of badCases) {
     assert.throws(() => configMod.parseConfigText(toml, 'test.toml'), /config:/, label)
   }
+  assert.throws(
+    () => configMod.parseConfigText('mcpPermission = "invalid"\n', 'test.toml'),
+    /config: mcpPermission/,
+  )
 })
 
 test('resolveHost and cookiePathFor handle defaults, names, and safe tilde expansion', async () => {
@@ -190,6 +208,7 @@ test('sampleConfig produces valid TOML accepted by smol-toml and validateConfig'
   const validated = configMod.parseConfigText(text, 'sample.toml')
   assert.equal(validated.hosts.length, 1)
   assert.match(text, /allow_insecure = false/)
+  assert.match(text, /artPack/)
   assert.match(text, /violet-frost/)
   assert.match(text, /catppuccin-mocha/)
   assert.match(text, /codeBlockPrefix/)
@@ -198,6 +217,9 @@ test('sampleConfig produces valid TOML accepted by smol-toml and validateConfig'
   assert.match(text, /asciiArt/)
   assert.match(text, /bellOnPending/)
   assert.match(text, /bellOnTurnEnd/)
+  assert.match(text, /mcpPermission/)
+  assert.match(text, /allow-prompt-and-readwrite/)
+  assert.equal(validated.mcpPermission, 'read-only')
   assert.match(text, /system = "collapsed"/)
 })
 
@@ -209,6 +231,7 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
   // 1. Creates new file from sampleConfig when missing
   configMod.saveUserPreferences({
     theme: 'nord-mist',
+    artPack: 'engineering',
     outerBorder: false,
     asciiArt: true,
     bellOnTurnEnd: true,
@@ -216,6 +239,7 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
   }, cfgPath)
   const firstLoaded = configMod.loadConfig(cfgPath)
   assert.equal(firstLoaded.theme, 'nord-mist')
+  assert.equal(firstLoaded.artPack, 'engineering')
   assert.equal(firstLoaded.outerBorder, false)
   assert.equal(firstLoaded.asciiArt, true)
   assert.equal(firstLoaded.bellOnTurnEnd, true)
@@ -227,6 +251,7 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
     '# my custom comment',
     'base = "http://127.0.0.1:2830"',
     'theme = "midnight"',
+    'mcpPermission = "allow-prompt-and-readwrite"',
     '',
     '[[hosts]]',
     'name = "prod"',
@@ -237,6 +262,7 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
     theme: 'catppuccin-mocha',
     outerBorder: true,
     bellOnPending: false,
+    mcpPermission: 'read-only',
     details: { system: 'hidden' },
   }, customFile)
   const rawAfter = fs.readFileSync(customFile, 'utf8')
@@ -245,6 +271,7 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
   assert.equal(secondLoaded.theme, 'catppuccin-mocha')
   assert.equal(secondLoaded.outerBorder, true)
   assert.equal(secondLoaded.bellOnPending, false)
+  assert.equal(secondLoaded.mcpPermission, 'allow-prompt-and-readwrite')
   assert.equal(secondLoaded.details.system, 'hidden')
   assert.equal(secondLoaded.hosts.length, 1)
   assert.equal(secondLoaded.hosts[0].name, 'prod')

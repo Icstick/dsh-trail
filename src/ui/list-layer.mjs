@@ -9,6 +9,7 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { clipWithEllipsis, padTo, visibleWidth } from './width.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { renderCard, cardDimensions } from './card.mjs'
+import { artPackOf } from './art-pack.mjs'
 
 const DEFAULT_VIEW_SIZE = 12
 
@@ -123,13 +124,16 @@ export function listLines(ui, options = {}) {
     bodyRows.push(dim + label + reset)
   }
 
+  const selMark = artPackOf(palette) === 'engineering'
+    ? '\u25aa'
+    : (artPackOf(palette) === 'atelier' ? '\u25c8' : '\u25b8')
   visible.forEach((row, idx) => {
     const globalIdx = offset + idx
     const cleanLabel = cleanInline(row?.label ?? '')
     const isSelected = globalIdx === list.index
     const prefix = innerWidth >= 4
-      ? (isSelected ? ' \u25b8 ' : '   ')
-      : (innerWidth >= 2 ? (isSelected ? '\u25b8' : ' ') : '')
+      ? (isSelected ? ' ' + selMark + ' ' : '   ')
+      : (innerWidth >= 2 ? (isSelected ? selMark : ' ') : '')
     const textBudget = Math.max(0, innerWidth - visibleWidth(prefix))
     const text = textBudget > 0
       ? prefix + clipWithEllipsis(cleanLabel, textBudget)

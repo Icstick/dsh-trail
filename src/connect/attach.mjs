@@ -372,7 +372,12 @@ export function createConnectionManager({
       let archived = new Set()
       let rawWorkspaces = []
       if (state.openStream && state.cookie) {
+        let timer = null
         try {
+          const timeoutPromise = new Promise(resolve => {
+            timer = setTimeout(() => resolve(null), 1200)
+            timer.unref?.()
+          })
           const reg = await Promise.race([
             readWorkspacesImpl({
               openStream: state.openStream,
@@ -380,11 +385,13 @@ export function createConnectionManager({
               cookie: state.cookie,
               authority: state.authority,
             }),
-            new Promise(resolve => setTimeout(() => resolve(null), 1200)),
+            timeoutPromise,
           ])
           if (reg?.archived instanceof Set) archived = reg.archived
           if (Array.isArray(reg?.items)) rawWorkspaces = reg.items
-        } catch {}
+        } catch {} finally {
+          if (timer !== null) clearTimeout(timer)
+        }
       }
 
       const workspaces = rawWorkspaces

@@ -184,3 +184,40 @@ test('loadOlder error note sanitizes control chars and clips safely with clipFla
   // Ensure no broken lone high/low UTF-16 surrogates
   assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(pane.extra.note), false)
 })
+
+test('createPane tracks turn/stream timing with clock-skew guard and resets on retarget', () => {
+  let tick = 10_000
+  const pane = createPane({
+    sessionId: 's-timing',
+    follow: async function* () {},
+    rpc: async () => ({ queue: [] }),
+    now: () => tick,
+  })
+
+  // Epoch-1970 event.time=1000 must NOT override local turnStartedAt=10_000
+  pane.ingest({ type: 'event', event: { seq: 1, type: 'turn/start', time: 1000 } })
+  assert.equal(pane.extra.running, true)
+  assert.equal(pane.extra.turnStartedAt, 10_000)
+
+  tick = 11_000
+  pane.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1' } })
+  tick = 12_000
+  pane.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'text-delta', text: 'A'.repeat(100) } } })
+  assert.equal(pane.extra.streamStartedAt, 11_000)
+  assert.equal(pane.extra.streamUpdatedAt, 12_000)
+  assert.equal(pane.extra.streamChars, 100)
+
+  tick = 13_000
+  pane.ingest({ type: 'assistant-stream', frame: { type: 'end', attemptId: 'a1' } })
+  pane.ingest({ type: 'event', event: { seq: 2, type: 'turn/end', time: 3500 } })
+  assert.equal(pane.extra.running, false)
+  assert.equal(pane.extra.turnStartedAt, null)
+  assert.equal(pane.extra.lastTurnDurationMs, 2500)
+  assert.equal(pane.extra.lastStreamRateCps, 100)
+
+  pane.retarget('s-next')
+  assert.equal(pane.extra.lastTurnDurationMs, null)
+  assert.equal(pane.extra.lastStreamRateCps, null)
+  assert.equal(pane.extra.streamChars, 0)
+  pane.stop()
+})

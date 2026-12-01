@@ -2,6 +2,7 @@
 import { stripTerminalControls } from '../render/sanitize.mjs'
 
 export const VALUE_FLAGS = new Set([
+  '--config',
   '--host',
   '--boot',
   '--boot-port',
@@ -45,6 +46,7 @@ export const KNOWN_COMMANDS = new Set([
   'where',
   'init',
   'doctor',
+  'mcp',
 ])
 
 export function parseArgs(rawArgv) {
@@ -129,10 +131,12 @@ export function formatUsage(version, baseDisplay) {
     '  dsh-trail serve --detach|--status|--stop        管理后台缓存',
     '  dsh-trail cache [id]                            查看本地缓存',
     '  dsh-trail doctor [--host <name>] [--json]       检查环境与连接',
+    '  dsh-trail mcp [--host <name>]                   启动 stdio MCP Server',
     '  dsh-trail where                                 显示当前配置与路径',
     '  dsh-trail init [--force]                        生成默认 config.toml',
     '',
     'Options:',
+    '  --config <path>          指定 config.toml 路径',
     '  --host <name>            使用 config.toml 中的 [[hosts]]',
     '  --probe                  扫描本机 Host 端口',
     '  --boot <profile>         无 Host 时先启动 dsh --profile <name>',

@@ -14,7 +14,9 @@ export function createSessionState({
   maxEvents: defaultMaxEvents = DEFAULT_MAX_EVENTS,
   maxStreaming = DEFAULT_MAX_STREAMING,
   maxStreamChars = DEFAULT_MAX_STREAM_CHARS,
+  now = Date.now,
 } = {}) {
+  const clock = typeof now === 'function' ? now : () => Date.now()
   let events = []
   const seen = new Set()
   const streaming = new Map()
@@ -142,21 +144,50 @@ export function createSessionState({
         const inner = isPlainObject(frame.frame) ? frame.frame : {}
         const id = inner.attemptId ?? 'unknown'
         const entry = streaming.get(id) ?? {
-          attemptId: id, turn: inner.turn, step: inner.step, text: '', reasoning: '', done: false,
+          attemptId: id,
+          turn: inner.turn,
+          step: inner.step,
+          text: '',
+          reasoning: '',
+          done: false,
+          startedAt: null,
+          updatedAt: null,
+          endedAt: null,
+          streamChars: 0,
         }
         if (inner.type === 'start') {
+          const nowTs = clock()
+          const ts = isFiniteNumber(inner.startedAt) && Math.abs(nowTs - inner.startedAt) < 86_400_000
+            ? inner.startedAt
+            : nowTs
           entry.turn = inner.turn
           entry.step = inner.step
           entry.text = ''
           entry.reasoning = ''
           entry.done = false
+          entry.startedAt = ts
+          entry.updatedAt = ts
+          entry.endedAt = null
+          entry.streamChars = 0
         } else if (inner.type === 'chunk') {
           // chunk is one dsh-llm StreamChunk: text-delta / reasoning-delta / tool-call-delta ...
+          const ts = clock()
+          if (!isFiniteNumber(entry.startedAt)) entry.startedAt = ts
+          entry.updatedAt = ts
           const chunk = isPlainObject(inner.chunk) ? inner.chunk : {}
-          if (chunk.type === 'text-delta') entry.text = appendBounded(entry.text, chunk.text)
-          else if (chunk.type === 'reasoning-delta') entry.reasoning = appendBounded(entry.reasoning, chunk.text)
+          if (chunk.type === 'text-delta') {
+            entry.text = appendBounded(entry.text, chunk.text)
+            if (typeof chunk.text === 'string') entry.streamChars += chunk.text.length
+          } else if (chunk.type === 'reasoning-delta') {
+            entry.reasoning = appendBounded(entry.reasoning, chunk.text)
+            if (typeof chunk.text === 'string') entry.streamChars += chunk.text.length
+          }
         } else if (inner.type === 'end') {
+          const ts = clock()
+          if (!isFiniteNumber(entry.startedAt)) entry.startedAt = ts
           entry.done = true
+          entry.endedAt = ts
+          entry.updatedAt = ts
         }
         streaming.delete(id)
         streaming.set(id, entry)

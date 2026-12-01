@@ -4,6 +4,7 @@ import { shortAge, shortCwd } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
 import { renderHomeBanner } from '../ui/ascii-art.mjs'
+import { ART_PACK_OPTIONS, artPackOf, normalizeArtPack } from '../ui/art-pack.mjs'
 
 export const THEME_OPTIONS = [
   { id: 'midnight', label: 'midnight', desc: '深蓝（默认）' },
@@ -41,6 +42,7 @@ export function buildMenuPage(menuId, ctx) {
   const sessions = Array.isArray(connStatus?.sessions) ? connStatus.sessions : []
   const workspaces = Array.isArray(connStatus?.workspaces) ? connStatus.workspaces : []
   const themeNow = activeThemeName(config)
+  const artPackNow = normalizeArtPack(config?.artPack)
   const systemDetailNow = config?.details?.system ?? 'collapsed'
 
   if (menuId === 'root') {
@@ -486,6 +488,13 @@ export function buildMenuPage(menuId, ctx) {
           description: '6 套内置配色',
         },
         {
+          id: 'pref-art-pack',
+          label: '视觉风格',
+          submenu: 'prefs-art-pack',
+          badge: artPackNow + ' ▸',
+          description: 'default / engineering / atelier',
+        },
+        {
           id: 'pref-system-detail',
           label: '后台消息显示',
           submenu: 'prefs-system-detail',
@@ -599,6 +608,27 @@ export function buildMenuPage(menuId, ctx) {
     }
   }
 
+  if (menuId === 'prefs-art-pack') {
+    return {
+      id: 'prefs-art-pack',
+      title: '视觉风格',
+      items: [
+        ...ART_PACK_OPTIONS.map(opt => ({
+          id: 'art-pack-' + opt.id,
+          label: (artPackNow === opt.id ? '✓ ' : '  ') + opt.label,
+          badge: artPackNow === opt.id ? '当前' : '',
+          description: opt.desc,
+          action: { type: 'set-art-pack', value: opt.id },
+        })),
+        {
+          id: 'back',
+          label: '◂ 返回',
+          action: { type: 'back' },
+        },
+      ],
+    }
+  }
+
   if (menuId === 'prefs-system-detail') {
     return {
       id: 'prefs-system-detail',
@@ -624,16 +654,30 @@ export function buildMenuPage(menuId, ctx) {
 }
 
 function buildRoundedCard({ title, badge, hint, innerLines, boxWidth, leftPad, pal, reset }) {
+  const pack = artPackOf(pal)
   const paint = (col, s) => (col && reset ? col + s + reset : s)
   const borderCol = pal.borderFocus || pal.accent || pal.border || ''
   const titleCol = pal.heading || pal.accent || pal.bold || ''
   const dimCol = pal.dim || ''
+  const badgeCol = pack === 'atelier' ? (pal.accent || dimCol) : dimCol
+  const surfaceBg = pack === 'atelier' && reset ? (pal.surfacePopup || '') : ''
   const innerTop = Math.max(2, boxWidth - 2)
   const innerW = Math.max(1, boxWidth - 4)
 
-  const cleanTitle = cleanInline(title)
-  const cleanBadge = cleanInline(badge)
-  const cleanHint = cleanInline(hint)
+  const rawTitle = cleanInline(title)
+  const rawBadge = cleanInline(badge)
+  const rawHint = cleanInline(hint)
+  const cleanTitle = pack === 'atelier' && rawTitle ? '\u2726\uFE0E ' + rawTitle : rawTitle
+  const cleanBadge = pack === 'engineering' && rawBadge
+    ? '[' + rawBadge + ']'
+    : (pack === 'atelier' && rawBadge ? '\u25c8 ' + rawBadge : rawBadge)
+  const cleanHint = pack === 'atelier' && rawHint ? '\u25c7 ' + rawHint : rawHint
+
+  const tl = pack === 'engineering' ? '\u250c' : '\u256d'
+  const tr = pack === 'engineering' ? '\u2510' : '\u256e'
+  const bl = pack === 'engineering' ? '\u2514' : '\u2570'
+  const br = pack === 'engineering' ? '\u2518' : '\u256f'
+  const divFill = pack === 'atelier' ? '\u2504' : '\u2500'
 
   let topLine
   if (cleanTitle && cleanBadge && innerTop >= 12) {
@@ -647,23 +691,23 @@ function buildRoundedCard({ title, badge, hint, innerLines, boxWidth, leftPad, p
       const titleStr = clipFlat(cleanTitle, titleAvail)
       const gap = Math.max(1, innerTop - 6 - visibleWidth(titleStr) - badgeW)
       topLine = leftPad
-        + paint(borderCol, '\u256d\u2500 ')
+        + paint(borderCol, tl + '\u2500 ')
         + paint(titleCol, titleStr)
         + paint(borderCol, ' ' + '\u2500'.repeat(gap) + ' ')
-        + paint(dimCol, badgeStr)
-        + paint(borderCol, ' \u2500\u256e')
+        + paint(badgeCol, badgeStr)
+        + paint(borderCol, ' \u2500' + tr)
     }
   }
   if (!topLine && cleanTitle && innerTop >= 6) {
     const titleStr = clipFlat(cleanTitle, innerTop - 4)
     const fill = Math.max(1, innerTop - 3 - visibleWidth(titleStr))
     topLine = leftPad
-      + paint(borderCol, '\u256d\u2500 ')
+      + paint(borderCol, tl + '\u2500 ')
       + paint(titleCol, titleStr)
-      + paint(borderCol, ' ' + '\u2500'.repeat(fill) + '\u256e')
+      + paint(borderCol, ' ' + '\u2500'.repeat(fill) + tr)
   }
   if (!topLine) {
-    topLine = leftPad + paint(borderCol, '\u256d' + '\u2500'.repeat(innerTop) + '\u256e')
+    topLine = leftPad + paint(borderCol, tl + '\u2500'.repeat(innerTop) + tr)
   }
 
   let bottomLine
@@ -671,17 +715,17 @@ function buildRoundedCard({ title, badge, hint, innerLines, boxWidth, leftPad, p
     const hintStr = clipFlat(cleanHint, innerTop - 4)
     const fill = Math.max(1, innerTop - 3 - visibleWidth(hintStr))
     bottomLine = leftPad
-      + paint(borderCol, '\u2570\u2500 ')
+      + paint(borderCol, bl + '\u2500 ')
       + paint(dimCol, hintStr)
-      + paint(borderCol, ' ' + '\u2500'.repeat(fill) + '\u256f')
+      + paint(borderCol, ' ' + '\u2500'.repeat(fill) + br)
   } else {
-    bottomLine = leftPad + paint(borderCol, '\u2570' + '\u2500'.repeat(innerTop) + '\u256f')
+    bottomLine = leftPad + paint(borderCol, bl + '\u2500'.repeat(innerTop) + br)
   }
 
   const out = [topLine]
   for (const row of innerLines) {
     if (row?.divider) {
-      out.push(leftPad + paint(borderCol, '\u251c' + '\u2500'.repeat(innerTop) + '\u2524'))
+      out.push(leftPad + paint(borderCol, '\u251c' + divFill.repeat(innerTop) + '\u2524'))
       continue
     }
     const text = typeof row === 'string' ? row : (row?.text ?? '')
@@ -693,6 +737,13 @@ function buildRoundedCard({ title, badge, hint, innerLines, boxWidth, leftPad, p
         leftPad
         + paint(borderCol, '\u2502')
         + rowBg + ' ' + fitted + ' ' + reset
+        + paint(borderCol, '\u2502'),
+      )
+    } else if (surfaceBg && reset) {
+      out.push(
+        leftPad
+        + paint(borderCol, '\u2502')
+        + surfaceBg + ' ' + fitted.replaceAll(reset, reset + surfaceBg) + ' ' + reset
         + paint(borderCol, '\u2502'),
       )
     } else {
@@ -747,8 +798,9 @@ export function renderHomeFrame({
   const leftPad = ' '.repeat(leftPadCols)
   const inner = Math.max(1, boxWidth - 4)
 
+  const pack = artPackOf(pal)
   const headerTitle = `dsh-trail v${version || '0.2.0'}`
-  const headerBadge = breadcrumb.join(' ▸ ')
+  const headerBadge = pack === 'engineering' ? breadcrumb.join(' \u2502 ') : breadcrumb.join(' ▸ ')
 
   // Status capsule lines (2 lines on normal screens, 1 line on short screens)
   const short = rows < 14
@@ -919,10 +971,11 @@ export function renderHomeFrame({
   clampedScroll = Math.max(0, Math.min(maxOff, clampedScroll))
   const visibleItems = items.slice(clampedScroll, clampedScroll + maxMenuRows)
 
+  const selArrow = pack === 'engineering' ? '\u25aa ' : (pack === 'atelier' ? '\u25c8 ' : '\u25b8 ')
   const menuRows = visibleItems.map((item, offset) => {
     const absIdx = clampedScroll + offset
     const isSel = absIdx === sel
-    const arrow = isSel ? '\u25b8 ' : '  '
+    const arrow = isSel ? selArrow : '  '
     const numPrefix = item.shortcut ? `${item.shortcut}. ` : ''
     const labelClean = cleanInline(item.label)
     const badgeStr = item.badge ? cleanInline(item.badge) : ''

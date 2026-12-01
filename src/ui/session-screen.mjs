@@ -1,11 +1,14 @@
 // Painting the session view: split panes, status bars and the layer stack.
 import { buildUnits, statusBar, createUnitCache } from './view.mjs'
-import { visibleWidth } from './width.mjs'
+import { visibleWidth, clipFlat } from './width.mjs'
 import { sidePanel } from './sidepanel.mjs'
 import { paletteOf } from './palette.mjs'
+import { artPackOf } from './art-pack.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
-import { titleOf } from '../render/text.mjs'
-import { renderEmptySessionArt } from './ascii-art.mjs'
+import { titleOf, eventText } from '../render/text.mjs'
+import { renderEmptySessionArt, resolveMascotPose } from './ascii-art.mjs'
+import { computeVerticalPaneWidths, DEFAULT_SPLIT_RATIO } from './screen.mjs'
+import { extractEventCodeBlocks, extractStreamingCodeBlocks } from './cmd-view.mjs'
 
 export function createScreenView(ctx) {
   const {
@@ -23,18 +26,25 @@ export function createScreenView(ctx) {
     unitCache = null,
     syntaxHighlight = true,
     codeBlockPrefix = true,
+    codeBlockNumbers = true,
     sidepanelWorkState = true,
     outerBorder = false,
     asciiArt = true,
+    mascotMode = 'idle',
+    splitRatio = DEFAULT_SPLIT_RATIO,
     getTheme = null,
     getOuterBorder = null,
     getAsciiArt = null,
+    getMascotMode = null,
     hasPendingFor = null,
   } = ctx
 
   const cap = capability ?? theme?.capability
   const currentTheme = () => (typeof getTheme === 'function' ? getTheme() : theme)
   const currentPalette = () => paletteOf(currentTheme(), cap)
+  const curRatio = () => (typeof splitRatio === 'function' ? splitRatio() : (Number.isFinite(splitRatio) ? splitRatio : DEFAULT_SPLIT_RATIO))
+  const curMascotMode = () => (typeof getMascotMode === 'function' ? getMascotMode() : (mascotMode ?? 'idle'))
+  const showCodeNumbers = codeBlockNumbers !== false
   const isOuterBorderOn = () => {
     const enabled = typeof getOuterBorder === 'function' ? Boolean(getOuterBorder()) : Boolean(outerBorder)
     if (!enabled) return false
@@ -77,6 +87,10 @@ export function createScreenView(ctx) {
     const rows = borderOn ? rawRows - 2 : rawRows
     const pal = currentPalette()
     const visible = ctx.split() ? panes : [panes[ctx.focus()]].filter(Boolean)
+    const rawMascot = curMascotMode()
+    const mascotPose = (artPackOf(pal) === 'atelier' ? isAsciiArtOn() : rawMascot !== 'idle')
+      ? resolveMascotPose({ mode: rawMascot, running: Boolean(ctx.extra?.()?.running) })
+      : null
     // The side panel only earns its space when there is one pane and a wide
     // terminal; splitting already spends the width on a second transcript.
     const panel = visible.length === 1
@@ -84,18 +98,32 @@ export function createScreenView(ctx) {
         palette: pal,
         sidepanelWorkState,
         maxRows: Math.max(6, rows - 4),
+        ...(mascotPose ? { mascotPose, capability: cap } : {}),
       })
       : null
     let each
+    let widths
     if (visible.length <= 1) {
       const overhead = panel ? panel.width + 2 : 0
       each = Math.max(20, width - overhead)
+      widths = [each]
     } else if (ctx.orientation() === 'horizontal') {
       each = Math.max(20, width)
+      widths = visible.map(() => each)
     } else {
-      each = Math.max(20, Math.floor((width - (visible.length - 1) * 3) / visible.length))
+      widths = computeVerticalPaneWidths(width, visible.length, curRatio())
+      const focusedIdx = Math.min(visible.length - 1, Math.max(0, ctx.focus()))
+      each = Math.max(20, widths[focusedIdx] ?? widths[0] ?? 20)
     }
-    return { each, panel, visible }
+    return { each, widths, panel, visible }
+  }
+
+  const wrapWidthFor = (paneIdx, widths, visible, each) => {
+    if (visible.length > 1 && ctx.orientation() !== 'horizontal') {
+      const w = widths?.[paneIdx] ?? widths?.[0] ?? 20
+      return paneIdx === visible.length - 1 ? Math.max(20, w - 1) : Math.max(20, w)
+    }
+    return each
   }
 
   const hasContent = pane => {
@@ -115,14 +143,16 @@ export function createScreenView(ctx) {
     const activeTheme = currentTheme()
     const borderOn = isOuterBorderOn()
     const focus = ctx.focus()
-    const { each, panel, visible } = bodyWidth()
+    const { each, widths, panel, visible } = bodyWidth()
     const { columns: rawColumns, rows: rawRows } = screen.size()
     const columns = borderOn ? rawColumns - 2 : rawColumns
     const rows = borderOn ? rawRows - 2 : rawRows
+    const ratio = curRatio()
+    const rawMascot = curMascotMode()
 
     const rendered = visible.map((pane, idx) => {
-      const isVerticalLast = visible.length > 1 && ctx.orientation() !== 'horizontal' && idx === visible.length - 1
-      const paneWidth = isVerticalLast ? Math.max(20, each - 1) : each
+      const paneWidth = wrapWidthFor(idx, widths, visible, each)
+      const isFocused = pane === panes[focus]
       const content = hasContent(pane)
       let lines
       let transientTail = 0
@@ -136,15 +166,18 @@ export function createScreenView(ctx) {
           anchor: ui.anchor,
           syntaxHighlight,
           codeBlockPrefix,
+          codeBlockNumbers: showCodeNumbers,
+          selectedCodeBlock: isFocused ? (ui.selectedCodeBlock ?? null) : null,
+          searchQuery: (isFocused && ui.search?.query) ? ui.search.query : '',
           cache: cacheFor(pane),
         })
         const lastUnit = units[units.length - 1]
         transientTail = (lastUnit?.cacheable === false || lastUnit?.transient) ? lastUnit.lines.length : 0
         lines = units.flatMap(unit => unit.lines)
       } else {
-        lines = renderEmptySessionArt(paneWidth, pal, { asciiArt: isAsciiArtOn(), capability: cap })
+        const pose = resolveMascotPose({ mode: rawMascot, running: Boolean(pane.extra?.running) })
+        lines = renderEmptySessionArt(paneWidth, pal, { asciiArt: isAsciiArtOn(), capability: cap, pose })
       }
-      const isFocused = pane === panes[focus]
       const paneStatusBudget = Math.max(1, paneWidth - (isFocused ? 2 : 0))
       const paneStatusBase = statusBar(pane.state, pane.extra, paneStatusBudget, { palette: pal })
       const statusReset = pal.reset ? ((pal.statusBg || '') + (pal.statusFg || '')) : ''
@@ -175,7 +208,7 @@ export function createScreenView(ctx) {
 
     const prefixLabel = keymap.label('app:prefix')
     const hint = ctx.prefix()
-      ? '  [' + prefixLabel + '  w 焦点 · o 分屏 · z 全屏 · | 左右 · - 上下 · s 换位 · n 新格 · h 主页 · x 关格 · Esc]'
+      ? '  [' + prefixLabel + '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc]'
       : (panes.length > 1 ? '  [' + prefixLabel + ']' : '')
     const suffix = (panes.length > 1 ? ' \u25c0' : '') + hint
     const budget = Math.max(20, columns - visibleWidth(suffix) - 1)
@@ -185,7 +218,12 @@ export function createScreenView(ctx) {
       : baseStatus + suffix
 
     const cursorVal = typeof cursor === 'function' ? cursor() : (cursor ?? ui.cursor)
-    const ruleLabel = ui.editing ? '\u270e 编辑排队项' : ui.steer ? '\u21e2 插话模式' : ''
+    const searchLabel = ui.search?.query
+      ? '搜索 "' + clipFlat(ui.search.query, 14) + '" '
+        + (ui.search.matches?.length ? ((ui.search.index + 1) + '/' + ui.search.matches.length) : '0')
+        + ' · F3/Alt+G 跳转 · Esc 清除'
+      : ''
+    const ruleLabel = ui.editing ? '\u270e 编辑排队项' : ui.steer ? '\u21e2 插话模式' : searchLabel
 
     const focusedPane = panes[focus]
     const fTitle = paneTitle(focusedPane)
@@ -205,6 +243,7 @@ export function createScreenView(ctx) {
       focusIndex: focus,
       side: panel,
       orientation: ctx.orientation(),
+      splitRatio: ratio,
       outerBorder: borderOn,
       outerTitle: 'dsh-trail',
       outerBadge,
@@ -236,28 +275,33 @@ export function createScreenView(ctx) {
   const visibleUnits = () => {
     const pane = panes[ctx.focus()]
     if (!pane) return { pane: null, each: 20, units: [] }
-    const { each } = bodyWidth()
+    const { each, widths, visible } = bodyWidth()
+    const visibleIdx = visible.indexOf(pane)
+    const wrapW = wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
     const units = buildUnits(pane.state, {
-      width: each,
+      width: wrapW,
       details: details.values,
       theme: currentTheme(),
       capability: cap,
       folded: ui.folded,
       syntaxHighlight,
       codeBlockPrefix,
+      codeBlockNumbers: showCodeNumbers,
       cache: cacheFor(pane),
     }).filter(unit => unit.lines.length > 0)
-    return { pane, each, units }
+    return { pane, each: wrapW, units }
   }
 
   /** Put unit `index` at the top of the viewport. */
-  const scrollToUnit = (units, index) => {
+  const scrollToUnit = (units, index, wrapWidth = null) => {
     const pane = panes[ctx.focus()]
     if (!pane) return false
-    const { each } = bodyWidth()
+    const { each, widths, visible } = bodyWidth()
+    const visibleIdx = visible.indexOf(pane)
+    const wrapW = wrapWidth ?? wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
     let rowsBefore = 0
     for (let position = 0; position < index; position += 1) {
-      for (const line of units[position].lines) rowsBefore += screen.rowsOf(line, each).length
+      for (const line of units[position].lines) rowsBefore += screen.rowsOf(line, wrapW).length
     }
     const { total, bodyRows } = focusedMetrics()
     const max = Math.max(0, total - bodyRows)
@@ -271,35 +315,40 @@ export function createScreenView(ctx) {
    * Ctrl+P lands on the message just above the tail.
    */
   const moveAnchor = delta => {
-    const { units } = visibleUnits()
+    const { each, units } = visibleUnits()
     if (units.length === 0) return null
     const current = ui.anchor ? units.findIndex(unit => unit.id === ui.anchor) : units.length
     const next = Math.min(units.length - 1, Math.max(0, current + delta))
     ui.anchor = units[next].id
-    scrollToUnit(units, next)
+    if (ui.selectedCodeBlock && ui.selectedCodeBlock.unitId !== ui.anchor) ui.selectedCodeBlock = null
+    scrollToUnit(units, next, each)
     return ui.anchor
   }
 
   const jumpToUnit = id => {
-    const { units } = visibleUnits()
+    const { each, units } = visibleUnits()
     const index = units.findIndex(unit => unit.id === id)
     if (index < 0) return false
     ui.anchor = id
-    return scrollToUnit(units, index)
+    if (ui.selectedCodeBlock && ui.selectedCodeBlock.unitId !== ui.anchor) ui.selectedCodeBlock = null
+    return scrollToUnit(units, index, each)
   }
 
   const jumpToSeq = seq => {
     const pane = panes[ctx.focus()]
     if (!pane) return false
-    const { each } = bodyWidth()
+    const { each, widths, visible } = bodyWidth()
+    const visibleIdx = visible.indexOf(pane)
+    const wrapW = wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
     const units = buildUnits(pane.state, {
-      width: each,
+      width: wrapW,
       details: details.values,
       theme: currentTheme(),
       capability: cap,
       folded: ui.folded,
       syntaxHighlight,
       codeBlockPrefix,
+      codeBlockNumbers: showCodeNumbers,
       cache: cacheFor(pane),
     })
     const lines = units.flatMap(unit => unit.lines)
@@ -311,12 +360,74 @@ export function createScreenView(ctx) {
     }
     if (!found) return false
     let rowsBefore = 0
-    for (let index = 0; index < lineIndex; index += 1) rowsBefore += screen.rowsOf(lines[index], each).length
+    for (let index = 0; index < lineIndex; index += 1) rowsBefore += screen.rowsOf(lines[index], wrapW).length
     const { total, bodyRows } = focusedMetrics()
     const max = Math.max(0, total - bodyRows)
     pane.scroll = Math.min(max, Math.max(0, max - rowsBefore))
     return true
   }
 
-  return { draw, jumpToSeq, moveAnchor, jumpToUnit, bodyWidth }
+  const jumpSearch = (delta = 1) => {
+    const matches = ui.search?.matches
+    if (!Array.isArray(matches) || matches.length === 0) {
+      toast?.show?.('当前没有活跃的搜索结果', { level: 'info', paneIndex: ctx.focus() })
+      return false
+    }
+    const len = matches.length
+    const cur = typeof ui.search.index === 'number' ? ui.search.index : -1
+    const nextIdx = (((cur + delta) % len) + len) % len
+    ui.search.index = nextIdx
+    const hit = matches[nextIdx]
+    ui.anchor = hit.unitId
+    if (ui.selectedCodeBlock && ui.selectedCodeBlock.unitId !== ui.anchor) ui.selectedCodeBlock = null
+    jumpToSeq(hit.seq)
+    toast?.show?.('命中 ' + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info', paneIndex: ctx.focus() })
+    return true
+  }
+
+  const blocksForUnit = (pane, unit) => {
+    if (!unit) return []
+    if (unit.id === 'stream') {
+      return extractStreamingCodeBlocks(pane?.state)
+    }
+    return extractEventCodeBlocks(unit.event)
+  }
+
+  const cycleCodeBlock = (delta = 1) => {
+    const { pane, each, units } = visibleUnits()
+    if (!pane || units.length === 0) {
+      toast?.show?.('当前没有可选代码块', { level: 'info', paneIndex: ctx.focus() })
+      return null
+    }
+    let targetUnitIdx = ui.anchor ? units.findIndex(u => u.id === ui.anchor) : -1
+    let blocks = targetUnitIdx >= 0 ? blocksForUnit(pane, units[targetUnitIdx]) : []
+    if (blocks.length === 0) {
+      for (let i = units.length - 1; i >= 0; i -= 1) {
+        const candidate = blocksForUnit(pane, units[i])
+        if (candidate.length > 0) {
+          targetUnitIdx = i
+          blocks = candidate
+          break
+        }
+      }
+    }
+    if (blocks.length === 0 || targetUnitIdx < 0) {
+      toast?.show?.('当前消息没有代码块', { level: 'info', paneIndex: ctx.focus() })
+      return null
+    }
+    const unit = units[targetUnitIdx]
+    ui.anchor = unit.id
+    scrollToUnit(units, targetUnitIdx, each)
+    const prevIdx = ui.selectedCodeBlock?.unitId === unit.id
+      ? (ui.selectedCodeBlock.blockIndex ?? ui.selectedCodeBlock.index ?? 0)
+      : 0
+    const nextBlock = prevIdx > 0
+      ? ((((prevIdx - 1 + delta) % blocks.length) + blocks.length) % blocks.length) + 1
+      : (delta < 0 ? blocks.length : 1)
+    ui.selectedCodeBlock = { unitId: unit.id, blockIndex: nextBlock }
+    toast?.show?.('已选代码块 #' + nextBlock + '/' + blocks.length + '（/copy 复制）', { level: 'info', paneIndex: ctx.focus() })
+    return ui.selectedCodeBlock
+  }
+
+  return { draw, jumpToSeq, moveAnchor, jumpToUnit, bodyWidth, jumpSearch, cycleCodeBlock }
 }

@@ -2,7 +2,13 @@
 // the bytes it writes and when it refuses.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { osc52, copyText, MAX_OSC52_BYTES } from '../src/ui/clipboard.mjs'
+import {
+  osc52,
+  copyText,
+  copySystemClipboard,
+  copyWithFallback,
+  MAX_OSC52_BYTES,
+} from '../src/ui/clipboard.mjs'
 
 test('the sequence wraps base64 of the UTF-8 text', () => {
   assert.equal(osc52('hi'), '\u001b]52;c;' + Buffer.from('hi').toString('base64') + '\u0007')
@@ -85,4 +91,112 @@ test('unterminated OSC/DCS over 4096 chars recovers without swallowing trailing 
   assert.ok(decoded.startsWith('before'))
   assert.ok(decoded.endsWith('\nafter'))
   assert.equal(decoded.includes('\x1b'), false)
+})
+
+test('copySystemClipboard dispatches platform-specific commands cleanly with control sanitization', () => {
+  const calls = []
+  const winRes = copySystemClipboard('你好\x1b[31m世界\x1b[0m', {
+    platform: 'win32',
+    exec: (cmd, args, input) => {
+      calls.push({ cmd, args, input })
+      return { status: 0 }
+    },
+  })
+  assert.deepEqual(winRes, {
+    ok: true,
+    bytes: Buffer.byteLength('你好世界', 'utf8'),
+    channel: 'system',
+    tool: 'powershell.exe',
+  })
+  assert.equal(calls[0].input, '你好世界')
+  assert.ok(calls[0].args.some(a => a.includes('UTF8') && a.includes('Set-Clipboard')))
+
+  const macCalls = []
+  const macRes = copySystemClipboard('hello', {
+    platform: 'darwin',
+    exec: (cmd, args, input) => {
+      macCalls.push({ cmd, args, input })
+      return { status: 0 }
+    },
+  })
+  assert.equal(macRes.ok, true)
+  assert.equal(macRes.tool, 'pbcopy')
+
+  const waylandCalls = []
+  const wlRes = copySystemClipboard('wl', {
+    platform: 'linux',
+    env: { WAYLAND_DISPLAY: 'wayland-0' },
+    exec: (cmd) => {
+      waylandCalls.push(cmd)
+      return { status: 0 }
+    },
+  })
+  assert.equal(wlRes.tool, 'wl-copy')
+  assert.deepEqual(waylandCalls, ['wl-copy'])
+
+  const x11Calls = []
+  const x11Res = copySystemClipboard('x11', {
+    platform: 'linux',
+    env: {},
+    exec: (cmd) => {
+      x11Calls.push(cmd)
+      return cmd === 'xsel' ? { status: 0 } : { status: 1 }
+    },
+  })
+  assert.equal(x11Res.tool, 'xsel')
+  assert.deepEqual(x11Calls, ['xclip', 'xsel'])
+})
+
+test('copyWithFallback uses OSC52 first and falls back to system clipboard on oversize, write failure, or non-OSC52 terminal', () => {
+  const oscOk = copyWithFallback('abc', {
+    write: () => {},
+    exec: () => { throw new Error('should not call system clipboard') },
+  })
+  assert.deepEqual(oscOk, { ok: true, bytes: 3, channel: 'osc52' })
+
+  const huge = 'x'.repeat(MAX_OSC52_BYTES + 10)
+  const overRes = copyWithFallback(huge, {
+    write: () => {},
+    platform: 'darwin',
+    exec: () => ({ status: 0 }),
+  })
+  assert.deepEqual(overRes, {
+    ok: true,
+    bytes: huge.length,
+    channel: 'system',
+    tool: 'pbcopy',
+  })
+
+  const failWriteRes = copyWithFallback('fallback', {
+    write: () => { throw new Error('EPIPE') },
+    platform: 'darwin',
+    exec: () => ({ status: 0 }),
+  })
+  assert.deepEqual(failWriteRes, {
+    ok: true,
+    bytes: 8,
+    channel: 'system',
+    tool: 'pbcopy',
+  })
+
+  const noOscRes = copyWithFallback('sys-only', {
+    osc52Available: false,
+    write: () => { throw new Error('must not write OSC52') },
+    platform: 'darwin',
+    exec: () => ({ status: 0 }),
+  })
+  assert.equal(noOscRes.channel, 'system')
+
+  const doubleFail = copyWithFallback(huge, {
+    write: () => {},
+    platform: 'linux',
+    env: {},
+    exec: () => ({ status: 1 }),
+  })
+  assert.deepEqual(doubleFail, {
+    ok: false,
+    reason: 'too-long',
+    bytes: huge.length,
+    channel: 'none',
+  })
 })

@@ -209,3 +209,19 @@ test('inline bold/italic/strike stay active across links and inline code, Common
   const wiki = markdownLines('[wiki](https://en.wikipedia.org/wiki/Foo_(bar))')[0].line
   assert.ok(wiki.includes('\x1b]8;;https://en.wikipedia.org/wiki/Foo_(bar)\x07'))
 })
+
+test('markdownLines codeBlockNumbers numbers headers and respects shared codeBlockCounter', () => {
+  const md = '```js\nconst a = 1\n```\ntext\n~~~py\nprint(2)\n~~~'
+  const out = markdownLines(md, { codeBlockNumbers: true })
+  assert.equal(out[0].line, '\u2500\u2500 js \u00b7 #1 \u2500\u2500')
+  assert.equal(out[0].meta.blockIndex, 1)
+  assert.equal(out[3].line, '\u2500\u2500 py \u00b7 #2 \u2500\u2500')
+  assert.equal(out[3].meta.blockIndex, 2)
+
+  const counter = { value: 0 }
+  const b1 = markdownLines('```ts\nlet x = 1\n```', { codeBlockNumbers: true, codeBlockCounter: counter })
+  const b2 = markdownLines('```sh\necho hi\n```', { codeBlockNumbers: true, codeBlockCounter: counter })
+  assert.equal(b1[0].line, '\u2500\u2500 ts \u00b7 #1 \u2500\u2500')
+  assert.equal(b2[0].line, '\u2500\u2500 sh \u00b7 #2 \u2500\u2500')
+  assert.equal(counter.value, 2)
+})

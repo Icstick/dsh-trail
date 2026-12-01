@@ -293,6 +293,12 @@ export function createHomeActions(ctx) {
         setNotice(`已切换主题：${act.value}`, false)
         draw()
         return
+      case 'set-art-pack':
+        localConfig.artPack = act.value
+        refreshPalette()
+        setNotice(`已切换视觉风格：${act.value}`, false)
+        draw()
+        return
       case 'set-system-detail':
         localConfig.details = { ...(localConfig.details ?? {}), system: act.value }
         setNotice(`后台消息显示已设为：${act.value}`, false)

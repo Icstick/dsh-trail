@@ -294,3 +294,71 @@ test('UT-SEC-09: openStream exercises highWater/lowWater backpressure and aborts
     await srvSlow.close()
   }
 })
+
+test('Tier5 Finding 1: followSession always sends assistantStream: true on wire and filters assistant-stream frames when false', async () => {
+  const wireOpenRequests = []
+  const srv = await startWsServer(ws => {
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw))
+      if (msg.type !== 'open') return
+      wireOpenRequests.push(msg.payload?.args?.request)
+      if (msg.payload?.args?.request?.assistantStream !== true) {
+        ws.send(JSON.stringify({
+          type: 'error',
+          streamId: msg.streamId,
+          error: {
+            code: 'gateway/input-invalid',
+            message: 'typert gateway: session/follow: wire field "request" failed boundary validation',
+          },
+        }))
+        return
+      }
+      ws.send(JSON.stringify({
+        type: 'item',
+        streamId: msg.streamId,
+        value: { type: 'snapshot', cursor: 1, records: [] },
+      }))
+      ws.send(JSON.stringify({
+        type: 'item',
+        streamId: msg.streamId,
+        value: { type: 'assistant-stream', frame: { type: 'chunk', chunk: { type: 'text-delta', text: 'SHOULD_FILTER' } } },
+      }))
+      ws.send(JSON.stringify({
+        type: 'item',
+        streamId: msg.streamId,
+        value: { type: 'event', event: { seq: 2, type: 'assistant/message', data: { content: [{ type: 'text', text: 'FINAL' }] } } },
+      }))
+      ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+    })
+  })
+  try {
+    const frames = []
+    for await (const frame of followSession({
+      base: srv.base,
+      cookie: 'dsh=x',
+      sessionId: 'sess-wire-1',
+      assistantStream: false,
+    })) {
+      frames.push(frame)
+    }
+    assert.equal(wireOpenRequests.length, 1)
+    assert.equal(wireOpenRequests[0].assistantStream, true)
+    assert.deepEqual(frames.map(f => f.type), ['snapshot', 'event'])
+    assert.equal(frames.some(f => f.type === 'assistant-stream'), false)
+
+    // Direct openStream check confirming the strict mock rejects assistantStream: false on wire
+    await assert.rejects(
+      async () => {
+        for await (const _ of openStream({
+          base: srv.base,
+          cookie: 'dsh=x',
+          endpoint: 'session/follow',
+          args: { request: { address: { kind: 'session', sessionId: 'sess-wire-1' }, activate: true, assistantStream: false } },
+        })) {}
+      },
+      err => err.code === 'gateway/input-invalid',
+    )
+  } finally {
+    await srv.close()
+  }
+})

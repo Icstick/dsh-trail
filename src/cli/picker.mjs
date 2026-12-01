@@ -22,6 +22,7 @@ export const picker = async ({
   stdout = process.stdout,
   screen: injectedScreen = null,
   theme,
+  artPack = 'default',
   colorMode,
   outerBorder = false,
   cwd = () => process.cwd(),
@@ -53,7 +54,7 @@ export const picker = async ({
 
   const screen = injectedScreen ?? new Screen(stdout)
   const capability = detectColorCapability(env, stdout, colorMode)
-  const themeObj = createTheme(theme, { capability, env, stream: stdout, colorMode })
+  const themeObj = createTheme(theme, { capability, env, stream: stdout, colorMode, artPack })
   const pal = paletteOf(themeObj, capability)
   const reset = pal.reset || ''
   const paint = (col, s) => (col && reset ? col + s + reset : s)

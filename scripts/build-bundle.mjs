@@ -91,11 +91,12 @@ export async function buildBundles(opts = {}) {
 
   const wsLicenseFooter = readWsLicenseFooter(root)
   const entry = path.join(root, 'src', 'main.mjs')
+  const apiEntry = path.join(root, 'src', 'api.mjs')
   const esmPath = path.join(outdir, 'dsh-trail.mjs')
   const cjsPath = path.join(outdir, 'dsh-trail.cjs')
+  const apiPath = path.join(outdir, 'api.mjs')
 
-  const common = {
-    entryPoints: [entry],
+  const sharedConfig = {
     bundle: true,
     platform: 'node',
     target: 'node22.19',
@@ -111,13 +112,16 @@ export async function buildBundles(opts = {}) {
     footer: { js: wsLicenseFooter },
   }
 
+  const esmBanner = {
+    js: "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);",
+  }
+
   await esbuild.build({
-    ...common,
+    ...sharedConfig,
+    entryPoints: [entry],
     outfile: esmPath,
     format: 'esm',
-    banner: {
-      js: "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);",
-    },
+    banner: esmBanner,
   })
 
   const esmText = fs.readFileSync(esmPath, 'utf8')
@@ -133,20 +137,36 @@ export async function buildBundles(opts = {}) {
   }
 
   await esbuild.build({
-    ...common,
+    ...sharedConfig,
+    entryPoints: [entry],
     outfile: cjsPath,
     format: 'cjs',
     logOverride: { 'empty-import-meta': 'silent' },
   })
 
+  await esbuild.build({
+    ...sharedConfig,
+    entryPoints: [apiEntry],
+    outfile: apiPath,
+    format: 'esm',
+    banner: esmBanner,
+  })
+
+  const apiText = fs.readFileSync(apiPath, 'utf8')
+  if (apiText.startsWith('#!')) {
+    throw new Error(`Bundle sanity check failed: ${apiPath} must not contain a shebang`)
+  }
+
   const esmBytes = fs.statSync(esmPath).size
   const cjsBytes = fs.statSync(cjsPath).size
+  const apiBytes = fs.statSync(apiPath).size
   if (!quiet) {
     console.log(`Built ${path.relative(root, esmPath)} (${esmBytes} bytes)`)
     console.log(`Built ${path.relative(root, cjsPath)} (${cjsBytes} bytes)`)
+    console.log(`Built ${path.relative(root, apiPath)} (${apiBytes} bytes)`)
   }
 
-  return { esmPath, cjsPath, esmBytes, cjsBytes, version, commit, buildTime }
+  return { esmPath, cjsPath, apiPath, esmBytes, cjsBytes, apiBytes, version, commit, buildTime }
 }
 
 function isMainModule() {

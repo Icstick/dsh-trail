@@ -3,6 +3,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createActions } from '../src/ui/session-actions.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
+import { visibleWidth } from '../src/ui/width.mjs'
 
 const ctxFor = ui => {
   const calls = { restored: 0, redraw: 0, notes: [] }
@@ -173,4 +176,37 @@ test('toast is used when provided and targetPane is captured before prompt RPC',
   assert.equal(toasts.length, 1)
   assert.equal(toasts[0].text, '已排队')
   assert.equal(toasts[0].opts.level, 'success')
+})
+
+test('Tier5 Finding 5: /mascot preview duo via createActions uses current palette, capability, and width', async () => {
+  const ui = { input: '/mascot preview duo', cursor: 19, completions: [], completionIndex: 0, steer: false, popupOverride: null }
+  const extra = { note: '', running: false, queueSize: 0 }
+  let currentTheme = createTheme('midnight', { capability: 'truecolor' })
+  let currentWidth = 40
+
+  const actions = createActions({
+    rpc: async () => ({}),
+    ui,
+    panes: [{ sessionId: 'session-1', extra, refreshQueue: async () => {} }],
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    noteTimer: () => {},
+    redraw: () => {},
+    restore: () => {},
+    openInPane: () => () => {},
+    getMascotMode: () => 'idle',
+    setMascotMode: () => 'idle',
+    getPalette: () => paletteOf(currentTheme, currentTheme.capability),
+    getCapability: () => currentTheme.capability,
+    getWidth: () => currentWidth,
+    get focus() { return 0 },
+    get state() { return {} },
+    get extra() { return extra },
+  })
+
+  await actions.submit()
+  assert.ok(Array.isArray(ui.popupOverride) && ui.popupOverride.length > 5)
+  assert.equal(ui.popupOverride.some(line => line.includes('\x1b[38;2;')), true, 'must include truecolor ANSI escapes')
+  for (const line of ui.popupOverride) {
+    assert.ok(visibleWidth(line) <= 40, `line exceeds width 40: ${visibleWidth(line)}`)
+  }
 })

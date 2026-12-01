@@ -6,6 +6,7 @@ import { cleanInline, firstLine, toolSummary, formatDuration } from '../render/t
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { S, HOURGLASS } from '../render/symbols.mjs'
 import { clipFlat, clipTo } from './width.mjs'
+import { artPackOf } from './art-pack.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from './background.mjs'
 
 /**
@@ -19,6 +20,8 @@ export function renderAssistantMarkdownLines(text, {
   streaming = false,
   syntaxHighlight = true,
   codeBlockPrefix = true,
+  codeBlockNumbers = false,
+  codeBlockCounter = null,
   osc8 = true,
 } = {}) {
   const pal = C ?? {}
@@ -30,6 +33,8 @@ export function renderAssistantMarkdownLines(text, {
     osc8,
     syntaxHighlight,
     codeBlockPrefix,
+    codeBlockNumbers,
+    codeBlockCounter,
   })
   const hasSgr = line => line.includes('\x1b[') && Boolean(pal.reset)
 
@@ -77,6 +82,7 @@ export function renderEvent(event, ctx) {
     approvalTools,
     syntaxHighlight = true,
     codeBlockPrefix = true,
+    codeBlockNumbers = false,
     osc8 = true,
   } = ctx
   const pal = palette ?? C ?? {}
@@ -85,6 +91,7 @@ export function renderEvent(event, ctx) {
   switch (event?.type) {
     case 'assistant/message': {
       const data = event.data ?? {}
+      const codeBlockCounter = { value: 0 }
       for (const block of data.message?.content ?? []) {
         if (block?.type === 'text' && block.text?.trim()) {
           renderAssistantMarkdownLines(block.text.trimEnd(), {
@@ -94,6 +101,8 @@ export function renderEvent(event, ctx) {
             streaming: false,
             syntaxHighlight,
             codeBlockPrefix,
+            codeBlockNumbers,
+            codeBlockCounter,
             osc8,
           })
         } else if (block?.type && block.type !== 'text' && block.type !== 'reasoning' && block.type !== 'tool-call') {
@@ -102,7 +111,9 @@ export function renderEvent(event, ctx) {
           const detail = attachmentMode === 'full'
             ? ' \u00b7 ' + clipFlat(JSON.stringify(block), Math.max(16, safeWidth - 10))
             : ''
-          push('  \ud83d\udcce ' + typeLabel + detail, pal.dim)
+          const pack = artPackOf(pal)
+          const attPrefix = pack === 'engineering' ? '  [att] ' : (pack === 'atelier' ? '  \u25c7 ' : '  \ud83d\udcce ')
+          push(attPrefix + typeLabel + detail, pal.dim)
         } else if (block?.type === 'reasoning' && block.text?.trim()) {
           const mode = level('reasoning')
           if (mode === 'hidden') continue
@@ -179,17 +190,20 @@ export function renderEvent(event, ctx) {
       const startedAt = message.toolCallId ? state.toolStarted.get(message.toolCallId) : undefined
       const ms = typeof startedAt === 'number' && typeof event.time === 'number' ? event.time - startedAt : null
       const took = ms === null ? '' : '  ' + formatDuration(ms)
+      const trBranch = artPackOf(pal) === 'engineering'
+        ? '  \u2514 '
+        : (artPackOf(pal) === 'atelier' ? '  \u2570\u2500 ' : '  \u21b3 ')
       if (mode === 'collapsed') {
         if (!state.collapsedHintShown) {
           const count = text.trimEnd().split('\n').length
-          push('  \u21b3 ' + count + ' 行结果已折叠（/details toolResult summary 展开）' + took, pal.dim)
+          push(trBranch + count + ' 行结果已折叠（/details toolResult summary 展开）' + took, pal.dim)
           state.collapsedHintShown = true
         }
         break
       }
       state.collapsedHintShown = false
       if (mode === 'summary') {
-        push('  \u21b3 ' + firstLine(text) + took, color)
+        push(trBranch + firstLine(text) + took, color)
       } else {
         const all = text.trimEnd().split('\n')
         const shown = all.slice(0, 40)

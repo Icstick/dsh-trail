@@ -19,6 +19,7 @@ base = "http://127.0.0.1:3080"
 # 主题与界面：midnight / nord-mist / catppuccin-mocha / paper-light / violet-frost / mono
 # theme = "midnight"
 # theme = { preset = "midnight", user = "36", tool = "33" }
+# artPack = "default"          # 视觉风格：default / engineering / atelier
 # colorMode = "auto"           # auto / truecolor / 256 / 16 / none
 # syntaxHighlight = true       # 代码块语法高亮
 # codeBlockPrefix = true       # 代码块左侧竖线（false 方便直接框选复制）
@@ -31,6 +32,9 @@ base = "http://127.0.0.1:3080"
 # 分屏：splitKeys = "tmux" (Ctrl+B) | "alt"；orientation = "vertical" | "horizontal"
 # splitKeys = "tmux"
 # orientation = "vertical"
+
+# MCP Server 权限边界：read-only（默认，写操作需确认）| allow-prompt-and-readwrite（放行写操作）
+# mcpPermission = "read-only"
 
 # 自定义键位（设为 null / false 解绑）
 # [keybindings]

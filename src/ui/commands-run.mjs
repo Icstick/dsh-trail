@@ -2,12 +2,12 @@
 import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipWithEllipsis, visibleWidth } from './width.mjs'
-import { runViewCommand, extractCodeBlocks } from './cmd-view.mjs'
+import { runViewCommand, extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks } from './cmd-view.mjs'
 import { runWorkspace } from './cmd-workspace.mjs'
 import { runQueue } from './cmd-queue.mjs'
 import { runSessionCommand } from './cmd-session.mjs'
 
-export { extractCodeBlocks }
+export { extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks }
 
 export function formatNoteError(prefix, error, maxCols = 60) {
   const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')

@@ -1,5 +1,7 @@
 // OSC 52 puts text on the clipboard from inside the terminal: no dependency, no
 // X11, and it works over ssh -- which is the point for a client like this one.
+import { spawnSync } from 'node:child_process'
+import process from 'node:process'
 
 /** Terminals cap the payload; past this the sequence is likely dropped. */
 export const MAX_OSC52_BYTES = 48 * 1024
@@ -207,4 +209,100 @@ export function copyText(text, options = {}) {
     return { ok: false, reason: 'write-failed' }
   }
   return { ok: true, bytes }
+}
+
+const defaultRunClipboard = (cmd, args, input) => spawnSync(cmd, args, {
+  input,
+  encoding: 'utf8',
+  stdio: ['pipe', 'ignore', 'ignore'],
+  windowsHide: true,
+  timeout: 4000,
+})
+
+const systemClipboardCandidates = (platform, env) => {
+  if (platform === 'win32') {
+    const psScript = '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t'
+    return [
+      ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript]],
+      ['pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript]],
+    ]
+  }
+  if (platform === 'darwin') {
+    return [['pbcopy', []]]
+  }
+  if (env?.WAYLAND_DISPLAY) {
+    return [
+      ['wl-copy', []],
+      ['xclip', ['-selection', 'clipboard']],
+      ['xsel', ['--clipboard', '--input']],
+    ]
+  }
+  return [
+    ['xclip', ['-selection', 'clipboard']],
+    ['xsel', ['--clipboard', '--input']],
+    ['wl-copy', []],
+  ]
+}
+
+/**
+ * Copy text using the host OS native clipboard tool (Windows PowerShell UTF-8,
+ * macOS pbcopy, Linux wl-copy/xclip/xsel).
+ * @returns {{ ok: true, bytes: number, channel: 'system', tool: string } | { ok: false, reason: string, bytes?: number }}
+ */
+export function copySystemClipboard(text, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const value = stripClipboardControls(toText(text))
+  if (value.trim() === '') return { ok: false, reason: 'empty' }
+  const bytes = Buffer.byteLength(value, 'utf8')
+  const run = typeof opts.exec === 'function'
+    ? opts.exec
+    : (typeof opts.runClipboard === 'function' ? opts.runClipboard : defaultRunClipboard)
+  const platform = opts.platform ?? process.platform
+  const env = opts.env ?? process.env
+  const candidates = systemClipboardCandidates(platform, env)
+
+  for (const [cmd, args] of candidates) {
+    try {
+      const res = run(cmd, args, value)
+      if (res && !res.error && res.status === 0) {
+        return { ok: true, bytes, channel: 'system', tool: cmd }
+      }
+    } catch {
+      // Try next clipboard backend
+    }
+  }
+  return { ok: false, reason: 'unavailable', bytes }
+}
+
+/**
+ * Copy via OSC52 when available and within byte limit, falling back to native
+ * system clipboard on overload, write failure, or explicit OSC52 unavailability.
+ */
+export function copyWithFallback(text, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {}
+  const value = stripClipboardControls(toText(text))
+  if (value.trim() === '') return { ok: false, reason: 'empty' }
+
+  const allowOsc52 = opts.osc52Available !== undefined
+    ? Boolean(opts.osc52Available)
+    : (typeof opts.write === 'function' || opts.stream?.isTTY !== false)
+
+  let osc = null
+  if (allowOsc52) {
+    osc = copyText(text, { write: opts.write, limit: opts.limit })
+    if (osc.ok) return { ok: true, bytes: osc.bytes, channel: 'osc52' }
+    if (osc.reason === 'empty') return { ok: false, reason: 'empty' }
+  }
+
+  const sys = copySystemClipboard(text, opts)
+  if (sys.ok) return { ok: true, bytes: sys.bytes, channel: 'system', tool: sys.tool }
+  if (osc?.reason === 'too-long') {
+    return { ok: false, reason: 'too-long', bytes: osc.bytes, channel: 'none' }
+  }
+  return {
+    ok: false,
+    reason: sys.reason ?? osc?.reason ?? 'write-failed',
+    bytes: sys.bytes ?? osc?.bytes,
+    channel: 'none',
+  }
 }

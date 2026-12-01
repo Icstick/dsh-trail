@@ -2,14 +2,79 @@
 // tail and the full-screen view so both show the same thing.
 import { renderUserText } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { firstLine } from '../render/text-utils.mjs'
+import { firstLine, formatDuration } from '../render/text-utils.mjs'
 import { S } from '../render/symbols.mjs'
 import { paletteOf } from './palette.mjs'
+import { artPackOf } from './art-pack.mjs'
 import { CATEGORIES, DEFAULTS } from './detail.mjs'
 import { renderEvent, renderAssistantMarkdownLines } from './render-events.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from './background.mjs'
-import { breakpoint } from './responsive.mjs'
-import { visibleWidth, clipTo, clipFlat, clipTailTo, padTo } from './width.mjs'
+import { breakpoint, isCompact } from './responsive.mjs'
+import { visibleWidth, clipTo, clipFlat, clipTailTo, padTo, highlightAnsi, stripAnsi } from './width.mjs'
+
+const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+
+export function resolveContextPressure(state) {
+  const pressure = state?.projections?.contextPressure
+  if (!pressure || typeof pressure !== 'object') return null
+  const contextWindow = pressure.contextWindow
+  const projectedTokens = pressure.projectedTokens
+  if (
+    !isFiniteNumber(contextWindow) || contextWindow <= 0
+    || !isFiniteNumber(projectedTokens) || projectedTokens < 0
+  ) {
+    return null
+  }
+  const percent = Math.max(0, Math.round((projectedTokens / contextWindow) * 100))
+  const highWatermark = percent >= 90 ? 'critical' : percent >= 85 ? 'warn' : 'normal'
+  return { projectedTokens, contextWindow, percent, highWatermark }
+}
+
+export function resolveTimingStats(state, extra = {}, now = Date.now()) {
+  const clockNow = isFiniteNumber(now) ? now : Date.now()
+  if (extra?.running) {
+    let minActiveStart = null
+    let activeChars = 0
+    let activeUpdatedAt = null
+    for (const [, entry] of state?.streaming ?? []) {
+      if (!entry || entry.done) continue
+      if (isFiniteNumber(entry.startedAt)) {
+        minActiveStart = minActiveStart === null ? entry.startedAt : Math.min(minActiveStart, entry.startedAt)
+      }
+      if (isFiniteNumber(entry.updatedAt)) {
+        activeUpdatedAt = activeUpdatedAt === null ? entry.updatedAt : Math.max(activeUpdatedAt, entry.updatedAt)
+      }
+      if (isFiniteNumber(entry.streamChars) && entry.streamChars > 0) {
+        activeChars += entry.streamChars
+      } else {
+        const txtLen = typeof entry.text === 'string' ? entry.text.length : 0
+        const rLen = typeof entry.reasoning === 'string' ? entry.reasoning.length : 0
+        activeChars += txtLen + rLen
+      }
+    }
+    const turnStart = isFiniteNumber(extra?.turnStartedAt) ? extra.turnStartedAt : minActiveStart
+    const turnEpochSkew = turnStart !== null && clockNow >= 1_000_000_000_000 && turnStart < 1_000_000_000_000
+    const elapsedMs = turnStart !== null && !turnEpochSkew ? Math.max(0, clockNow - turnStart) : null
+    const streamChars = isFiniteNumber(extra?.streamChars) && extra.streamChars > 0 ? extra.streamChars : activeChars
+    const streamStart = isFiniteNumber(extra?.streamStartedAt) ? extra.streamStartedAt : minActiveStart
+    const streamEpochSkew = streamStart !== null && clockNow >= 1_000_000_000_000 && streamStart < 1_000_000_000_000
+    const latestUpdate = Math.max(
+      clockNow,
+      isFiniteNumber(extra?.streamUpdatedAt) ? extra.streamUpdatedAt : clockNow,
+      activeUpdatedAt ?? clockNow,
+    )
+    const rateCps = streamChars > 0 && streamStart !== null && !streamEpochSkew
+      ? Math.round((streamChars * 1000) / Math.max(250, latestUpdate - streamStart))
+      : null
+    return { running: true, elapsedMs, rateCps, lastTurnDurationMs: null }
+  }
+  return {
+    running: false,
+    elapsedMs: null,
+    rateCps: isFiniteNumber(extra?.lastStreamRateCps) ? extra.lastStreamRateCps : null,
+    lastTurnDurationMs: isFiniteNumber(extra?.lastTurnDurationMs) ? extra.lastTurnDurationMs : null,
+  }
+}
 
 /** Keep the tail of a string within a display budget, never splitting a grapheme. */
 const tailOf = (text, budget) => clipTailTo(text, budget, '\u2026 ')
@@ -74,6 +139,9 @@ export function buildUnits(state, {
   anchor = null,
   syntaxHighlight = true,
   codeBlockPrefix = true,
+  codeBlockNumbers = false,
+  selectedCodeBlock = null,
+  searchQuery = '',
   osc8 = true,
   cache = null,
 } = {}) {
@@ -82,6 +150,7 @@ export function buildUnits(state, {
   const detailsSig = CATEGORIES.map(cat => cat + '=' + level(cat)).join('|')
     + '|sh=' + (syntaxHighlight !== false)
     + '|cbp=' + (codeBlockPrefix !== false)
+    + '|cbn=' + Boolean(codeBlockNumbers)
     + '|osc8=' + (osc8 !== false)
   const themeSig = Object.values(C).join('\u0001')
 
@@ -98,6 +167,7 @@ export function buildUnits(state, {
     approvalTools: new Map(),
     syntaxHighlight,
     codeBlockPrefix,
+    codeBlockNumbers: Boolean(codeBlockNumbers),
     osc8,
   }
 
@@ -150,13 +220,16 @@ export function buildUnits(state, {
       }
     } else if (userText) {
       push('', null)
+      const pack = artPackOf(C)
+      const rail = pack === 'engineering' ? '\u2503 ' : '\u258e '
       const bar = C.userBar || C.user
       const body = C.userText || C.user
+      const surf = pack === 'atelier' && C.reset ? (C.userSurface || '') : ''
       for (const line of userText.split('\n')) {
-        if (bar && body && bar !== body && C.reset) {
-          activeLines.push(bar + '\u258e ' + C.reset + body + line + C.reset)
+        if ((bar || surf) && body && (bar !== body || surf) && C.reset) {
+          activeLines.push(bar + rail + C.reset + surf + body + line + C.reset)
         } else {
-          push('\u258e ' + line, body)
+          push(rail + line, body)
         }
       }
       push('', null)
@@ -200,6 +273,7 @@ export function buildUnits(state, {
   const streamLines = []
   const streamMode = level('reasoning')
   const streamPush = (text, color) => streamLines.push(color ? color + text + C.reset : text)
+  const streamBlockCounter = { value: 0 }
   for (const [, entry] of state?.streaming ?? []) {
     if (entry.done) continue
     if (entry.text) {
@@ -212,6 +286,8 @@ export function buildUnits(state, {
           streaming: true,
           syntaxHighlight,
           codeBlockPrefix,
+          codeBlockNumbers: Boolean(codeBlockNumbers),
+          codeBlockCounter: streamBlockCounter,
           osc8,
         })
       }
@@ -236,6 +312,54 @@ export function buildUnits(state, {
       if (!folded.has(unit.id) || unit.lines.length === 0) continue
       unit.folded = true
       unit.lines = [C.dim + '  \u2934 已折叠 ' + unit.lines.length + ' 行（/unfold 展开）' + C.reset]
+    }
+  }
+
+  const trimmedQuery = typeof searchQuery === 'string' ? searchQuery.trim() : ''
+  if (trimmedQuery && C.reset) {
+    const hlCol = (C.selectionBg ? C.selectionBg + (C.selectionFg || C.bold || '') : '') || C.status || ''
+    if (hlCol) {
+      for (const unit of units) {
+        if (unit.folded || unit.lines.length === 0) continue
+        unit.lines = unit.lines.map(line => highlightAnsi(line, trimmedQuery, { highlight: hlCol, reset: C.reset }))
+      }
+    }
+  }
+
+  if (selectedCodeBlock && selectedCodeBlock.unitId) {
+    const targetUnit = units.find(entry => entry.id === selectedCodeBlock.unitId && !entry.folded && entry.lines.length > 0)
+    if (targetUnit) {
+      const targetIdx = selectedCodeBlock.blockIndex ?? selectedCodeBlock.index ?? 1
+      const headerRe = /^\s*\u2500\u2500\s+.+\s+\u2500\u2500\s*$/u
+      const numberedNeedle = '\u00b7 #' + targetIdx + ' \u2500\u2500'
+      let matchedLineIdx = -1
+      let hasNumbered = false
+      for (let i = 0; i < targetUnit.lines.length; i += 1) {
+        const plain = stripAnsi(targetUnit.lines[i])
+        if (!headerRe.test(plain)) continue
+        if (/\u00b7 #\d+ \u2500\u2500$/u.test(plain.trimEnd())) hasNumbered = true
+        if (plain.includes(numberedNeedle)) {
+          matchedLineIdx = i
+          break
+        }
+      }
+      if (matchedLineIdx < 0 && !codeBlockNumbers && !hasNumbered) {
+        let headerOrdinal = 0
+        for (let i = 0; i < targetUnit.lines.length; i += 1) {
+          const plain = stripAnsi(targetUnit.lines[i])
+          if (headerRe.test(plain)) {
+            headerOrdinal += 1
+            if (headerOrdinal === targetIdx) {
+              matchedLineIdx = i
+              break
+            }
+          }
+        }
+      }
+      if (matchedLineIdx >= 0) {
+        const badge = C.reset ? ((C.accent || C.bold || '') + ' [\u5df2\u9009]' + C.reset) : ' [\u5df2\u9009]'
+        targetUnit.lines[matchedLineIdx] = targetUnit.lines[matchedLineIdx] + badge
+      }
     }
   }
 
@@ -329,21 +453,48 @@ export function completionLines(ui, colorOrOpts = {}) {
   return out
 }
 
+const renderStatusBarGauge = (percent, cells, pack) => {
+  if (pack === 'engineering') {
+    const filled = Math.max(0, Math.min(cells, Math.round((Math.min(100, percent) / 100) * cells)))
+    return '[' + '\u2588'.repeat(filled) + '\u2591'.repeat(cells - filled) + ']'
+  }
+  if (pack === 'atelier') {
+    const clamped = Math.max(0, Math.min(100, percent))
+    const exact = (clamped / 100) * cells
+    const full = Math.floor(exact)
+    const hasMid = full < cells && (exact - full) >= 0.25 && clamped > 0 && clamped < 100
+    const empty = Math.max(0, cells - full - (hasMid ? 1 : 0))
+    return '\u2593'.repeat(full) + (hasMid ? '\u2592' : '') + '\u2591'.repeat(empty)
+  }
+  const filled = Math.max(0, Math.min(cells, Math.round((Math.min(100, percent) / 100) * cells)))
+  return '\u2593'.repeat(filled) + '\u2591'.repeat(cells - filled)
+}
+
 /**
  * Segmented status bar: identity left, running state right, optional palette capsules.
  * Guaranteed visibleWidth <= width whenever width > 0.
  */
 export function statusBar(state, extra = {}, width = 0, opts = {}) {
   const C = opts?.palette ?? null
+  const pack = artPackOf(C)
+  const compact = width > 0 && isCompact(width)
   const narrow = width > 0 && breakpoint(width) === 'narrow'
   const connected = Boolean(extra?.connected)
   const dotText = connected ? '\u25cf' : '\u25cb 重连中'
   const shortId = clipFlat(String(state?.header?.id ?? '').replace('session-', ''), 8)
+  const usePill = pack !== 'default' && !compact && (width === 0 || width >= 60)
 
-  const leftItems = [
-    { key: 'dot', text: dotText },
-    { key: 'id', text: shortId },
-  ]
+  const leftItems = usePill
+    ? [{
+        key: 'dotPill',
+        text: pack === 'engineering'
+          ? '[' + dotText + ' ' + shortId + ']'
+          : ' ' + dotText + ' ' + shortId + ' ',
+      }]
+    : [
+        { key: 'dot', text: dotText },
+        { key: 'id', text: shortId },
+      ]
   if (!narrow) {
     const selection = state?.projections?.modelSelection
     const model = selection?.next ?? selection?.lastUsed
@@ -352,28 +503,54 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
   }
 
   const rightItems = []
-  let ctxPercent = null
-  const pressure = state?.projections?.contextPressure
-  if (!narrow && pressure?.contextWindow && typeof pressure.projectedTokens === 'number') {
-    ctxPercent = Math.round((pressure.projectedTokens / pressure.contextWindow) * 100)
-    rightItems.push({ key: 'ctx', text: 'ctx ' + ctxPercent + '%' })
+  const ctxInfo = resolveContextPressure(state)
+  const ctxPercent = ctxInfo?.percent ?? null
+  if (ctxInfo !== null) {
+    if (!narrow) {
+      const barCells = width >= 90 ? 8 : 5
+      const miniBar = renderStatusBarGauge(ctxInfo.percent, barCells, pack)
+      const warn = ctxInfo.percent >= 85 ? '!' : ''
+      rightItems.push({ key: 'ctx', text: 'ctx ' + ctxInfo.percent + '% ' + miniBar + warn })
+    } else if (!compact) {
+      const warn = ctxInfo.percent >= 85 ? '!' : ''
+      rightItems.push({ key: 'ctx', text: 'ctx ' + ctxInfo.percent + '%' + warn })
+    } else if (ctxInfo.percent >= 90) {
+      rightItems.push({ key: 'ctx', text: 'ctx ' + ctxInfo.percent + '%!' })
+    }
   }
-  if (extra?.queueSize > 0) rightItems.push({ key: 'queue', text: '队列 ' + extra.queueSize })
-  if (extra?.running) rightItems.push({ key: 'run', text: '\u27f3 运行中' })
+  const timing = resolveTimingStats(state, extra, opts?.now ?? Date.now())
+  if (extra?.queueSize > 0) {
+    const qText = (pack === 'engineering' && !compact)
+      ? '[队列 ' + extra.queueSize + ']'
+      : (pack === 'atelier' && !compact ? ' \u25c8 队列 ' + extra.queueSize + ' ' : '队列 ' + extra.queueSize)
+    rightItems.push({ key: 'queue', text: qText })
+  }
+  if (extra?.running) {
+    if (!compact && timing.rateCps !== null) rightItems.push({ key: 'rate', text: timing.rateCps + 'c/s' })
+    if (!compact && timing.elapsedMs !== null) rightItems.push({ key: 'elapsed', text: formatDuration(timing.elapsedMs) })
+    const rText = (pack === 'engineering' && !compact)
+      ? '[\u27f3 运行中]'
+      : (pack === 'atelier' && !compact ? ' ' + S.reasoning + ' \u27f3 运行中 ' : '\u27f3 运行中')
+    rightItems.push({ key: 'run', text: rText })
+  } else if (!narrow && timing.lastTurnDurationMs !== null) {
+    rightItems.push({ key: 'dur', text: '耗时 ' + formatDuration(timing.lastTurnDurationMs) })
+  }
   if (extra?.note) rightItems.push({ key: 'note', text: clipFlat(extra.note, 40) })
 
-  const joinText = items => items.map(item => item.text).join(' \u00b7 ')
+  const sep = pack === 'engineering' && !compact ? ' \u2502 ' : ' \u00b7 '
+  const joinText = items => items.map(item => item.text).join(sep)
 
   if (!width) {
     const leftText = joinText(leftItems)
     const rightText = joinText(rightItems)
-    const plain = rightText ? leftText + ' \u00b7 ' + rightText : leftText
+    const plain = rightText ? leftText + sep + rightText : leftText
     if (!C?.reset) return plain
     const base = (C.statusBg || '') + (C.statusFg || '')
-    const dotCol = connected ? (C.success || '') : (C.warning || C.error || '')
-    const styledLeft = leftItems.map(it => (it.key === 'dot' && dotCol ? dotCol + it.text + C.reset + base : it.text)).join(' \u00b7 ')
-    const styledRight = rightItems.map(it => styleRight(it, C, base, ctxPercent)).join(' \u00b7 ')
-    return base + (styledRight ? styledLeft + ' \u00b7 ' + styledRight : styledLeft) + C.reset
+    const sepCol = pack === 'engineering' ? (C.border || C.dim || '') : ''
+    const styledSep = sepCol ? sepCol + sep + C.reset + base : sep
+    const styledLeft = leftItems.map(it => styleLeft(it, C, base, connected)).join(styledSep)
+    const styledRight = rightItems.map(it => styleRight(it, C, base, ctxPercent, pack)).join(styledSep)
+    return base + (styledRight ? styledLeft + styledSep + styledRight : styledLeft) + C.reset
   }
 
   let rightPlain = joinText(rightItems)
@@ -385,7 +562,7 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
   }
 
   const room = Math.max(4, width - visibleWidth(rightPlain) - (rightPlain ? 2 : 0))
-  while (leftItems.length > 2 && visibleWidth(joinText(leftItems)) > room) leftItems.pop()
+  while (leftItems.length > (usePill ? 1 : 2) && visibleWidth(joinText(leftItems)) > room) leftItems.pop()
   let leftPlain = joinText(leftItems)
   let leftTruncated = false
   if (visibleWidth(leftPlain) > room) {
@@ -406,22 +583,54 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
   if (!C?.reset) return combinedPlain
 
   const base = (C.statusBg || '') + (C.statusFg || '')
-  const dotCol = connected ? (C.success || '') : (C.warning || C.error || '')
+  const sepCol = pack === 'engineering' && !compact ? (C.border || C.dim || '') : ''
+  const styledSep = sepCol ? sepCol + sep + C.reset + base : sep
   const styledLeft = leftTruncated
     ? leftPlain
-    : leftItems.map(it => (it.key === 'dot' && dotCol ? dotCol + it.text + C.reset + base : it.text)).join(' \u00b7 ')
+    : leftItems.map(it => styleLeft(it, C, base, connected)).join(styledSep)
   const styledRight = rightTruncated
     ? rightPlain
-    : rightItems.map(it => styleRight(it, C, base, ctxPercent)).join(' \u00b7 ')
+    : rightItems.map(it => styleRight(it, C, base, ctxPercent, pack)).join(styledSep)
   return base + styledLeft + ' '.repeat(gap) + styledRight + C.reset
 }
 
-function styleRight(item, C, base, ctxPercent) {
+function styleLeft(item, C, base, connected) {
   if (!C?.reset) return item.text
-  if (item.key === 'run' && C.accent) return C.accent + item.text + C.reset + base
-  if (item.key === 'queue' && C.statusPillBg) return C.statusPillBg + item.text + C.reset + base
+  const dotCol = connected ? (C.success || '') : (C.warning || C.error || '')
+  if (item.key === 'dotPill') {
+    const pillBg = C.statusPillBg || ''
+    const fg = dotCol || C.statusFg || ''
+    return (pillBg || fg) ? pillBg + fg + item.text + C.reset + base : item.text
+  }
+  if (item.key === 'dot' && dotCol) return dotCol + item.text + C.reset + base
+  return item.text
+}
+
+function styleRight(item, C, base, ctxPercent, pack = 'default') {
+  if (!C?.reset) return item.text
+  if (item.key === 'run') {
+    if (pack !== 'default') {
+      const col = (C.statusPillBg || '') + (C.accent || '')
+      if (col) return col + item.text + C.reset + base
+    } else if (C.accent) {
+      return C.accent + item.text + C.reset + base
+    }
+  }
+  if (item.key === 'queue') {
+    if (pack !== 'default') {
+      const col = (C.statusPillBg || '') + (C.steerAccent || C.warning || '')
+      if (col) return col + item.text + C.reset + base
+    } else if (C.statusPillBg) {
+      return C.statusPillBg + item.text + C.reset + base
+    }
+  }
+  if (item.key === 'rate' && C.info) return C.info + item.text + C.reset + base
+  if ((item.key === 'rate' || item.key === 'elapsed' || item.key === 'dur') && C.dim) {
+    return C.dim + item.text + C.reset + base
+  }
   if (item.key === 'ctx') {
-    const col = ctxPercent >= 90 ? (C.error || '') : ctxPercent >= 70 ? (C.warning || '') : (C.dim || '')
+    const lowCol = pack !== 'default' ? (C.accent || C.dim || '') : (C.dim || '')
+    const col = ctxPercent >= 90 ? (C.error || '') : ctxPercent >= 70 ? (C.warning || '') : lowCol
     if (col) return col + item.text + C.reset + base
   }
   return item.text

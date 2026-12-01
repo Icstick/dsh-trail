@@ -13,6 +13,7 @@ import {
   clipFlat,
   clipTailTo,
   padTo,
+  highlightAnsi,
 } from '../src/ui/width.mjs'
 
 test('ascii is one cell', () => {
@@ -169,4 +170,25 @@ test('clipWithEllipsis, clipFlat, clipTailTo, and padTo handle CJK and ANSI', ()
   assert.equal(visibleWidth(padTo('\x1b[32m你\x1b[0m', 5, 'right')), 5)
   assert.equal(padTo('你好世界', 4), '你好')
   assert.equal(padTo('hi', 0), '')
+})
+
+test('highlightAnsi preserves SGR background/foreground, OSC 8 links, visibleWidth, and NO_COLOR safety', () => {
+  const styled = '\x1b[48;2;10;20;30m\x1b[32mconst\x1b[0m\x1b[48;2;10;20;30m route = "路由"\x1b[0m'
+  const hl = highlightAnsi(styled, 'ROUTE', { highlight: '\x1b[43;30m', reset: '\x1b[0m' })
+  assert.equal(stripAnsi(hl), stripAnsi(styled))
+  assert.equal(visibleWidth(hl), visibleWidth(styled))
+  assert.ok(hl.includes('\x1b[43;30mroute\x1b[0m\x1b[48;2;10;20;30m'), 'restores background after match: ' + JSON.stringify(hl))
+
+  const cjk = highlightAnsi('  已定位到路由关键词', '路由', { highlight: '\x1b[7m', reset: '\x1b[0m' })
+  assert.ok(cjk.includes('\x1b[7m路由\x1b[0m'))
+  assert.equal(visibleWidth(cjk), visibleWidth('  已定位到路由关键词'))
+
+  const linked = '\x1b]8;;https://example.com\x07open docs\x1b]8;;\x07'
+  const hlLink = highlightAnsi(linked, 'docs', { highlight: '\x1b[7m', reset: '\x1b[0m' })
+  assert.ok(hlLink.includes('\x1b]8;;https://example.com\x07open \x1b[7mdocs\x1b[0m\x1b]8;;\x07'))
+
+  // Regex metacharacters and NO_COLOR (empty highlight)
+  const meta = highlightAnsi('foo.bar[0]', '.bar[0]', { highlight: '\x1b[7m', reset: '\x1b[0m' })
+  assert.ok(meta.includes('\x1b[7m.bar[0]\x1b[0m'))
+  assert.equal(highlightAnsi('plain text', 'plain', { highlight: '', reset: '' }), 'plain text')
 })

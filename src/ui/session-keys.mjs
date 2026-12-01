@@ -20,7 +20,7 @@ export function attachKeys(ctx, input = process.stdin) {
   const {
     layout, ui, details, bottom, config = {}, keymap,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
-    submit, cancel, scrollBy, moveAnchor, toast, onExit,
+    submit, cancel, scrollBy, moveAnchor, jumpSearch, cycleCodeBlock, toast, onExit,
   } = ctx
 
   const scheduleRedraw = () => {
@@ -124,6 +124,14 @@ export function attachKeys(ctx, input = process.stdin) {
           if (typeof layout.swapPanes === 'function') layout.swapPanes()
         } else if (key === 'n') {
           if (typeof layout.openSplitNew === 'function') void layout.openSplitNew()
+        } else if (key === '<') {
+          layout.adjustSplitRatio?.(-0.05)
+        } else if (key === '>') {
+          layout.adjustSplitRatio?.(0.05)
+        } else if (key === '=') {
+          layout.resetSplitRatio?.()
+        } else if (key === 'r') {
+          if (typeof layout.openRecentSwitcher === 'function') void layout.openRecentSwitcher()
         } else if (key === 'x') {
           if (layout.panes.length <= 1) {
             showNote('只剩一格了', 'warn')
@@ -135,6 +143,10 @@ export function attachKeys(ctx, input = process.stdin) {
             layout.extra = layout.panes[layout.focus].extra
             ui.input = ''
             ui.cursor = 0
+            ui.selectedCodeBlock = null
+            if (ui.search && layout.panes[layout.focus]?.sessionId !== ui.search.sessionId) {
+              ui.search = null
+            }
             stateFlags.needsCompletionRefresh = true
             if (layout.panes.length === 1) layout.split = false
           }
@@ -242,10 +254,21 @@ export function attachKeys(ctx, input = process.stdin) {
         }
         if (ui.popupOverride) { ui.popupOverride = null; scheduleRedraw(); continue }
         if (ui.completions?.length > 0) { ui.completions = []; ui.completionIndex = 0; scheduleRedraw(); continue }
+        if (ui.search) { ui.search = null; scheduleRedraw(); continue }
         // The anchor is the last thing Esc gives up: a panel or a completion list
         // on top of it should close first.
-        if (ui.anchor) { ui.anchor = null; scheduleRedraw(); continue }
+        if (ui.anchor) { ui.anchor = null; ui.selectedCodeBlock = null; scheduleRedraw(); continue }
         if (ui.steer) { ui.steer = false; scheduleRedraw() }
+        continue
+      }
+      if (key === '\u001bc') {
+        cycleCodeBlock?.(1)
+        scheduleRedraw()
+        continue
+      }
+      if ((key === '\u0007' || key === '\u001bg') && ui.search?.matches?.length > 0) {
+        jumpSearch?.(1)
+        scheduleRedraw()
         continue
       }
       const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
@@ -274,6 +297,11 @@ export function attachKeys(ctx, input = process.stdin) {
         const moved = moveAnchor?.(view.action === 'unit:prev' ? -1 : 1)
         if (moved) showNote('选中 ' + moved + '（/fold 折叠 · Esc 取消）', 'info')
         else showNote('没有可选的内容', 'info')
+        scheduleRedraw()
+        continue
+      }
+      if (view?.action === 'search:next' || view?.action === 'search:prev') {
+        jumpSearch?.(view.action === 'search:prev' ? -1 : 1)
         scheduleRedraw()
         continue
       }

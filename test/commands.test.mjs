@@ -133,5 +133,15 @@ test('subcommand and argument completions work for /theme, /border, /split, /wor
 
   const expItems = completionFor('/export ', { sessionId: 'session-12345678' })
   assert.ok(expItems.some(i => i.text === 'dsh-session-12345678.md'))
+  assert.ok(expItems.some(i => i.text === 'dsh-session-12345678.html'))
+  assert.ok(expItems.some(i => i.text === 'dsh-session-12345678.json'))
+  assert.ok(expItems.some(i => i.text === '--format'))
   assert.ok(expItems.some(i => i.text === '--tools'))
+  assert.deepEqual(texts(completionFor('/export --format ')), ['md', 'html', 'json'])
+  assert.deepEqual(texts(completionFor('/export --format h')), ['html'])
+
+  assert.deepEqual(texts(completionFor('/mascot ')), ['auto', 'idle', 'slacking', 'working', 'duo', 'list', 'preview'])
+  assert.deepEqual(texts(completionFor('/mascot s')), ['slacking'])
+  assert.deepEqual(texts(completionFor('/find --')), ['--next', '--prev'])
+  assert.deepEqual(texts(completionFor('/rec')), ['/recent'])
 })

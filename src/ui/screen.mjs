@@ -3,11 +3,65 @@ import process from 'node:process'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { wrap, visibleWidth, clipTo, clipWithEllipsis, padTo, stripAnsi, charWidth } from './width.mjs'
 import { paletteOf } from './palette.mjs'
+import { artPackOf } from './art-pack.mjs'
 
 const ESC = '\x1b['
 const RESET = ESC + '0m'
 const HOME = ESC + 'H'
 const CLEAR_LINE = ESC + 'K'
+
+export const MIN_VERTICAL_PANE_WIDTH = 20
+export const MIN_HORIZONTAL_PANE_HEIGHT = 4
+export const DEFAULT_SPLIT_RATIO = 0.5
+export const SPLIT_RATIO_STEP = 0.05
+
+export function clampSplitRatio(ratio, avail, minSize) {
+  const r = Number.isFinite(ratio) ? ratio : DEFAULT_SPLIT_RATIO
+  const clampedBase = Math.max(0.1, Math.min(0.9, r))
+  if (!Number.isFinite(avail) || avail <= 0 || !Number.isFinite(minSize) || minSize <= 0) {
+    return clampedBase
+  }
+  if (avail <= minSize * 2) return DEFAULT_SPLIT_RATIO
+  const minR = minSize / avail
+  const maxR = (avail - minSize) / avail
+  return Math.max(minR, Math.min(maxR, clampedBase))
+}
+
+export function computeVerticalPaneWidths(innerCols, count = 2, splitRatio = DEFAULT_SPLIT_RATIO) {
+  if (count <= 1) return [Math.max(1, innerCols)]
+  const sepCols = (count - 1) * 3
+  const avail = Math.max(count, innerCols - sepCols)
+  if (count !== 2) {
+    const each = Math.max(1, Math.floor(avail / count))
+    return Array.from({ length: count }, () => each)
+  }
+  const minW = avail >= count * MIN_VERTICAL_PANE_WIDTH
+    ? MIN_VERTICAL_PANE_WIDTH
+    : Math.max(1, Math.floor(avail / count))
+  const ratio = clampSplitRatio(splitRatio, avail, minW)
+  const rawW0 = Math.floor(avail * ratio)
+  const w0 = Math.max(minW, Math.min(avail - minW, rawW0))
+  const w1 = Math.max(minW, avail - w0)
+  return [w0, w1]
+}
+
+export function computeHorizontalPaneHeights(bodyRows, count = 2, splitRatio = DEFAULT_SPLIT_RATIO) {
+  if (count <= 1) return [Math.max(1, bodyRows)]
+  const room = Math.max(count, bodyRows - (count - 1))
+  if (count !== 2) {
+    const base = Math.floor(room / count)
+    const spare = room - base * count
+    return Array.from({ length: count }, (_, idx) => Math.max(1, base + (idx < spare ? 1 : 0)))
+  }
+  const minH = room >= count * MIN_HORIZONTAL_PANE_HEIGHT
+    ? MIN_HORIZONTAL_PANE_HEIGHT
+    : Math.max(1, Math.floor(room / count))
+  const ratio = clampSplitRatio(splitRatio, room, minH)
+  const rawH0 = Math.round(room * ratio)
+  const h0 = Math.max(minH, Math.min(room - minH, rawH0))
+  const h1 = Math.max(minH, room - h0)
+  return [h0, h1]
+}
 
 const cleanTitleText = title =>
   stripTerminalControls(title ?? '', { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
@@ -46,12 +100,19 @@ const canDrawOuterBorder = (frame, columns, rows) =>
   Boolean(frame?.outerBorder) && columns >= 30 && rows >= 8
 
 const buildOuterTopLine = (columns, frame, pal, sgrReset) => {
+  const pack = artPackOf(pal)
   const borderCol = pal.border || pal.dim || ''
   const titleCol = pal.heading || pal.accent || pal.bold || ''
-  const dimCol = pal.dim || ''
+  const dimCol = pack === 'atelier' ? (pal.accent || pal.dim || '') : (pal.dim || '')
   const innerTop = Math.max(2, columns - 2)
-  const title = cleanTitleText(frame?.outerTitle || 'dsh-trail')
-  const badge = cleanTitleText(frame?.outerBadge || '')
+  const rawTitle = cleanTitleText(frame?.outerTitle || 'dsh-trail')
+  const rawBadge = cleanTitleText(frame?.outerBadge || '')
+  const title = pack === 'atelier' && rawTitle ? '\u2726\uFE0E ' + rawTitle : rawTitle
+  const badge = pack === 'engineering' && rawBadge
+    ? '[' + rawBadge + ']'
+    : (pack === 'atelier' && rawBadge ? '\u25c8 ' + rawBadge : rawBadge)
+  const tl = pack === 'engineering' ? '\u250c' : '\u256d'
+  const tr = pack === 'engineering' ? '\u2510' : '\u256e'
 
   if (title && badge && innerTop >= 14) {
     const maxBadge = Math.max(1, Math.floor(innerTop * 0.45))
@@ -61,44 +122,51 @@ const buildOuterTopLine = (columns, frame, pal, sgrReset) => {
     if (titleAvail >= 2) {
       const titleStr = clipTo(title, titleAvail, { ellipsis: '\u2026' })
       const gap = Math.max(1, innerTop - 6 - visibleWidth(titleStr) - badgeW)
-      return borderCol + '\u256d\u2500 ' + sgrReset
+      return borderCol + tl + '\u2500 ' + sgrReset
         + titleCol + titleStr + sgrReset
         + borderCol + ' ' + '\u2500'.repeat(gap) + ' ' + sgrReset
         + dimCol + badgeStr + sgrReset
-        + borderCol + ' \u2500\u256e' + sgrReset
+        + borderCol + ' \u2500' + tr + sgrReset
     }
   }
   if (title && innerTop >= 6) {
     const titleStr = clipTo(title, innerTop - 4, { ellipsis: '\u2026' })
     const fill = Math.max(1, innerTop - 3 - visibleWidth(titleStr))
-    return borderCol + '\u256d\u2500 ' + sgrReset
+    return borderCol + tl + '\u2500 ' + sgrReset
       + titleCol + titleStr + sgrReset
-      + borderCol + ' ' + '\u2500'.repeat(fill) + '\u256e' + sgrReset
+      + borderCol + ' ' + '\u2500'.repeat(fill) + tr + sgrReset
   }
-  return borderCol + '\u256d' + '\u2500'.repeat(innerTop) + '\u256e' + sgrReset
+  return borderCol + tl + '\u2500'.repeat(innerTop) + tr + sgrReset
 }
 
 const buildOuterBottomLine = (columns, frame, pal, sgrReset) => {
+  const pack = artPackOf(pal)
   const borderCol = pal.border || pal.dim || ''
   const dimCol = pal.dim || ''
   const innerBot = Math.max(2, columns - 2)
-  const footer = cleanTitleText(frame?.outerFooter || '')
+  const rawFooter = cleanTitleText(frame?.outerFooter || '')
+  const footer = pack === 'atelier' && rawFooter ? '\u25c7 ' + rawFooter : rawFooter
+  const bl = pack === 'engineering' ? '\u2514' : '\u2570'
+  const br = pack === 'engineering' ? '\u2518' : '\u256f'
   if (footer && innerBot >= 10) {
     const footStr = clipTo(footer, innerBot - 4, { ellipsis: '\u2026' })
     const fill = Math.max(1, innerBot - 3 - visibleWidth(footStr))
-    return borderCol + '\u2570\u2500 ' + sgrReset
+    return borderCol + bl + '\u2500 ' + sgrReset
       + dimCol + footStr + sgrReset
-      + borderCol + ' ' + '\u2500'.repeat(fill) + '\u256f' + sgrReset
+      + borderCol + ' ' + '\u2500'.repeat(fill) + br + sgrReset
   }
-  return borderCol + '\u2570' + '\u2500'.repeat(innerBot) + '\u256f' + sgrReset
+  return borderCol + bl + '\u2500'.repeat(innerBot) + br + sgrReset
 }
 
-const formatPaneHeaderText = (pane, focused, maxW) => {
-  const dot = focused ? '\u25cf' : '\u25cb'
+const formatPaneHeaderText = (pane, focused, maxW, pack = 'default') => {
+  const dot = pack === 'engineering'
+    ? (focused ? '\u25a0' : '\u25a1')
+    : (pack === 'atelier' ? (focused ? '\u25c8' : '\u25c7') : (focused ? '\u25cf' : '\u25cb'))
   const rawSid = String(pane?.sessionId ?? pane?.id ?? '').replace(/^session-/, '')
   const shortSid = cleanTitleText(rawSid).slice(0, 8)
+  const sidPart = pack === 'engineering' && shortSid ? '[' + shortSid + ']' : shortSid
   const title = cleanTitleText(pane?.title ?? '')
-  const parts = [shortSid, title].filter(Boolean).join(' \u00b7 ')
+  const parts = [sidPart, title].filter(Boolean).join(' \u00b7 ')
   const focusBadge = focused ? ' [\u7126\u70b9]' : ''
   const stateBadge = (pane?.hasPending ? ' !' : '') + (pane?.running ? ' \u27f3' : '')
   const tailBadge = focusBadge + stateBadge
@@ -172,19 +240,24 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   }
 
   if (!frame?.noRule) {
+    const pack = artPackOf(pal)
     const ruleStyle = pal.border || pal.dim || ''
+    const ruleChar = pack === 'atelier' ? '\u2504' : '\u2500'
     if (frame?.ruleLabel) {
-      const label = ' ' + cleanTitleText(frame.ruleLabel) + ' '
+      const cleanRule = cleanTitleText(frame.ruleLabel)
+      const label = pack === 'engineering'
+        ? ' [' + cleanRule + '] '
+        : (pack === 'atelier' ? ' \u2726\uFE0E ' + cleanRule + ' \u2726\uFE0E ' : ' ' + cleanRule + ' ')
       const clippedLabel = clipTo(label, Math.max(1, columns - 1))
       const labelW = visibleWidth(clippedLabel)
       const rightCount = Math.max(0, columns - 1 - labelW)
       const labelStyle = pal.steerAccent || pal.accent || pal.warning || ''
-      const ruleText = ruleStyle + '\u2500' + sgrReset
+      const ruleText = ruleStyle + ruleChar + sgrReset
         + labelStyle + clippedLabel + sgrReset
-        + ruleStyle + '\u2500'.repeat(rightCount) + sgrReset
+        + ruleStyle + ruleChar.repeat(rightCount) + sgrReset
       out += wrapRow(rowNum, ruleText, '', true)
     } else {
-      out += wrapRow(rowNum, ruleStyle + '\u2500'.repeat(columns) + sgrReset, '', true)
+      out += wrapRow(rowNum, ruleStyle + ruleChar.repeat(columns) + sgrReset, '', true)
     }
     rowNum += 1
   }
@@ -502,16 +575,28 @@ export class Screen {
     const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const count = panes.length
-    const cellWidth = Math.max(1, Math.floor((innerCols - (count - 1) * 3) / count))
+    const splitRatio = Number.isFinite(frame.splitRatio) ? frame.splitRatio : DEFAULT_SPLIT_RATIO
+    const widths = computeVerticalPaneWidths(innerCols, count, splitRatio)
+    const cellWidth = widths[0] ?? Math.max(1, Math.floor((innerCols - (count - 1) * 3) / count))
+    const paneBounds = []
+    let boundCol = 1 + colOffset
+    for (let i = 0; i < count; i += 1) {
+      const w = widths[i]
+      paneBounds.push({ index: i, startCol: boundCol, endCol: boundCol + w - 1, width: w })
+      boundCol += w + 3
+    }
+    const pack = artPackOf(pal)
     const hasHeader = bodyRows >= 2
     const paneBodyRows = hasHeader ? bodyRows - 1 : bodyRows
     const focusIndex = Math.max(0, Math.min(count - 1, frame.focusIndex ?? 0))
-    const divider = (pal.border || pal.dim || '') + ' \u2502 ' + sgrReset
+    const divGlyph = pack === 'atelier' ? '\u250a' : '\u2502'
+    const divider = (pal.border || pal.dim || '') + ' ' + divGlyph + ' ' + sgrReset
 
     const metrics = []
     const columns2d = panes.map((pane, index) => {
       const isLastPane = index === count - 1
-      const wrapW = isLastPane ? Math.max(1, cellWidth - 1) : cellWidth
+      const paneW = widths[index] ?? cellWidth
+      const wrapW = isLastPane ? Math.max(1, paneW - 1) : paneW
       const win = this.visibleWindow(
         pane.lines ?? [],
         wrapW,
@@ -540,6 +625,8 @@ export class Screen {
       orientation: 'vertical',
       paneCount: count,
       cellWidth,
+      paneBounds,
+      splitRatio,
       bodyStartRow: rowOffset + 1,
       bodyEndRow: rowOffset + bodyRows,
       stackedBounds: null,
@@ -555,14 +642,15 @@ export class Screen {
         }
         const focused = index === focusIndex
         const isLastPane = index === panes.length - 1
-        const maxHeaderW = isLastPane ? Math.max(1, cellWidth - 1) : cellWidth
-        const text = formatPaneHeaderText(pane, focused, maxHeaderW)
+        const paneW = widths[index] ?? cellWidth
+        const maxHeaderW = isLastPane ? Math.max(1, paneW - 1) : paneW
+        const text = formatPaneHeaderText(pane, focused, maxHeaderW, pack)
         const style = focused
-          ? (pal.accent || pal.borderFocus || pal.bold || '')
+          ? ((pack === 'engineering' ? (pal.statusBg || '') : '') + (pal.accent || pal.borderFocus || pal.bold || ''))
           : (pal.dim || pal.border || '')
-        const headerCell = isLastPane ? text : padTo(text, cellWidth)
+        const headerCell = isLastPane ? text : padTo(text, paneW)
         headerLine += style + headerCell + sgrReset
-        colPos += cellWidth
+        colPos += paneW
       })
       out += emitRow(rowNum, headerLine, '')
       rowNum += 1
@@ -574,15 +662,16 @@ export class Screen {
       columns2d.forEach((paneRows, index) => {
         const rawCell = paneRows[row] ?? ''
         const isLastPane = index === columns2d.length - 1
+        const paneW = widths[index] ?? cellWidth
         const cell = isLastPane
-          ? clipTo(rawCell, Math.max(1, cellWidth - 1))
-          : padTo(clipTo(rawCell, Math.max(1, cellWidth)), cellWidth)
+          ? clipTo(rawCell, Math.max(1, paneW - 1))
+          : padTo(clipTo(rawCell, Math.max(1, paneW)), paneW)
         if (index > 0) {
           rowOut += ESC + colPos + 'G' + closeCellEscapes(columns2d[index - 1][row] ?? '', sgrReset) + divider
           colPos += 3
         }
         rowOut += cell
-        colPos += cellWidth
+        colPos += paneW
       })
       const lastCell = columns2d[columns2d.length - 1]?.[row] ?? ''
       out += emitRow(rowNum, rowOut, lastCell)
@@ -610,8 +699,11 @@ export class Screen {
     const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
     const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
+    const pack = artPackOf(pal)
+    const stackedDiv = pack === 'engineering' ? '\u2501' : (pack === 'atelier' ? '\u2504' : '\u2500')
     const count = panes.length
     const separators = count - 1
+    const splitRatio = Number.isFinite(frame.splitRatio) ? frame.splitRatio : DEFAULT_SPLIT_RATIO
     const focusIndex = Math.max(0, Math.min(count - 1, frame.focusIndex ?? 0))
     const ruleStyle = pal.border || pal.dim || ''
     const showStackedHeaders = panes.some(p => p?.sessionId || p?.id || p?.title)
@@ -640,10 +732,7 @@ export class Screen {
         }
       })
     } else {
-      const room = bodyRows - separators
-      const base = Math.floor(room / count)
-      const spare = room - base * count
-      const heights = panes.map((_, index) => Math.max(1, base + (index < spare ? 1 : 0)))
+      const heights = computeHorizontalPaneHeights(bodyRows, count, splitRatio)
 
       panes.forEach((pane, index) => {
         const height = heights[index]
@@ -653,11 +742,12 @@ export class Screen {
         const paneStartRow = rowNum
 
         if (hasPaneHeader) {
-          const text = formatPaneHeaderText(pane, focused, innerCols)
+          const text = formatPaneHeaderText(pane, focused, innerCols, pack)
           const style = focused
-            ? (pal.accent || pal.borderFocus || pal.bold || '')
+            ? ((pack === 'engineering' ? (pal.statusBg || '') : '') + (pal.accent || pal.borderFocus || pal.bold || ''))
             : (pal.dim || pal.border || '')
-          out += emitRow(rowNum, style + text + sgrReset, '')
+          const headerText = pack === 'engineering' ? padTo(text, innerCols) : text
+          out += emitRow(rowNum, style + headerText + sgrReset, '')
           rowNum += 1
         }
 
@@ -677,7 +767,7 @@ export class Screen {
         }
         stackedBounds.push({ index, startRow: paneStartRow, endRow: rowNum - 1 })
         if (index < separators) {
-          out += emitRow(rowNum, ruleStyle + '\u2500'.repeat(innerCols) + sgrReset, '')
+          out += emitRow(rowNum, ruleStyle + stackedDiv.repeat(innerCols) + sgrReset, '')
           rowNum += 1
         }
       })
@@ -699,6 +789,8 @@ export class Screen {
       orientation: 'horizontal',
       paneCount: count,
       cellWidth: innerCols,
+      paneBounds: stackedBounds,
+      splitRatio,
       bodyStartRow: rowOffset + 1,
       bodyEndRow: rowOffset + bodyRows,
       stackedBounds,
@@ -756,6 +848,7 @@ export class Screen {
       orientation: 'single',
       paneCount: 1,
       cellWidth: bodyColumns,
+      paneBounds: [{ index: 0, startCol: 1 + colOffset, endCol: colOffset + bodyColumns, width: bodyColumns }],
       bodyStartRow: rowOffset + 1,
       bodyEndRow: rowOffset + bodyRows,
       stackedBounds: null,
@@ -805,21 +898,21 @@ function wrapLine(line, columns) {
   return pieces.map((piece, index) => (index === 0 ? piece : contPrefix + piece))
 }
 
-const GUTTER = new Set(['\u258e', '\u2502', '\u276f', '\u25b8'])
+const GUTTER = new Set(['\u258e', '\u2503', '\u2502', '\u276f', '\u25b8'])
 
 function leadingIndentInfo(text, columns) {
   const plain = stripAnsi(text)
   const maxIndent = Math.min(Math.floor(columns * 0.35), Math.max(0, columns - 12))
   if (maxIndent <= 0) return { indent: 0, contPrefix: '' }
 
-  // 1. User / quote vertical rail (▎ or ▎ ❯) -> keep continuous ▎ on wrapped rows.
-  const railMatch = /^(\s*)(\u258e)(\s*)(?:(\u276f)(\s*))?/u.exec(plain)
+  // 1. User / quote vertical rail (▎ or ┃ or ▎ ❯) -> keep continuous rail on wrapped rows.
+  const railMatch = /^(\s*)([\u258e\u2503])(\s*)(?:(\u276f)(\s*))?/u.exec(plain)
   if (railMatch) {
     const cells = visibleWidth(railMatch[0])
     const indent = Math.min(cells, maxIndent)
     const leadWidth = visibleWidth(railMatch[1])
     if (indent >= leadWidth + 2) {
-      const contPrefix = railMatch[1] + '\u258e' + ' '.repeat(indent - leadWidth - 1)
+      const contPrefix = railMatch[1] + railMatch[2] + ' '.repeat(indent - leadWidth - 1)
       return { indent, contPrefix }
     }
     return { indent, contPrefix: ' '.repeat(indent) }

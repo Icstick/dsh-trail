@@ -40,6 +40,8 @@ const NAMED = {
   end: '\u001b[F',
   pgup: '\u001b[5~',
   pgdn: '\u001b[6~',
+  f3: '\u001bOR',
+  'shift+f3': '\u001b[1;2R',
   'shift+enter': '\u001b[13;2u',
 }
 
@@ -128,6 +130,8 @@ export const DEFAULT_BINDINGS = {
   'input:backspace': { keys: ['backspace'], context: 'composer' },
   'unit:prev': { keys: ['ctrl+p'], context: 'view' },
   'unit:next': { keys: ['ctrl+n'], context: 'view' },
+  'search:next': { keys: ['f3'], context: 'view' },
+  'search:prev': { keys: ['shift+f3'], context: 'view' },
   'scroll:up': { keys: ['up', 'pgup'], context: 'view' },
   'scroll:down': { keys: ['down', 'pgdn'], context: 'view' },
   'scroll:top': { keys: ['home'], context: 'view' },

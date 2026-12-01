@@ -4,10 +4,34 @@
 import { visibleWidth, clipFlat, clipTo } from './width.mjs'
 import { breakpoint, sidePanelWidth } from './responsive.mjs'
 import { renderUserText, shortCwd } from '../render/text.mjs'
+import { formatDuration } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, parseWorkState } from './background.mjs'
+import { resolveContextPressure, resolveTimingStats } from './view.mjs'
+import { renderPixelSprite, MASCOT_POSES } from './ascii-art.mjs'
+import { artPackOf } from './art-pack.mjs'
 
-const bar = (percent, cells) => {
+const CHROMATIC_SGR_RE = /(?:^|\[|;)(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;|m|$)/
+const isMonoPal = pal => Boolean(
+  pal && !['user', 'assistant', 'tool', 'job', 'error', 'accent', 'heading', 'border'].some(
+    k => CHROMATIC_SGR_RE.test(String(pal[k] ?? '')),
+  ),
+)
+
+const bar = (percent, cells, pack = 'default') => {
+  if (pack === 'engineering') {
+    const track = Math.max(2, cells - 2)
+    const filled = Math.max(0, Math.min(track, Math.round((percent / 100) * track)))
+    return '[' + '\u2588'.repeat(filled) + '\u2591'.repeat(track - filled) + ']'
+  }
+  if (pack === 'atelier') {
+    const clamped = Math.max(0, Math.min(100, percent))
+    const exact = (clamped / 100) * cells
+    const full = Math.floor(exact)
+    const hasMid = full < cells && (exact - full) >= 0.25 && clamped > 0 && clamped < 100
+    const empty = Math.max(0, cells - full - (hasMid ? 1 : 0))
+    return '\u2593'.repeat(full) + (hasMid ? '\u2592' : '') + '\u2591'.repeat(empty)
+  }
   const filled = Math.max(0, Math.min(cells, Math.round((percent / 100) * cells)))
   return '\u2593'.repeat(filled) + '\u2591'.repeat(cells - filled)
 }
@@ -35,20 +59,45 @@ const extractLatestWorkState = events => {
 /**
  * @returns {{ body: string[], width: number } | null} null when there is no room
  */
-export function sidePanel(state, extra = {}, columns = 0, { palette = null, sidepanelWorkState = true, maxRows = 0 } = {}) {
+export function sidePanel(state, extra = {}, columns = 0, {
+  palette = null,
+  sidepanelWorkState = true,
+  maxRows = 0,
+  now = Date.now(),
+  mascotPose = null,
+  capability = null,
+} = {}) {
   if (breakpoint(columns) !== 'wide') return null
   const width = sidePanelWidth(columns)
   const inner = Math.max(8, width - 3)
   const C = palette && palette.reset ? palette : null
+  const pack = artPackOf(palette)
   const rows = []
 
   const heading = text => {
     if (rows.length > 0) rows.push('')
-    const title = clipFlat(text, inner)
+    if (pack === 'engineering') {
+      const cleanLabel = clipFlat(text, inner)
+      const rem = Math.max(0, inner - visibleWidth(cleanLabel) - 1)
+      if (C) {
+        const hCol = C.heading || C.bold || ''
+        const bCol = C.border || C.dim || ''
+        if (rem >= 2 && bCol && hCol) {
+          rows.push(hCol + cleanLabel + C.reset + bCol + ' ' + '\u2500'.repeat(rem) + C.reset)
+        } else {
+          rows.push(hCol + clipFlat(rem >= 2 ? cleanLabel + ' ' + '\u2500'.repeat(rem) : cleanLabel, inner) + C.reset)
+        }
+      } else {
+        rows.push(clipFlat(rem >= 2 ? cleanLabel + ' ' + '\u2500'.repeat(rem) : cleanLabel, inner))
+      }
+      return
+    }
+    const label = pack === 'atelier' ? '\u2726\uFE0E ' + text : text
+    const title = clipFlat(label, inner)
     rows.push(C ? (C.heading || C.bold || '') + title + C.reset : title)
   }
 
-  const field = (label, value) => {
+  const field = (label, value, valColor = null) => {
     const cleanLabel = clipFlat(label, Math.max(1, inner - 4))
     const prefix = '  ' + cleanLabel + ' '
     const budget = Math.max(1, inner - visibleWidth(prefix))
@@ -56,18 +105,19 @@ export function sidePanel(state, extra = {}, columns = 0, { palette = null, side
     const plain = clipTo(prefix + cleanVal, width - 2)
     if (C) {
       const labelCol = C.dim || ''
-      const valCol = C.assistantText || C.assistant || ''
+      const valCol = valColor || C.assistantText || C.assistant || ''
       rows.push((labelCol ? labelCol + prefix + C.reset : prefix) + (valCol ? valCol + cleanVal + C.reset : cleanVal))
     } else {
       rows.push(plain)
     }
   }
 
-  const pressure = state?.projections?.contextPressure
+  const ctxInfo = resolveContextPressure(state)
   heading('上下文')
-  if (pressure?.contextWindow && typeof pressure.projectedTokens === 'number') {
-    const percent = Math.round((pressure.projectedTokens / pressure.contextWindow) * 100)
-    const barText = bar(percent, Math.max(6, inner - 8)) + ' ' + percent + '%'
+  if (ctxInfo) {
+    const { percent, projectedTokens, contextWindow } = ctxInfo
+    const warn = percent >= 85 ? ' !' : ''
+    const barText = bar(percent, Math.max(6, inner - 8 - warn.length), pack) + ' ' + percent + '%' + warn
     const line = clipTo('  ' + barText, width - 2)
     if (C) {
       const col = percent >= 90 ? (C.error || '') : percent >= 70 ? (C.warning || '') : (C.accent || C.success || '')
@@ -75,7 +125,12 @@ export function sidePanel(state, extra = {}, columns = 0, { palette = null, side
     } else {
       rows.push(line)
     }
-    field('tokens', pressure.projectedTokens + ' / ' + pressure.contextWindow)
+    field('tokens', projectedTokens + ' / ' + contextWindow)
+    if (percent >= 85) {
+      const alertText = percent >= 90 ? '高水位 · 建议新开/压缩' : '接近上限'
+      const alertCol = percent >= 90 ? (C?.error || '') : (C?.warning || '')
+      field('alert', alertText, alertCol)
+    }
   } else {
     field('tokens', '?')
   }
@@ -88,11 +143,19 @@ export function sidePanel(state, extra = {}, columns = 0, { palette = null, side
   const usage = state?.projections?.tokenUsage
   if (usage?.outputTokens !== undefined) field('out', usage.outputTokens)
 
+  const timing = resolveTimingStats(state, extra, now)
   heading('会话')
   if (state?.header?.cwd) field('cwd', shortCwd(state.header.cwd))
   field('events', state?.events?.length ?? 0)
   field('preset', state?.header?.agentPreset ?? '?')
   if (extra?.queueSize) field('queue', extra.queueSize)
+  if (extra?.running) {
+    if (timing.elapsedMs !== null) field('elapsed', formatDuration(timing.elapsedMs))
+    if (timing.rateCps !== null) field('rate', timing.rateCps + ' c/s', C?.info || null)
+  } else if (timing.lastTurnDurationMs !== null) {
+    field('last', formatDuration(timing.lastTurnDurationMs))
+    if (timing.rateCps !== null) field('rate', timing.rateCps + ' c/s')
+  }
   if (state?.hasMore) field('history', '更多可加载')
 
   if (sidepanelWorkState !== false) {
@@ -101,6 +164,19 @@ export function sidePanel(state, extra = {}, columns = 0, { palette = null, side
       heading('当前进展')
       if (ws.goal) field('goal', ws.goal)
       if (ws.next) field('next', ws.next)
+    }
+  }
+
+  if (mascotPose && Object.hasOwn(MASCOT_POSES, mascotPose)) {
+    const poseSpec = MASCOT_POSES[mascotPose]
+    heading('看板娘')
+    field('mood', poseSpec.label)
+    if (maxRows === 0 || rows.length + 4 <= maxRows) {
+      const cap = C && !isMonoPal(C) ? (capability || 'truecolor') : 'none'
+      const miniRows = renderPixelSprite(poseSpec.compact, cap)
+      for (const r of miniRows) {
+        rows.push(clipTo('  ' + r, width - 2))
+      }
     }
   }
 
