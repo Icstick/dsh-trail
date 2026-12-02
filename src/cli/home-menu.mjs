@@ -799,7 +799,7 @@ export function renderHomeFrame({
   const inner = Math.max(1, boxWidth - 4)
 
   const pack = artPackOf(pal)
-  const headerTitle = `dsh-trail v${version || '0.2.0'}`
+  const headerTitle = `dsh-trail v${version || '0.3.0'}`
   const headerBadge = pack === 'engineering' ? breadcrumb.join(' \u2502 ') : breadcrumb.join(' ▸ ')
 
   // Status capsule lines (2 lines on normal screens, 1 line on short screens)

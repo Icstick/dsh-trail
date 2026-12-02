@@ -38,7 +38,9 @@ function listFilesExceptLocal(dir) {
 
 test('package.json satisfies standalone product distribution manifest contract', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.2.0')
+  // A published version is a plain semver triple; pinning the exact number here
+  // only meant every release had to edit this test too.
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/u, 'version is a release triple: ' + pkg.version)
   assert.equal(Object.hasOwn(pkg, 'private'), false)
   assert.equal(pkg.license, 'MIT')
   assert.equal(pkg.types, './types/index.d.ts')
