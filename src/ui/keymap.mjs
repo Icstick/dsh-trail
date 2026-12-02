@@ -49,10 +49,51 @@ const CTRL = Object.fromEntries(
   'abcdefghijklmnopqrstuvwxyz'.split('').map((letter, index) => ['ctrl+' + letter, String.fromCharCode(index + 1)]),
 )
 
-/** Normalize SS3/VT terminal variants (e.g. \x1bOA, \x1b[1~) to standard CSI sequences. */
+// The modifier field is omitted entirely when it is 1 (no modifiers): CSI 13 u.
+const KITTY_CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?(?::\d+)?u$/u
+
+/**
+ * Kitty `CSI u` codes translated back into the bytes the rest of the client
+ * already speaks. Once the protocol is pushed every modified key arrives this way,
+ * including Ctrl+C, so without this table the whole keymap would go dark.
+ *
+ * Modifier bits are 1-based in the protocol: subtract one to get shift/alt/ctrl.
+ */
+export function fromKittyKey(key) {
+  const match = KITTY_CSI_U_RE.exec(key)
+  if (!match) return key
+  const code = Number(match[1])
+  const mods = match[2] === undefined ? 0 : Number(match[2]) - 1
+  const shift = (mods & 1) !== 0
+  const alt = (mods & 2) !== 0
+  const ctrl = (mods & 4) !== 0
+
+  if (mods === 0) {
+    if (code === 13) return '\r'
+    if (code === 9) return '\t'
+    if (code === 27) return '\x1b'
+    if (code === 127) return '\u007f'
+    if (code >= 32 && code <= 126) return String.fromCharCode(code)
+    return key
+  }
+  // Ctrl chords become the control bytes the keymap already binds.
+  if (ctrl && !alt) {
+    if (code >= 97 && code <= 122) return String.fromCharCode(code - 96)
+    if (code >= 64 && code <= 95) return String.fromCharCode(code - 64)
+    return key
+  }
+  if (alt && !ctrl && !shift && code >= 32 && code <= 126) return '\x1b' + String.fromCharCode(code)
+  // Shift alone on a letter is just the capital; everything else (Shift+Enter,
+  // Shift+Tab, shifted punctuation) keeps its sequence so explicit bindings win.
+  if (shift && !alt && !ctrl && code >= 97 && code <= 122) return String.fromCharCode(code - 32)
+  return key
+}
+
+/** Normalize SS3/VT/kitty variants (e.g. \x1bOA, \x1b[1~, \x1b[97;5u). */
 export function normalizeKey(key) {
   if (typeof key !== 'string') return ''
-  return KEY_ALIASES.get(key) ?? key
+  const aliased = KEY_ALIASES.get(key) ?? key
+  return fromKittyKey(aliased)
 }
 
 /** Synchronously split a stdin chunk into escape sequences and grapheme tokens. */

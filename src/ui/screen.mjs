@@ -444,7 +444,10 @@ export class Screen {
     this.entered = true
     this.invalidate()
     // SGR mouse reporting so the wheel can scroll the viewport.
-    this.stream.write(ESC + '?1049h' + ESC + '?25l' + ESC + '2J' + ESC + '?1000h' + ESC + '?1006h' + ESC + '?2004h')
+    // `>1u` asks for the kitty keyboard protocol's "disambiguate" level: Shift+Enter
+    // becomes its own sequence instead of the same CR as Enter. Terminals that do
+    // not implement it ignore the push, so no probe is needed.
+    this.stream.write(ESC + '?1049h' + ESC + '?25l' + ESC + '2J' + ESC + '?1000h' + ESC + '?1006h' + ESC + '?2004h' + ESC + '>1u')
     const resize = () => { this.onResize?.() }
     process.stdout.on('resize', resize)
     this.disposeResize = () => process.stdout.off('resize', resize)
@@ -457,7 +460,7 @@ export class Screen {
     // A turn left running when the client quits must not leave the tab spinning.
     if (this.progressKey !== undefined && this.progressKey !== '0') this.setProgress(0)
     this.disposeResize?.()
-    this.stream.write(RESET + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '?25h' + ESC + '?1049l' + '\x1b]2;\x07')
+    this.stream.write(RESET + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '<u' + ESC + '?25h' + ESC + '?1049l' + '\x1b]2;\x07')
   }
 
   /**

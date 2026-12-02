@@ -145,3 +145,27 @@ test('normalizeKey maps SS3 and VT variants to CSI while preserving ctrl+j/ctrl+
   assert.equal(keymap.resolve('\u001bOA', 'view')?.action, 'scroll:up')
   assert.equal(keymap.resolve('\u001b[4~', 'view')?.action, 'scroll:bottom')
 })
+test('kitty CSI u codes come back as the bytes the keymap already binds', () => {
+  // once the protocol is pushed, Ctrl+C arrives as CSI 99;5u, not 0x03
+  assert.equal(normalizeKey('\u001b[99;5u'), '\u0003')
+  assert.equal(normalizeKey('\u001b[97;5u'), '\u0001')
+  assert.equal(normalizeKey('\u001b[115;5u'), '\u0013')
+  // Alt chords keep their ESC prefix
+  assert.equal(normalizeKey('\u001b[99;3u'), '\u001bc')
+  assert.equal(normalizeKey('\u001b[121;3u'), '\u001by')
+  // plain keys
+  assert.equal(normalizeKey('\u001b[13u'), '\r')
+  assert.equal(normalizeKey('\u001b[97u'), 'a')
+  // Shift+Enter keeps its sequence: that is what the newline binding matches
+  assert.equal(normalizeKey('\u001b[13;2u'), '\u001b[13;2u')
+  // Shift alone on a letter is the capital
+  assert.equal(normalizeKey('\u001b[97;2u'), 'A')
+})
+
+test('the default bindings still resolve after kitty translation', () => {
+  const map = createKeymap()
+  assert.equal(map.resolve(normalizeKey('\u001b[100;5u'), 'global')?.action, 'app:quit')
+  assert.equal(map.resolve(normalizeKey('\u001b[98;5u'), 'global')?.action, 'app:prefix')
+  assert.equal(map.resolve(normalizeKey('\u001b[13;2u'), 'composer')?.action, 'input:newline')
+  assert.equal(map.resolve(normalizeKey('\u001b[13u'), 'composer')?.action, 'input:submit')
+})
