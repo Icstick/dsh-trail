@@ -20,6 +20,8 @@ import {
 } from '../scripts/build-sea.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+const escapeRe = text => String(text).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
 function listFilesExceptLocal(dir) {
   const results = []
@@ -37,7 +39,7 @@ function listFilesExceptLocal(dir) {
 }
 
 test('package.json satisfies standalone product distribution manifest contract', () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  const pkg = MANIFEST
   // A published version is a plain semver triple; pinning the exact number here
   // only meant every release had to edit this test too.
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/u, 'version is a release triple: ' + pkg.version)
@@ -382,12 +384,15 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
 
     const ver = runBundle(['--version'])
     assert.equal(ver.status, 0, ver.stderr)
-    assert.match(ver.stdout, /0\.2\.0/)
+    // Compare against the manifest instead of a literal: pinning the number here
+    // made every release edit this file, and forgetting to is exactly how the tag
+    // got published with red CI.
+    assert.match(ver.stdout, new RegExp(escapeRe(MANIFEST.version)))
     assert.match(ver.stdout, /bundle/)
 
     const help = runBundle(['--help'])
     assert.equal(help.status, 0, help.stderr)
-    assert.match(help.stdout, /dsh-trail 0\.2\.0/)
+    assert.match(help.stdout, new RegExp('dsh-trail ' + escapeRe(MANIFEST.version)))
 
     const where = runBundle(['where'])
     assert.equal(where.status, 0, where.stderr)
