@@ -1,0 +1,65 @@
+name: CI
+
+# Every push to master and every pull request runs the offline unit suite on
+# both operating systems. The release workflow builds binaries; this one only
+# answers the question someone asks before merging: is the tree green?
+#
+# Tests run with DSH_HOME, the config file and the cache pointed at a temporary
+# directory, so a runner never reads a real profile or a real credential.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests (Windows, isolated state)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iso = Join-Path $env:RUNNER_TEMP 'test-iso'
+          New-Item -ItemType Directory -Path $iso -Force | Out-Null
+          $env:DSH_HOME = Join-Path $iso 'dsh-home'
+          $env:DSH_TRAIL_CONFIG = Join-Path $iso 'config.toml'
+          $env:DSH_TRAIL_CACHE = Join-Path $iso 'cache'
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Unit tests (POSIX, isolated state)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ISO="${{ runner.temp }}/test-iso"
+          mkdir -p "$ISO"
+          export DSH_HOME="$ISO/dsh-home"
+          export DSH_TRAIL_CONFIG="$ISO/config.toml"
+          export DSH_TRAIL_CACHE="$ISO/cache"
+          npm test
+
+      - name: Build bundles
+        run: npm run build
