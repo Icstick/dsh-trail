@@ -10,6 +10,7 @@
 | [../CHANGELOG.md](../CHANGELOG.md) | 各版本变更记录与发布说明 |
 | [state.md](state.md) | 当前实现现状：功能清单、模块结构、离线/集成测试覆盖与已知边界 |
 | [daemon-plan.md](daemon-plan.md) | `serve` 常驻缓存与多端设计：排他锁、`Named Pipe`/`UDS` + `nonce` 控制端点、流式缓存压缩与 `deploy/` 托管模板 |
+| [review-20261202-workbench-polish.md](review-20261202-workbench-polish.md) | `feat/workbench-polish` 的验收指引：六个 commit、一分钟自验三项、已知尾巴与合并命令 |
 | [gemini-blueprint-review-20261202.md](gemini-blueprint-review-20261202.md) | 对灯那边 Gemini 升级蓝图的核对：它读的是旧快照、哪些诊断仍成立、哪三条判断我用实测推翻、并进 backlog 的增量 |
 | [plan-20261202-backlog.md](plan-20261202-backlog.md) | 待做清单：底座（行差分 / 同步输出 / 动画时钟 / Kitty / OSC 11）、美术规则与四处动效、文件与 git 面板三期、债与排序 |
 | [tui-research-review-20261202.md](tui-research-review-20261202.md) | 对照 2026 TUI 生态调研报告的阅读结论：哪些能拿（同步输出 / Kitty 键盘 / 行差分 / 表面层级）、哪些不适用（换框架）、实测帧字节数 |
