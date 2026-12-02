@@ -66,6 +66,7 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `dsh-trail doctor [--host <name>] [--all-hosts] [--json] [--verbose]` | 检查环境与连接（退出码：`0` 正常、`1` 错误、`2` 告警） |
 | `dsh-trail where` | 打印当前 Host、配置与凭据路径（JSON） |
 | `dsh-trail init [--force]` | 生成默认配置文件 |
+| `dsh-trail mcp` | 以 stdio MCP 服务端运行，把会话读写暴露给其他 agent（见下文） |
 
 ### 常用选项
 
@@ -120,6 +121,26 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/export [文件] [--tools]` | 导出当前会话为 Markdown |
 | `/trajectory` | 查看本轮轨迹并跳转 |
 | `/help` / `/quit` | 帮助 / 退出 |
+
+## 作为 MCP 服务端
+
+`dsh-trail mcp` 把当前 Host 的会话以 MCP（stdio）暴露出去：别的 agent 可以直接列会话、读记录、看待答、发消息，不用自己接 DSH 的 HTTP/WebSocket。
+
+```json
+{
+  "mcpServers": {
+    "dsh-trail": { "command": "dsh-trail", "args": ["mcp"] }
+  }
+}
+```
+
+工具：`list_sessions`、`read_session`、`list_pending`、`export_markdown`、`doctor`、`create_session`、`send_prompt`、`answer_pending`。
+
+权限默认是 `mcpPermission = "read-only"`：前五个只读工具直接放行，后三个（建会话、发消息、应答审批与提问）要过授权——
+客户端支持 elicitation 时逐次弹确认，否则拒绝并提示把配置改成 `allow-prompt-and-readwrite`。写放行是整台 Host 的范围，
+给别人的 agent 用之前先想清楚要不要开。
+
+进程只走 stdio，不监听端口；stdout 只写协议帧，日志一律走 stderr。
 
 ## 配置
 
