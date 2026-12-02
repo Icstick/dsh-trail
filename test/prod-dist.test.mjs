@@ -398,7 +398,7 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
     assert.equal(where.status, 0, where.stderr)
     const whereJson = JSON.parse(where.stdout)
     assert.equal(whereJson.runtime, 'bundle')
-    assert.equal(whereJson.version, '0.2.0')
+    assert.equal(whereJson.version, MANIFEST.version)
 
     const init = runBundle(['init'])
     assert.equal(init.status, 0, init.stderr)
