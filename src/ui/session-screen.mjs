@@ -192,7 +192,7 @@ export function createScreenView(ctx) {
         lines = units.flatMap(unit => unit.lines)
       } else {
         const pose = resolveMascotPose({ mode: rawMascot, running: Boolean(pane.extra?.running) })
-        lines = renderEmptySessionArt(paneWidth, pal, { asciiArt: isAsciiArtOn(), capability: cap, pose })
+        lines = renderEmptySessionArt(paneWidth, bodyPal ?? pal, { asciiArt: isAsciiArtOn(), capability: cap, pose })
       }
       const paneStatusBudget = Math.max(1, paneWidth - (isFocused ? 2 : 0))
       const paneStatusBase = statusBar(pane.state, pane.extra, paneStatusBudget, { palette: pal })
