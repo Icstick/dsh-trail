@@ -146,25 +146,6 @@ const buildOuterTopLine = (columns, frame, pal, sgrReset) => {
   const tl = pack === 'engineering' ? '\u250c' : '\u256d'
   const tr = pack === 'engineering' ? '\u2510' : '\u256e'
 
-  // A status line living in the title bar: the top edge is the only row that is
-  // always on screen, and it costs no content row.
-  const rawStatus = typeof frame?.topStatus === 'string' ? frame.topStatus : ''
-  if (rawStatus) {
-    const statusBudget = Math.max(0, innerTop - 14)
-    const statusText = visibleWidth(rawStatus) > statusBudget
-      ? clipTo(rawStatus, statusBudget, { ellipsis: '\u2026' })
-      : rawStatus
-    const statusW = visibleWidth(statusText)
-    const titleBudget = Math.max(0, innerTop - statusW - 7)
-    // The badge (session title / split mode) used to live at the right edge; with the
-    // status there now it rides along with the name on the left.
-    const namedTitle = [title, badge].filter(Boolean).join(' \u00b7 ')
-    const titleStr = namedTitle && titleBudget >= 2 ? clipTo(namedTitle, titleBudget, { ellipsis: '\u2026' }) : ''
-    const leftText = titleStr ? '\u2500 ' + titleStr + ' ' : '\u2500\u2500'
-    const fill = Math.max(1, innerTop - visibleWidth(leftText) - statusW - 2)
-    return borderCol + tl + sgrReset + borderCol + leftText + '\u2500'.repeat(fill) + sgrReset
-      + statusText + borderCol + ' \u2500' + tr + sgrReset
-  }
 
   if (title && badge && innerTop >= 14) {
     const maxBadge = Math.max(1, Math.floor(innerTop * 0.45))
@@ -233,7 +214,7 @@ const measureComposer = (frame, columns, rows) => {
   const typedLines = rawInput.split('\n')
   const rawToast = frame?.toast
   let toastLine = typeof rawToast === 'string' && rawToast.length > 0 ? clipTo(rawToast, columns) : null
-  const baseChrome = (frame?.noRule ? 2 : 3) - (frame?.statusInTop ? 1 : 0)
+  const baseChrome = frame?.noRule ? 2 : 3
   if (toastLine && 1 + baseChrome + 1 > rows) toastLine = null
   const chromeRows = baseChrome + (toastLine ? 1 : 0)
   const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(rows * 0.35), rows - chromeRows)))
@@ -338,7 +319,6 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     rowNum += 1
   })
 
-  const statusInTop = Boolean(frame?.statusInTop)
   const statusStyle = (pal.statusBg || pal.statusFg)
     ? ((pal.statusBg ?? '') + (pal.statusFg ?? ''))
     : (pal.status ?? '')
@@ -348,15 +328,7 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     ? clipTo(rawStatus, statusCols, { ellipsis: '\u2026' })
     : rawStatus
   const statusLine = statusStyle + padTo(fittedStatus, statusCols) + (outer ? sgrReset : '')
-  if (statusInTop) {
-    // The status already lives in the title bar; this row is the bottom edge.
-    if (outer) {
-      const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)
-      out += typeof emitRow === 'function'
-        ? emitRow(rowNum, bottomLine, '', { noNewline: true, raw: true })
-        : ESC + rowNum + ';1H' + bottomLine
-    }
-  } else if (outer) {
+  if (outer) {
     out += wrapRow(rowNum, statusLine, '', true)
     rowNum += 1
     const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)

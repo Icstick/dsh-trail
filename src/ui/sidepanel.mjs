@@ -104,7 +104,9 @@ export function sidePanel(state, extra = {}, columns = 0, {
     const cleanVal = clipFlat(String(value ?? ''), budget)
     const plain = clipTo(prefix + cleanVal, width - 2)
     if (C) {
-      const labelCol = C.dim || ''
+      // `dim` is SGR 2, which most terminals render as barely-there. The panel is
+      // for glancing, not squinting, so labels use the muted *colour* instead.
+      const labelCol = C.systemMuted || C.dim || ''
       const valCol = valColor || C.assistantText || C.assistant || ''
       rows.push((labelCol ? labelCol + prefix + C.reset : prefix) + (valCol ? valCol + cleanVal + C.reset : cleanVal))
     } else {

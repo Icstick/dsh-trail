@@ -24,5 +24,5 @@ export const isShortRows = rows => (Number(rows) || 0) < SHORT_ROWS
 /** Columns the transcript gets once the side panel takes its share. */
 export function sidePanelWidth(columns) {
   if (!isWide(columns)) return 0
-  return Math.min(34, Math.max(24, Math.floor(columns * 0.22)))
+  return Math.min(40, Math.max(26, Math.floor(columns * 0.24)))
 }

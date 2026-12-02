@@ -22,10 +22,10 @@ test('no panel below the wide breakpoint', () => {
   assert.equal(sidePanel(state(), {}, 119), null)
 })
 
-test('a wide terminal gets a panel between 24 and 34 columns', () => {
+test('a wide terminal gets a panel between 26 and 40 columns', () => {
   const panel = sidePanel(state(), {}, 160)
   assert.ok(panel)
-  assert.ok(panel.width >= 24 && panel.width <= 34, String(panel.width))
+  assert.ok(panel.width >= 26 && panel.width <= 40, String(panel.width))
 })
 
 test('the panel reports context percentage and tokens', () => {

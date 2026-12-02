@@ -40,8 +40,8 @@ test('the helpers agree with breakpoint', () => {
 test('the side panel only exists at the wide breakpoint', () => {
   assert.equal(sidePanelWidth(80), 0)
   assert.ok(sidePanelWidth(160) > 0)
-  assert.ok(sidePanelWidth(400) <= 34, 'the panel is capped')
-  assert.ok(sidePanelWidth(120) >= 24, 'the panel has a floor')
+  assert.ok(sidePanelWidth(400) <= 40, 'the panel is capped')
+  assert.ok(sidePanelWidth(120) >= 26, 'the panel has a floor')
 })
 
 test('a narrow status bar drops the fields you can infer from the screen', () => {

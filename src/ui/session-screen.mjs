@@ -235,12 +235,7 @@ export function createScreenView(ctx) {
     const statusLine = pal.reset
       ? baseStatus + (pal.statusBg || '') + (pal.statusFg || '') + suffix + pal.reset
       : baseStatus + suffix
-    // The title bar needs the segments packed, not spread across the full width:
-    // a width of 0 tells statusBar to join them without padding.
-    const packedStatus = statusBar(ctx.state(), ctx.extra(), 0, { palette: pal })
-    const topStatus = pal.reset
-      ? packedStatus + (pal.statusBg || '') + (pal.statusFg || '') + suffix + pal.reset
-      : packedStatus + suffix
+
 
     const cursorVal = typeof cursor === 'function' ? cursor() : (cursor ?? ui.cursor)
     const searchLabel = ui.search?.query
@@ -262,9 +257,11 @@ export function createScreenView(ctx) {
       screen.setTitle?.(nextTitle)
     }
 
+    // Title bar right side: the split mode, or the session title with a running
+    // mark — window chrome rather than a second status bar.
     const outerBadge = panes.length > 1
       ? (ctx.orientation() === 'horizontal' ? '上下分屏' : '左右分屏')
-      : (fTitle || '')
+      : ((running ? '\u27f3 ' : '') + (fTitle || ''))
 
     screen.drawPanes({
       panes: rendered,
@@ -288,10 +285,6 @@ export function createScreenView(ctx) {
       transientTail: visible.length === 1 ? (rendered[0]?.transientTail ?? 0) : 0,
       ...(layerEntries ? { layerEntries } : { layerLines: layers.lines() }),
       status: statusLine,
-      // With an outer border the status goes into the title bar: the top edge is
-      // always visible and the bottom row goes back to being content.
-      statusInTop: borderOn,
-      topStatus: borderOn ? topStatus : undefined,
     })
   }
 
