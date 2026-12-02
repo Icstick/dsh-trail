@@ -2,7 +2,7 @@
 
 DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与桌面版 / Web 共享同一份会话和事件流。
 
-[![Version](https://img.shields.io/badge/version-0.3.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.3.1-blue.svg)](package.json)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-339933.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 

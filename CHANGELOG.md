@@ -4,6 +4,15 @@ All notable changes to `dsh-trail` are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-02
+
+0.3.0 是在 CI 红着的时候打出去的 tag，一个二进制都没构建出来。这一版修掉让它变红的两个原因。
+
+### 修
+- **`theme = "auto"` 的底色探测会挂住**：`detectTerminalBackground` 把唯一的超时定时器 `unref()` 了，调用方 await 的那个 promise 在事件循环排空时永远不 settle。Node 22 上表现为 `Promise resolution is still pending but the event loop has already resolved`，`terminal-query` 整个测试文件在六个平台全红。定时器不再 unref——等待本来就被 `timeoutMs` 封住，`finish` 里也会清。
+- **发布测试不再写死版本号**：`prod-dist.test.mjs` 里三处 `0.2.0` 改成从 `package.json` 读。改了版本号、测试还在等旧号，这也是 0.3.0 的 CI 红掉的主因。
+- **CI 的发行说明取自标题匹配 tag 的那一节**：原来取的是 CHANGELOG 里第一个 `## [...]`——而它现在是空的 `[Unreleased]`，每版的 Release 正文都会是空白。
+
 ## [0.3.0] - 2026-12-02
 
 ### 阅读体验（2026-12-02 验收后反馈）

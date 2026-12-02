@@ -244,15 +244,29 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Extract release notes from CHANGELOG.md
+        # Take the section whose heading names this tag. Matching the FIRST
+        # "## [" heading instead meant the top-of-file [Unreleased] block was
+        # used, so every published release body came out empty.
         run: |
           set -euo pipefail
-          node -e "
-            const fs = require('node:fs');
-            const md = fs.readFileSync('CHANGELOG.md', 'utf8');
-            const m = /^## \[[^\n]+\][^\n]*\r?\n([\s\S]*?)(?=\r?\n## \[|$)/m.exec(md);
-            const body = (m ? m[1] : md).trim() + '\n';
-            fs.writeFileSync('${{ runner.temp }}/release-body.md', body, 'utf8');
-          "
+          node -e '
+            const fs = require("node:fs");
+            const tag = (process.env.GITHUB_REF_NAME || "").replace(/^v/, "");
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+            const start = lines.findIndex(line => line.startsWith("## [" + tag + "]"));
+            let body = "";
+            if (start >= 0) {
+              let end = lines.length;
+              for (let i = start + 1; i < lines.length; i += 1) {
+                if (lines[i].startsWith("## [")) { end = i; break; }
+              }
+              body = lines.slice(start + 1, end).join("\n").trim();
+            }
+            if (!body) body = "See CHANGELOG.md.";
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/release-body.md", body + "\n", "utf8");
+          '
+          echo "--- release body ---"
+          cat "$RUNNER_TEMP/release-body.md"
 
       - name: Upload SHA256SUMS.txt
         uses: actions/upload-artifact@v4
