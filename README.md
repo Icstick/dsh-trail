@@ -10,7 +10,7 @@ DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与
 
 - **直连 DSH Host**：走 HTTP RPC 与 WebSocket 流，不依赖 DSH 内部包。
 - **自动发现本机端口**：无参启动优先连 `127.0.0.1:3080`，无响应时自动探测本机监听端口。
-- **全屏 TUI**：主菜单、会话搜索、左右/上下分屏、宽屏右侧信息栏（`>=120` 列）、命令与文件补全、审批与提问卡片、6 套主题。
+- **全屏 TUI**：主菜单、会话搜索、左右/上下分屏、宽屏右侧信息栏（`>=120` 列）、命令与文件补全、审批与提问卡片、6 套主题（`theme = "auto"` 时按终端底色自动选）。
 - **管道友好**：`list` / `tail` / `copy` / `export` / `send` / `doctor` 均可在非 TTY 下运行，支持 `--json`。
 - **离线帧缓存**：`dsh-trail serve` 后台记录事件帧到 `~/.dsh-trail/cache`，重开终端时先回放再续传。
 - **独立分发**：支持零依赖单文件 Bundle（`dist/dsh-trail.mjs`）和 Node SEA 单二进制。
@@ -108,7 +108,7 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/find <关键词>` | 搜索已加载消息并跳转 |
 | `/details [类别] [档位]` | 调整消息详细度（如 `/details system hidden\|collapsed\|full`） |
 | `/theme [名称]` | 切换主题（`midnight` / `nord-mist` / `catppuccin-mocha` / `paper-light` / `violet-frost` / `mono`） |
-| `/artpack [default\|engineering\|atelier]` | 切换内置视觉风格（`default` 基线 / `engineering` 工程风 / `atelier` 画室风） |
+| `/artpack [default\|engineering\|atelier]` | 切换内置视觉风格（`default` 基线 / `engineering` 工程风 / `atelier` 画室风）；代码块里的 `diff` 会按增删着色并强调改动片段 |
 | `/border [on\|off]` | 开关全屏外边框 |
 | `/model [序号 \| global <序号>]` | 查看或切换模型 |
 | `/rename <标题>` / `/fork [atSeq]` | 重命名 / 分叉会话 |

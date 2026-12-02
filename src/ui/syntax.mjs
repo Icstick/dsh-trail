@@ -11,6 +11,13 @@ const LANG_MAP = {
   sql: 'sql',
   rust: 'rust', rs: 'rust',
   go: 'go', golang: 'go',
+  c: 'c', h: 'c',
+  cpp: 'cpp', cxx: 'cpp', cc: 'cpp', hpp: 'cpp',
+  zig: 'zig',
+  yaml: 'yaml', yml: 'yaml',
+  css: 'css',
+  html: 'html', htm: 'html',
+  md: 'md', markdown: 'md',
 }
 
 export const SUPPORTED_LANGUAGES = new Set(Object.keys(LANG_MAP))
@@ -25,13 +32,20 @@ const KEYWORDS = {
   sql: new Set('ALL AND AS ASC BETWEEN BY CASE CREATE DELETE DESC DISTINCT DROP ELSE END EXISTS FROM FULL GROUP HAVING IN INNER INSERT INTO IS JOIN LEFT LIKE LIMIT NOT NULL ON OR ORDER OUTER RIGHT SELECT SET TABLE THEN UNION UPDATE VALUES WHEN WHERE'.split(' ')),
   rust: new Set('as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while'.split(' ')),
   go: new Set('break case chan const continue default defer else fallthrough false for func go goto if import interface map nil package range return select struct switch true type var'.split(' ')),
+  c: new Set('auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while'.split(' ')),
+  cpp: new Set('alignas auto bool break case catch char class const constexpr continue default delete do double else enum explicit export extern false float for friend goto if inline int long namespace new noexcept nullptr operator private protected public register return short signed sizeof static struct switch template this throw true try typedef typename union unsigned using virtual void volatile while'.split(' ')),
+  zig: new Set('align allowzero and anyframe anytype asm async await break catch comptime const continue defer else enum error export extern false fn for if inline noalias nosuspend null opaque or orelse packed pub return struct suspend switch test threadlocal true try undefined union unreachable usingnamespace var volatile while'.split(' ')),
+  yaml: new Set('true false null yes no on off'.split(' ')),
+  css: new Set([]),
+  html: new Set([]),
+  md: new Set([]),
 }
 
 const HAS_HUE_RE = /\x1b\[[0-9;]*(?:3[0-7]|9[0-7]|38;[25];)[0-9;]*m/
 const NUMBER_RE = /^(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*/
-const C_COMMENT_LANGS = new Set(['js', 'ts', 'sql', 'rust', 'go'])
-const HASH_COMMENT_LANGS = new Set(['py', 'sh', 'toml'])
+const C_COMMENT_LANGS = new Set(['js', 'ts', 'sql', 'rust', 'go', 'c', 'cpp', 'zig', 'css'])
+const HASH_COMMENT_LANGS = new Set(['py', 'sh', 'toml', 'yaml'])
 const TRIPLE_STR_LANGS = new Set(['py', 'toml'])
 const BACKTICK_STR_LANGS = new Set(['js', 'ts', 'go'])
 
@@ -98,7 +112,7 @@ export function highlightCodeLine(line, lang, palette, { enabled = true, state =
       continue
     }
 
-    const lineComment = ((key === 'js' || key === 'ts' || key === 'rust' || key === 'go') && raw.startsWith('//', i))
+    const lineComment = ((key === 'js' || key === 'ts' || key === 'rust' || key === 'go' || key === 'c' || key === 'cpp' || key === 'zig') && raw.startsWith('//', i))
       || (key === 'sql' && raw.startsWith('--', i))
       || (HASH_COMMENT_LANGS.has(key) && raw[i] === '#')
     if (lineComment) {

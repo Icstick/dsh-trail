@@ -3,6 +3,7 @@
 // blockquotes, horizontal rules, CJK-aligned tables, inline styles & safe OSC 8.
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { highlightCodeLine } from './syntax.mjs'
+import { isDiffLanguage, renderDiffBlock } from './diff.mjs'
 import { clipTo, padTo, visibleWidth, wrap } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
 
@@ -321,6 +322,9 @@ export function markdownLines(text, options = {}) {
   let fenceLen = 0
   let fenceLabel = 'code'
   let syntaxState = null
+  // Diff blocks are buffered: the emphasis needs the neighbouring line, which a
+  // line-at-a-time highlighter never sees.
+  let diffBuffer = null
   let blockCount = codeBlockCounter && typeof codeBlockCounter.value === 'number'
     ? codeBlockCounter.value
     : (Number.isFinite(codeBlockStart) ? codeBlockStart - 1 : 0)
@@ -331,10 +335,23 @@ export function markdownLines(text, options = {}) {
     if (fenced) {
       const closeRe = new RegExp('^\\s*' + fenceChar + '{' + fenceLen + ',}\\s*$')
       if (closeRe.test(raw)) {
+        if (diffBuffer) {
+          out.push(...renderDiffBlock(diffBuffer, {
+            palette,
+            codeBlockPrefix,
+            blockIndex: blockCount,
+          }))
+          diffBuffer = null
+        }
         fenced = false
         fenceChar = ''
         fenceLen = 0
         syntaxState = null
+        continue
+      }
+      if (isDiffLanguage(fenceLabel)) {
+        if (!diffBuffer) diffBuffer = []
+        diffBuffer.push(raw)
         continue
       }
       const hi = highlightCodeLine(raw, fenceLabel, palette, { enabled: syntaxHighlight, state: syntaxState })
@@ -462,6 +479,13 @@ export function markdownLines(text, options = {}) {
     }
 
     out.push({ line: renderInline(raw, palette, { osc8, baseColor: baseBody }), kind: 'text', meta: {} })
+  }
+
+  // An unterminated fence at the end of a streaming chunk still has to show what
+  // arrived — the emphasis pairs simply wait for their partner on the next frame.
+  if (diffBuffer) {
+    out.push(...renderDiffBlock(diffBuffer, { palette, codeBlockPrefix, blockIndex: blockCount }))
+    diffBuffer = null
   }
 
   return out

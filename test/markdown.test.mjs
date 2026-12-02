@@ -225,3 +225,23 @@ test('markdownLines codeBlockNumbers numbers headers and respects shared codeBlo
   assert.equal(b2[0].line, '\u2500\u2500 sh \u00b7 #2 \u2500\u2500')
   assert.equal(counter.value, 2)
 })
+test('a fenced diff renders through the diff block, not the code highlighter', () => {
+  const palette = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const text = ['```diff', '--- a/x', '@@ -1 +1 @@', '-  border: 69;71;90', '+  border: 88;91;112', '```'].join('\n')
+  const out = markdownLines(text, { palette, syntaxHighlight: true })
+  const body = out.filter(entry => !entry.meta?.codeHeader)
+  assert.equal(body.length, 4)
+  assert.equal(body[0].meta.lang, 'diff')
+  assert.ok(body[2].line.includes(palette.error), 'removal is painted with the error role')
+  assert.ok(body[3].line.includes(palette.success), 'addition is painted with the success role')
+  // the gutter is still there, and the text underneath is untouched
+  assert.equal(stripAnsi(body[2].line).endsWith('-  border: 69;71;90'), true)
+})
+
+test('a diff fence that is still streaming shows what arrived so far', () => {
+  const palette = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const out = markdownLines('```diff\n-old\n+new', { palette, streaming: true })
+  const body = out.filter(entry => !entry.meta?.codeHeader)
+  assert.equal(body.length, 2, 'an unterminated fence still renders its lines')
+  assert.ok(body[1].line.includes(palette.success))
+})
