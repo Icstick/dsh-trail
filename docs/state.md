@@ -42,7 +42,7 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **单文件 Bundle、SEA 与部署模板**：`scripts/build-bundle.mjs` 产出零运行时外部依赖的 `dist/dsh-trail.mjs`（ESM）与 `dist/dsh-trail.cjs`（CJS）；`sea-config.json` 与 `scripts/build-sea.mjs` 生成脱离 Node 运行环境的独立 SEA 可执行文件；`.github/workflows/release.yml` 定义 6 平台矩阵（`win32-x64`、`win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` + `SHA256SUMS.txt`）；`deploy/` 提供通用 `dsh-trail.sh`、`config.example.toml`、`systemd` / `launchd` / Windows Task Scheduler 前台模板（个人配置完整迁至 `.gitignore` 与 `"files"` 双重隔离的 `deploy/local/` 保留）。
 
 **验过的平台与边界**：
-- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测 **709/709 全绿（0 失败 / 0 跳过）**、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
+- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测 **809/809 全绿（0 失败 / 0 取消）**、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
 - **待 CI 实跑项**：物理 `win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` 实机 `lsof`/`ps`/UDS/`launchd`/`systemd` 与 SEA 打包运行由 `.github/workflows/release.yml` 跨平台 runner 实跑验收（当前在源码与离线单测中已完整覆盖分支与边界逻辑）。
 
 ---
@@ -100,7 +100,7 @@ npm test          # 709 个离线单元测试（60 个文件，隔离 DSH_HOME �
 npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
 
-### 单元测试套件清单（60 个文件 / 709 个用例）
+### 单元测试套件清单（81 个文件 / 809 个用例）
 
 | 套件 | 覆盖 |
 |---|---|
@@ -166,6 +166,24 @@ npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2）�
 | `workspaces` | 工作区排序/重命名/删除与多格切换 |
 
 ### 集成测试清单（2 个文件 / 8 个用例，需 `DSH_TRAIL_BASE`）
+
+### CI（`.github/workflows/ci.yml`）
+
+每次推 `master` 和每个 PR 在 `ubuntu-latest` / `windows-latest` 上跑离线单测，状态隔离；
+`release.yml` 只在打 tag 或手动触发时构建六平台产物。
+
+### 2026-12-02 修掉的四个问题（CI 首跑暴露的）
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `mcp-server` 8 个里 7 个 cancelled | `AbortSignal.timeout()` 的 timer 是 unref 的，而 `for await` 等的 pending promise 不算 handle，没有别的 ref 时进程直接退出 | 超时守卫改用自己 ref 的 timer，调用方 `finally` 里 clear |
+| `mcp-transport` 7 个里 4 个 cancelled | 同一形状：`sendRequest` 的 `entry.timer.unref()` | 去掉 unref（成功路径本来就会 clear） |
+| `serve --detach` 报「已起来」但查不到 pid | 等 pid 文件 1.5s 后无条件 `return child.pid`，超时静默 | 等到 10s，超时抛错并指向日志 |
+| `stream` 的背压用例溢出 | 测试用 `setImmediate` 分批，100 条全落在 32 条的窗口里，`socket.pause()` 只停下一次读取 | 批次间隔改成 1ms，让消费者排空 |
+
+`attach.test.mjs` 那条在本机 WSL 下仍慢（1.5s vs 700ms 断言），但**不是代码问题**：
+WSL 访问 `/mnt/d` 走 9p，`import('src/api.mjs')` 从 Windows 的 117ms 涨到 1562ms。
+同一测试在 CI 的原生 Linux 上通过。
 
 | 套件 | 用例数 | 覆盖 |
 |---|---|---|
