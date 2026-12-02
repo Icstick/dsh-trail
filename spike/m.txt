@@ -1,0 +1,9 @@
+chore: a script that runs each test file on its own
+
+Written while chasing the Node 22 cancellations. When the full run is red but a
+single file is green, the interesting question is whether the file is broken or
+whether it breaks something else; running them one at a time separates the two.
+
+The first version of this had a bug that mattered: it cd'd into its own
+directory instead of the repository root, matched no files, and printed nothing.
+Silence read as success for one round of analysis.
