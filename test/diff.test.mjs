@@ -56,3 +56,21 @@ test('a marker inside hunk headers is not treated as an addition', () => {
   assert.equal(stripAnsi(plusHeader.line).endsWith('+++ b/file.txt'), true)
   assert.equal(plusHeader.line.includes(palette.success), false, 'file headers are meta, not additions')
 })
+
+test('changedSpan never splits UTF-16 surrogate pairs when emojis share a high or low surrogate', () => {
+  // 🚀 (\uD83D\uDE80) vs 🔥 (\uD83D\uDD25) share high surrogate \uD83D
+  const spanHigh = changedSpan(' 🚀 launch', ' 🔥 launch')
+  assert.equal(spanHigh.startA, 1)
+  assert.equal(spanHigh.endA, 3)
+  assert.equal(spanHigh.endB, 3)
+
+  // \uD83D\uDC00 vs \uD83E\uDC00 share low surrogate \uDC00
+  const spanLow = changedSpan('\uD83D\uDC00', '\uD83E\uDC00')
+  assert.deepEqual(spanLow, { startA: 0, endA: 2, startB: 0, endB: 2 })
+
+  const [removed, added] = renderDiffBlock(['- 🚀 launch', '+ 🔥 launch'], { palette, codeBlockPrefix: false })
+  assert.equal(stripAnsi(removed.line), '- 🚀 launch')
+  assert.equal(stripAnsi(added.line), '+ 🔥 launch')
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(removed.line), false)
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(added.line), false)
+})

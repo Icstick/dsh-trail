@@ -411,8 +411,8 @@ test('Screen.draw locks row/column cursors around │, avoids trailing sidepanel
     side: { width: 20, body: ['上下文', '  tokens 1 / 10'] },
     palette: { reset: '<RST>', border: '<B>', dim: '<DIM>' },
   })
-  // Frames arrive wrapped in DECSET 2026 (synchronized output) after a HOME.
-  const rows = stream.text.replace(/^\x1b\[H(?:\x1b\[\?2026h)?/, '').split('\r\n')
+  // Frames arrive wrapped in DECSET 2026 (synchronized output) wrapping HOME.
+  const rows = stream.text.replace(/^(?:\x1b\[\?2026h)?\x1b\[H/, '').split('\r\n')
   const bodyColumns = 60 - 20 - 1
   assert.ok(rows[0].startsWith('\x1b[1;1H\x1b[K'), 'row 1 is cleared, then drawn from CUP(1,1)')
   assert.ok(rows[0].includes('\x1b[' + (bodyColumns + 1) + 'G<RST><B>\u2502<RST> 上下文<RST>'), rows[0])
@@ -548,7 +548,7 @@ test('splitRatio helpers clamp to min bounds and Screen.drawPanes/drawStacked re
 test('every frame is committed inside DECSET 2026 and the cursor move stays outside it', () => {
   const { screen, stream } = screenOf(60, 10)
   screen.draw(['hello'], { input: 'x', status: 'S' })
-  assert.ok(stream.text.startsWith('\u001b[H\u001b[?2026h'), 'frame starts with HOME + sync-on')
+  assert.ok(stream.text.startsWith('\u001b[?2026h\u001b[H'), 'frame starts with sync-on + HOME')
   assert.match(stream.text, /\u001b\[\?2026l\u001b\[\d+;\d+H\u001b\[\?25h$/u, 'sync-off precedes the cursor move')
 })
 

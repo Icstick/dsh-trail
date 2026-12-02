@@ -9,6 +9,7 @@ import { clipFlat } from '../ui/width.mjs'
 import { normalizeKey } from '../ui/keymap.mjs'
 import { isCompact } from '../ui/responsive.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
+import { detectTerminalBackground } from '../ui/terminal-query.mjs'
 import { paletteOf } from '../ui/palette.mjs'
 import { extractAtMention, listLocalFileCandidates, buildCompletionItemsFromCandidates } from '../ui/file-reference.mjs'
 import { applyCompletion } from '../ui/commands.mjs'
@@ -66,8 +67,20 @@ export const home = async ({
   }
   if (theme && !config) localConfig.theme = theme
 
+  let autoPreset = 'midnight'
+  let pendingReplay = ''
+  if ((localConfig.theme ?? theme) === 'auto') {
+    const detected = await detectTerminalBackground(stdin, stdout)
+    autoPreset = detected.kind === 'light' ? 'paper-light' : 'midnight'
+    pendingReplay = detected.leftover
+  }
+  const resolveThemeName = () => {
+    const raw = localConfig.theme ?? theme
+    return raw === 'auto' ? autoPreset : raw
+  }
+
   let capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
-  let pal = paletteOf(createTheme(localConfig.theme ?? theme, {
+  let pal = paletteOf(createTheme(resolveThemeName(), {
     capability,
     env,
     stream: stdout,
@@ -76,7 +89,7 @@ export const home = async ({
   }), capability)
   const refreshPalette = () => {
     capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
-    const themeObj = createTheme(localConfig.theme ?? theme, {
+    const themeObj = createTheme(resolveThemeName(), {
       capability,
       env,
       stream: stdout,
@@ -655,6 +668,11 @@ export const home = async ({
         }
         stdin?.on?.('data', onData)
         draw()
+        if (pendingReplay) {
+          const replay = pendingReplay
+          pendingReplay = ''
+          queueMicrotask(() => { if (!finished) onData?.(replay) })
+        }
       })
     } finally {
       finished = true

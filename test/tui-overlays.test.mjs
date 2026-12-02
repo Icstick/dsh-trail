@@ -6,6 +6,7 @@ import { createPendingLayer } from '../src/ui/pending-layer.mjs'
 import { createPending } from '../src/session/pending.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { openList, createListLayer } from '../src/ui/list-layer.mjs'
+import { createCompletionLayer } from '../src/ui/completion-layer.mjs'
 import { Screen } from '../src/ui/screen.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -246,4 +247,51 @@ test('toast.render strictly obeys narrow widths < 10 down to width=1', () => {
     assert.ok(visibleWidth(out) <= w, `width=${w} overflowed: vw=${visibleWidth(out)} out=${JSON.stringify(out)}`)
   }
   toast.dispose()
+})
+
+test('pending-layer and completion-layer handle kitty CSI u sequences directly', () => {
+  const pending = createPending()
+  const settled = []
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-kitty-pending',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'run' },
+  })
+  const ui = { input: 'draft' }
+  const layer = createPendingLayer({
+    pending,
+    ui,
+    answerApproval: val => { settled.push(val) },
+    settlePending: ev => { settled.push(ev.kind) },
+  })
+  // Alt+Y with NumLock (121;131u) approves even while composer has text
+  assert.equal(layer.handleKey('\u001b[121;131u'), true)
+  assert.deepEqual(settled, ['allowed-once'])
+  // Alt+N (110;3u) rejects
+  assert.equal(layer.handleKey('\u001b[110;3u'), true)
+  assert.deepEqual(settled, ['allowed-once', 'rejected'])
+  // Esc (27u) defers
+  assert.equal(layer.handleKey('\u001b[27u'), true)
+  assert.deepEqual(settled, ['allowed-once', 'rejected', 'next'])
+  // Ctrl+C (99;5u) with empty composer defers
+  ui.input = ''
+  assert.equal(layer.handleKey('\u001b[99;5u'), true)
+  assert.deepEqual(settled, ['allowed-once', 'rejected', 'next', 'next'])
+
+  // completion-layer Shift+Tab (9;2u) cycles backwards
+  const compUi = {
+    input: '/t',
+    cursor: 2,
+    completions: [{ replace: '/theme' }, { replace: '/tools' }],
+    completionIndex: 0,
+  }
+  const compLayer = createCompletionLayer({
+    ui: compUi,
+    refreshCompletions: () => {},
+    requestRedraw: () => {},
+    submit: () => {},
+  })
+  assert.equal(compLayer.handleKey('\u001b[9;2u'), true)
+  assert.equal(compUi.completionIndex, 1)
 })

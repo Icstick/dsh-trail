@@ -50,49 +50,97 @@ const CTRL = Object.fromEntries(
 )
 
 // The modifier field is omitted entirely when it is 1 (no modifiers): CSI 13 u.
-const KITTY_CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?(?::\d+)?u$/u
+const KITTY_CSI_U_RE = /^\x1b\[(\d+)(?::(\d*))?(?::\d*)*(?:;(\d+)(?::\d+)?)?u$/u
+const CSI_MOD_LETTER_RE = /^\x1b\[1;(\d+)(?::\d+)?([ABCDHFPQRS])$/u
+const CSI_MOD_TILDE_RE = /^\x1b\[(\d+);(\d+)(?::\d+)?~$/u
+
+const stripCsiLockModifiers = key => {
+  const letterMatch = CSI_MOD_LETTER_RE.exec(key)
+  if (letterMatch) {
+    const mods = Math.max(0, Number(letterMatch[1]) - 1) & 0b00111111
+    const letter = letterMatch[2]
+    if (mods === 0) {
+      return (letter === 'P' || letter === 'Q' || letter === 'R' || letter === 'S')
+        ? '\x1bO' + letter
+        : '\x1b[' + letter
+    }
+    return '\x1b[1;' + (mods + 1) + letter
+  }
+  const tildeMatch = CSI_MOD_TILDE_RE.exec(key)
+  if (tildeMatch && tildeMatch[1] !== '200' && tildeMatch[1] !== '201') {
+    const mods = Math.max(0, Number(tildeMatch[2]) - 1) & 0b00111111
+    if (mods === 0) return '\x1b[' + tildeMatch[1] + '~'
+    return '\x1b[' + tildeMatch[1] + ';' + (mods + 1) + '~'
+  }
+  return key
+}
 
 /**
  * Kitty `CSI u` codes translated back into the bytes the rest of the client
  * already speaks. Once the protocol is pushed every modified key arrives this way,
  * including Ctrl+C, so without this table the whole keymap would go dark.
  *
- * Modifier bits are 1-based in the protocol: subtract one to get shift/alt/ctrl.
+ * Modifier bits are 1-based in the protocol: subtract one to get shift/alt/ctrl,
+ * and mask out CapsLock (64) / NumLock (128) so lock keys do not break chords.
  */
 export function fromKittyKey(key) {
   const match = KITTY_CSI_U_RE.exec(key)
   if (!match) return key
   const code = Number(match[1])
-  const mods = match[2] === undefined ? 0 : Number(match[2]) - 1
+  const shiftedCode = match[2] ? Number(match[2]) : null
+  const rawMods = match[3] === undefined ? 0 : Math.max(0, Number(match[3]) - 1)
+  const mods = rawMods & 0b00111111
   const shift = (mods & 1) !== 0
   const alt = (mods & 2) !== 0
   const ctrl = (mods & 4) !== 0
+  const superOrMeta = (mods & ~0b111) !== 0
+
+  if (superOrMeta) return '\x1b[' + code + ';' + (mods + 1) + 'u'
 
   if (mods === 0) {
-    if (code === 13) return '\r'
+    if (code === 13 || code === 57414) return '\r'
     if (code === 9) return '\t'
     if (code === 27) return '\x1b'
-    if (code === 127) return '\u007f'
+    if (code === 127 || code === 8) return '\u007f'
     if (code >= 32 && code <= 126) return String.fromCharCode(code)
+    if (code > 127 && code < 57344) return String.fromCodePoint(code)
     return key
   }
   // Ctrl chords become the control bytes the keymap already binds.
-  if (ctrl && !alt) {
+  if (ctrl && !alt && !shift) {
     if (code >= 97 && code <= 122) return String.fromCharCode(code - 96)
     if (code >= 64 && code <= 95) return String.fromCharCode(code - 64)
-    return key
+    if (code === 32) return '\x00'
+    return '\x1b[' + code + ';5u'
   }
-  if (alt && !ctrl && !shift && code >= 32 && code <= 126) return '\x1b' + String.fromCharCode(code)
-  // Shift alone on a letter is just the capital; everything else (Shift+Enter,
-  // Shift+Tab, shifted punctuation) keeps its sequence so explicit bindings win.
-  if (shift && !alt && !ctrl && code >= 97 && code <= 122) return String.fromCharCode(code - 32)
-  return key
+  if (alt && !ctrl) {
+    if ((code === 127 || code === 8) && !shift) return '\x1b\u007f'
+    if (code >= 97 && code <= 122) return '\x1b' + String.fromCharCode(shift ? code - 32 : code)
+    if (!shift && code >= 32 && code <= 126) return '\x1b' + String.fromCharCode(code)
+    if (shift && shiftedCode !== null && shiftedCode >= 32 && shiftedCode <= 126) {
+      return '\x1b' + String.fromCharCode(shiftedCode)
+    }
+    return '\x1b[' + code + ';' + (mods + 1) + 'u'
+  }
+  // Shift alone on Enter/Tab/letters normalizes to canonical sequences/uppercase;
+  // other shifted keys keep their canonical CSI u sequence.
+  if (shift && !alt && !ctrl) {
+    if (code === 13 || code === 57414) return '\u001b[13;2u'
+    if (code === 9) return '\u001b[Z'
+    if (shiftedCode !== null && shiftedCode >= 32 && shiftedCode < 57344) {
+      return String.fromCodePoint(shiftedCode)
+    }
+    if (code >= 97 && code <= 122) return String.fromCharCode(code - 32)
+    return '\u001b[' + code + ';2u'
+  }
+  return '\x1b[' + code + ';' + (mods + 1) + 'u'
 }
 
 /** Normalize SS3/VT/kitty variants (e.g. \x1bOA, \x1b[1~, \x1b[97;5u). */
 export function normalizeKey(key) {
   if (typeof key !== 'string') return ''
-  const aliased = KEY_ALIASES.get(key) ?? key
+  const stripped = stripCsiLockModifiers(key)
+  const aliased = KEY_ALIASES.get(stripped) ?? stripped
   return fromKittyKey(aliased)
 }
 

@@ -20,6 +20,8 @@ const kindOf = line => {
   return 'context'
 }
 
+const isLowSurrogate = code => code >= 0xdc00 && code <= 0xdfff
+
 /**
  * Where two strings start and stop agreeing. `start` counts characters shared at
  * the front; `endA`/`endB` are the exclusive ends of the differing run.
@@ -29,11 +31,21 @@ export function changedSpan(a, b) {
   const right = String(b ?? '')
   let start = 0
   while (start < left.length && start < right.length && left[start] === right[start]) start += 1
+  if (start > 0 && (isLowSurrogate(left.charCodeAt(start)) || isLowSurrogate(right.charCodeAt(start)))) {
+    start -= 1
+  }
   let endA = left.length
   let endB = right.length
   while (endA > start && endB > start && left[endA - 1] === right[endB - 1]) {
     endA -= 1
     endB -= 1
+  }
+  if (
+    (endA < left.length && isLowSurrogate(left.charCodeAt(endA)))
+    || (endB < right.length && isLowSurrogate(right.charCodeAt(endB)))
+  ) {
+    endA = Math.min(left.length, endA + 1)
+    endB = Math.min(right.length, endB + 1)
   }
   return { startA: start, endA, startB: start, endB }
 }

@@ -8,7 +8,15 @@
 
 export const BACKGROUND_QUERY = '\x1b]11;?\x07'
 
-const REPLY_RE = /\x1b\]11;rgba?:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})[^\x07\x1b]*\x07/iu
+const REPLY_RE = /\x1b\]11;rgba?:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/iu
+const COMPLETE_OSC_RE = /\x1b\][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/gu
+const PARTIAL_TRAILING_OSC_RE = /\x1b\][^\x07\x1b\x9c]*\x1b?$/u
+
+/** Scrub complete or truncated trailing OSC sequences so a probe reply never leaks into input. */
+export function stripStrayOsc(text) {
+  if (!text) return ''
+  return String(text).replace(COMPLETE_OSC_RE, '').replace(PARTIAL_TRAILING_OSC_RE, '')
+}
 
 const channel = (hex, digits) => {
   const value = parseInt(hex, 16)
@@ -56,7 +64,7 @@ export function detectTerminalBackground(input, stream, { timeoutMs = 120 } = {}
       done = true
       clearTimeout(timer)
       input.off?.('data', onData)
-      resolve(result)
+      resolve({ kind: result.kind, leftover: stripStrayOsc(result.leftover) })
     }
     const onData = chunk => {
       buffer += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')

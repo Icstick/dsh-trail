@@ -79,6 +79,8 @@ export function attachKeys(ctx, input = process.stdin) {
         return 'enter-paste'
       }
 
+      const norm = normalizeKey(key)
+
       // Global bindings come from the keymap table, so [keybindings] in the config
       // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
       const global = keymap.resolve(key, 'global')
@@ -87,7 +89,7 @@ export function attachKeys(ctx, input = process.stdin) {
         else { restore?.(); process.exit(0) }
         return 'quit'
       }
-      if (config.splitKeys === 'alt' && /\u001b\[1;3[ABCD]/.test(key)) {
+      if (config.splitKeys === 'alt' && /^\u001b\[1;3[ABCD]$/u.test(norm)) {
         layout.setFocus((layout.focus + 1) % layout.panes.length)
         scheduleRedraw()
         continue
@@ -99,40 +101,40 @@ export function attachKeys(ctx, input = process.stdin) {
       }
       if (layout.prefix) {
         layout.prefix = false
-        if (key === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
-        else if (key === 'o') {
+        if (norm === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
+        else if (norm === 'o') {
           if (layout.panes.length > 1) layout.split = !layout.split
           else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker(null)
           else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
-        } else if (key === 'z') {
+        } else if (norm === 'z') {
           layout.split = !layout.split
-        } else if (key === '-' || key === '"') {
+        } else if (norm === '-' || norm === '"') {
           if (layout.panes.length > 1) {
             layout.orientation = 'horizontal'
             layout.split = true
           } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('horizontal')
           else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
-        } else if (key === '|' || key === '\\' || key === '%') {
+        } else if (norm === '|' || norm === '\\' || norm === '%') {
           if (layout.panes.length > 1) {
             layout.orientation = 'vertical'
             layout.split = true
           } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('vertical')
           else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
-        } else if (key === 'h') {
+        } else if (norm === 'h') {
           if (typeof layout.goHome === 'function') layout.goHome()
-        } else if (key === 's') {
+        } else if (norm === 's') {
           if (typeof layout.swapPanes === 'function') layout.swapPanes()
-        } else if (key === 'n') {
+        } else if (norm === 'n') {
           if (typeof layout.openSplitNew === 'function') void layout.openSplitNew()
-        } else if (key === '<') {
+        } else if (norm === '<') {
           layout.adjustSplitRatio?.(-0.05)
-        } else if (key === '>') {
+        } else if (norm === '>') {
           layout.adjustSplitRatio?.(0.05)
-        } else if (key === '=') {
+        } else if (norm === '=') {
           layout.resetSplitRatio?.()
-        } else if (key === 'r') {
+        } else if (norm === 'r') {
           if (typeof layout.openRecentSwitcher === 'function') void layout.openRecentSwitcher()
-        } else if (key === 'x') {
+        } else if (norm === 'x') {
           if (layout.panes.length <= 1) {
             showNote('只剩一格了', 'warn')
           } else {
@@ -163,7 +165,6 @@ export function attachKeys(ctx, input = process.stdin) {
         continue
       }
 
-      const norm = normalizeKey(key)
       if ((burstRefreshTimer !== null || stateFlags.needsCompletionRefresh) && (norm === '\t' || norm === '\r' || norm === '\n')) {
         clearBurstRefreshTimer()
         refreshCompletions?.()
@@ -171,14 +172,14 @@ export function attachKeys(ctx, input = process.stdin) {
       }
 
       // Prompt history navigation (Alt+P/N or Ctrl+Up/Down) before view scroll/bottom
-      if (key === '\u001bp' || key === '\u001b[1;5A') {
+      if (norm === '\u001bp' || norm === '\u001b[1;5A') {
         if (typeof layout.historyPrev === 'function' && layout.historyPrev()) {
           stateFlags.needsCompletionRefresh = true
           scheduleRedraw()
         }
         continue
       }
-      if (key === '\u001bn' || key === '\u001b[1;5B') {
+      if (norm === '\u001bn' || norm === '\u001b[1;5B') {
         if (typeof layout.historyNext === 'function' && layout.historyNext()) {
           stateFlags.needsCompletionRefresh = true
           scheduleRedraw()
@@ -238,12 +239,12 @@ export function attachKeys(ctx, input = process.stdin) {
         void cancel()
         continue
       }
-      if (key === '\r' || key === '\n') {
+      if (norm === '\r' || norm === '\n') {
         clearBurstRefreshTimer()
         void submit()
         continue
       }
-      if (key === '\u001b') {
+      if (norm === '\u001b') {
         if (ui.editing) {
           ui.editing = null
           ui.input = ''
@@ -261,12 +262,12 @@ export function attachKeys(ctx, input = process.stdin) {
         if (ui.steer) { ui.steer = false; scheduleRedraw() }
         continue
       }
-      if (key === '\u001bc') {
+      if (norm === '\u001bc') {
         cycleCodeBlock?.(1)
         scheduleRedraw()
         continue
       }
-      if ((key === '\u0007' || key === '\u001bg') && ui.search?.matches?.length > 0) {
+      if ((norm === '\u0007' || norm === '\u001bg') && ui.search?.matches?.length > 0) {
         jumpSearch?.(1)
         scheduleRedraw()
         continue

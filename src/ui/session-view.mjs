@@ -455,12 +455,16 @@ export async function openSession({
   // while the session is idle.
   const ANIM_TICK_MS = 100
   let animTimer = null
-  const animating = () => Boolean(extra?.running) || Boolean(pending.first) || panes.some(pane => pane?.running)
+  const animating = () => Boolean(extra?.running) || panes.some(pane => Boolean(pane?.extra?.running))
   const startAnimation = () => {
     if (animTimer || finished) return
     animTimer = setInterval(() => {
       if (finished || !animating()) return
-      extra.spin = spinPhase(Date.now())
+      const phase = spinPhase(Date.now())
+      if (extra) extra.spin = phase
+      for (const pane of panes) {
+        if (pane?.extra?.running) pane.extra.spin = phase
+      }
       requestRedraw()
     }, ANIM_TICK_MS)
     animTimer.unref?.()

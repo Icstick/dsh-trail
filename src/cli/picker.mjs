@@ -6,6 +6,7 @@ import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { segmentGraphemes, visibleWidth, clipTo, clipFlat, padTo } from '../ui/width.mjs'
 import { normalizeKey } from '../ui/keymap.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
+import { detectTerminalBackground } from '../ui/terminal-query.mjs'
 import { paletteOf } from '../ui/palette.mjs'
 import { readWorkspaces } from '../ui/workspaces.mjs'
 import { createInputProcessor, isPrintable } from './home-input.mjs'
@@ -53,8 +54,15 @@ export const picker = async ({
   if (items.length === 0) { await list(); return }
 
   const screen = injectedScreen ?? new Screen(stdout)
+  let resolvedTheme = theme
+  let pendingReplay = ''
+  if (resolvedTheme === 'auto') {
+    const detected = await detectTerminalBackground(stdin, stdout)
+    resolvedTheme = detected.kind === 'light' ? 'paper-light' : 'midnight'
+    pendingReplay = detected.leftover
+  }
   const capability = detectColorCapability(env, stdout, colorMode)
-  const themeObj = createTheme(theme, { capability, env, stream: stdout, colorMode, artPack })
+  const themeObj = createTheme(resolvedTheme, { capability, env, stream: stdout, colorMode, artPack })
   const pal = paletteOf(themeObj, capability)
   const reset = pal.reset || ''
   const paint = (col, s) => (col && reset ? col + s + reset : s)
@@ -338,6 +346,11 @@ export const picker = async ({
       }
       stdin?.on?.('data', onData)
       draw()
+      if (pendingReplay) {
+        const replay = pendingReplay
+        pendingReplay = ''
+        queueMicrotask(() => { onData?.(replay) })
+      }
     })
   } finally {
     if (onData) stdin?.off?.('data', onData)

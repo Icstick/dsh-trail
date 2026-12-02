@@ -66,3 +66,16 @@ test('a non-tty never asks anything', async () => {
   assert.deepEqual(result, { kind: null, leftover: '' })
   assert.equal(writes.length, 0)
 })
+
+test('ST-terminated replies (ESC \\ and 0x9c) parse and stray OSC fragments are stripped on timeout', async () => {
+  assert.equal(parseBackgroundReply('\x1b]11;rgb:ffff/ffff/ffff\x1b\\').kind, 'light')
+  assert.equal(parseBackgroundReply('\x1b]11;rgb:1010/1010/1010\x9c').kind, 'dark')
+
+  const { input, stream } = fakeTty()
+  const pending = detectTerminalBackground(input, stream, { timeoutMs: 15 })
+  // User typed "hi" while a truncated/unrecognized OSC reply lingered until timeout.
+  input.emit('data', 'hi\x1b]11;rgb:ffff/ff')
+  const result = await pending
+  assert.equal(result.kind, null)
+  assert.equal(result.leftover, 'hi', 'incomplete OSC reply must not leak into typed text')
+})

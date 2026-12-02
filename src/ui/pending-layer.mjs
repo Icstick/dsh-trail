@@ -3,6 +3,7 @@
 import { isApproval, isQuestion } from '../session/pending.mjs'
 import { S } from '../render/symbols.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
+import { normalizeKey } from './keymap.mjs'
 import { clipWithEllipsis } from './width.mjs'
 import { renderCard } from './card.mjs'
 
@@ -124,9 +125,10 @@ export function createPendingLayer({
     }
   }
 
-  const handleKey = (key, _ctx = {}) => {
+  const handleKey = (rawKey, _ctx = {}) => {
     const item = pending?.first
     if (!item) return false
+    const key = normalizeKey(rawKey)
     const composerEmpty = String(ui?.input ?? '').length === 0
 
     if (key === '\u001b') {

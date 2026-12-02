@@ -9,6 +9,7 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { wrap, visibleWidth, clipTo, clipWithEllipsis, padTo, stripAnsi, charWidth } from './width.mjs'
 import { paletteOf } from './palette.mjs'
 import { artPackOf } from './art-pack.mjs'
+import { spinGlyph } from './spin.mjs'
 
 const ESC = '\x1b['
 const RESET = ESC + '0m'
@@ -201,7 +202,8 @@ const formatPaneHeaderText = (pane, focused, maxW, pack = 'default') => {
   const title = cleanTitleText(pane?.title ?? '')
   const parts = [sidPart, title].filter(Boolean).join(' \u00b7 ')
   const focusBadge = focused ? ' [\u7126\u70b9]' : ''
-  const stateBadge = (pane?.hasPending ? ' !' : '') + (pane?.running ? ' \u27f3' : '')
+  const runMark = pane?.spin === undefined || pane?.spin === null ? '\u27f3' : spinGlyph(pane.spin)
+  const stateBadge = (pane?.hasPending ? ' !' : '') + (pane?.running ? ' ' + runMark : '')
   const tailBadge = focusBadge + stateBadge
   const prefixText = dot + (parts ? ' ' : '')
   const partsBudget = Math.max(0, maxW - visibleWidth(prefixText) - visibleWidth(tailBadge))
@@ -410,10 +412,10 @@ export class Screen {
     if (!out) return
     const tail = CURSOR_TAIL_RE.exec(out)
     if (tail) {
-      this.stream.write(HOME + SYNC_ON + out.slice(0, tail.index) + SYNC_OFF + tail[0])
+      this.stream.write(SYNC_ON + HOME + out.slice(0, tail.index) + SYNC_OFF + tail[0])
       return
     }
-    this.stream.write(HOME + SYNC_ON + out + SYNC_OFF)
+    this.stream.write(SYNC_ON + HOME + out + SYNC_OFF)
   }
 
   _beginBox(frame, pal) {

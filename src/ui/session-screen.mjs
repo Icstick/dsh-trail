@@ -217,6 +217,7 @@ export function createScreenView(ctx) {
         sessionId: pane.sessionId,
         title: paneTitle(pane),
         running: Boolean(pane.extra?.running),
+        spin: pane.extra?.spin,
         hasPending: Boolean(hasPendingFor?.(pane.sessionId)),
         lines,
         turnLines,
@@ -249,9 +250,10 @@ export function createScreenView(ctx) {
     const focusedPane = panes[focus]
     const fTitle = paneTitle(focusedPane)
     const running = Boolean(focusedPane?.extra?.running)
+    const anyRunning = running || panes.some(pane => Boolean(pane?.extra?.running))
     // Tell the terminal itself, not just the status line: one spinner in the tab
     // beats a caption nobody looks at while a long turn runs.
-    screen.setProgress?.(running ? 3 : 0)
+    screen.setProgress?.(anyRunning ? 3 : 0)
     const nextTitle = 'dsh-trail' + (fTitle ? ' \u00b7 ' + (running ? '\u27f3 ' : '') + fTitle : '')
     if (nextTitle !== lastTitle) {
       lastTitle = nextTitle

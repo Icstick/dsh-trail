@@ -169,3 +169,26 @@ test('the default bindings still resolve after kitty translation', () => {
   assert.equal(map.resolve(normalizeKey('\u001b[13;2u'), 'composer')?.action, 'input:newline')
   assert.equal(map.resolve(normalizeKey('\u001b[13u'), 'composer')?.action, 'input:submit')
 })
+
+test('kitty lock modifiers (NumLock/CapsLock), Shift+Tab, Alt+Shift, and CSI functional keys normalize cleanly', () => {
+  // NumLock (+128) and CapsLock (+64) must not break Shift+Enter, Esc, Ctrl+C, or Alt+Y
+  assert.equal(normalizeKey('\u001b[13;130u'), '\u001b[13;2u')
+  assert.equal(normalizeKey('\u001b[57414;130u'), '\u001b[13;2u')
+  assert.equal(normalizeKey('\u001b[27;129u'), '\u001b')
+  assert.equal(normalizeKey('\u001b[27;65u'), '\u001b')
+  assert.equal(normalizeKey('\u001b[99;133u'), '\u0003')
+  assert.equal(normalizeKey('\u001b[121;131u'), '\u001by')
+  assert.equal(normalizeKey('\u001b[121;4u'), '\u001bY')
+  // Shift+Tab normalizes to canonical CSI Z
+  assert.equal(normalizeKey('\u001b[9;2u'), '\u001b[Z')
+  assert.equal(normalizeKey('\u001b[9;130u'), '\u001b[Z')
+  // Functional CSI keys with lock bits normalize back to standard bindings
+  assert.equal(normalizeKey('\u001b[1;129A'), '\u001b[A')
+  assert.equal(normalizeKey('\u001b[1;133A'), '\u001b[1;5A')
+  assert.equal(normalizeKey('\u001b[5;129~'), '\u001b[5~')
+  assert.equal(normalizeKey('\u001b[1;129R'), '\u001bOR')
+  assert.equal(normalizeKey('\u001b[1;130R'), '\u001b[1;2R')
+  const map = createKeymap()
+  assert.equal(map.resolve(normalizeKey('\u001b[13;130u'), 'composer')?.action, 'input:newline')
+  assert.equal(map.resolve(normalizeKey('\u001b[1;129R'), 'view')?.action, 'search:next')
+})

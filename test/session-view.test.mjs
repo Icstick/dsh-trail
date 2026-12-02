@@ -844,3 +844,95 @@ test('theme = "auto" keeps the dark default when the terminal says nothing', asy
   input.emit('data', '\u0004')
   await done
 })
+
+test('openSession handles Kitty Esc/Alt+P and keeps split background spinner & OSC 9;4 active', async () => {
+  const { stream, input } = createFakeTty(100, 26)
+  let wakePane1 = null
+  const pane1Queue = []
+  const pushPane1 = frame => {
+    pane1Queue.push(frame)
+    wakePane1?.()
+    wakePane1 = null
+  }
+  const mocks = baseMocks({
+    snapshotRecords: [
+      { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'pane 1 work' }] } },
+    ],
+  })
+  const followSession = async function* (opts) {
+    yield {
+      type: 'snapshot',
+      header: { id: opts.sessionId, title: '测试会话' },
+      cursor: 1,
+      hasMore: false,
+      records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'pane 1 work' }] } } }],
+    }
+    if (opts.sessionId !== 'session-1') {
+      await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+      return
+    }
+    while (!opts.signal.aborted) {
+      if (pane1Queue.length > 0) {
+        yield pane1Queue.shift()
+        continue
+      }
+      await new Promise(resolve => {
+        wakePane1 = resolve
+        opts.signal.addEventListener('abort', resolve, { once: true })
+      })
+    }
+  }
+
+  const done = openSession({
+    sessionId: 'session-1',
+    secondId: 'session-2',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Submit a prompt in pane 1 so prompt history is populated, then recall with Kitty Alt+P (112;3u)
+  input.emit('data', 'first prompt\r')
+  await flush()
+  input.emit('data', '\u001b[112;3u')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('first prompt'), 'Kitty Alt+P recalls prompt history')
+  input.emit('data', '\u0015') // Ctrl+U clear
+  await flush()
+
+  // Start pane 1 running, then switch focus to idle pane 2
+  stream.clear()
+  pushPane1({ type: 'event', event: { seq: 2, type: 'turn/started', data: {} } })
+  await flush()
+  assert.ok(stream.text.includes('\u001b]9;4;3\u0007'), 'OSC 9;4;3 emitted when pane 1 starts running')
+  stream.clear()
+
+  // Switch focus to pane 2 (idle)
+  input.emit('data', '\u0002w')
+  await flush()
+  assert.equal(stream.text.includes('\u001b]9;4;0\u0007'), false, 'OSC 9;4 must stay active while background pane runs')
+
+  // Wait >150ms for animation ticker to advance background pane's spinner
+  stream.clear()
+  await new Promise(resolve => setTimeout(resolve, 160))
+  await flush()
+  assert.ok(/[\u25dc\u25e0\u25dd\u25de\u25e1\u25df]/u.test(stripAnsi(stream.text)), 'background pane spinner continues animating')
+
+  // Kitty Esc (27u) clears search/steer cleanly
+  input.emit('data', '/find pane\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('搜索 "pane"'))
+  stream.clear()
+  input.emit('data', '\u001b[27u')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('搜索 "pane"'), false, 'Kitty Esc clears search bar')
+
+  input.emit('data', '\u0004')
+  await done
+})
