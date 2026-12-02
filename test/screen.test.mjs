@@ -573,3 +573,27 @@ test('a resize invalidates the row cache and repaints every row', () => {
   const painted = (stream.text.match(/\u001b\[\d+;1H/gu) || []).length
   assert.equal(painted, 10, 'every row is painted after a width change')
 })
+test('turn progress is reported to the terminal with OSC 9;4 and only on change', () => {
+  const { screen, stream } = screenOf(80, 24)
+  screen.setProgress(3)
+  assert.equal(stream.text, '\u001b]9;4;3\u0007', 'indeterminate spinner while running')
+  stream.clear()
+  screen.setProgress(3)
+  assert.equal(stream.text, '', 'the same state is not re-sent every frame')
+  screen.setProgress(0)
+  assert.equal(stream.text, '\u001b]9;4;0\u0007', 'cleared when the turn ends')
+  stream.clear()
+  screen.setProgress(1, 42)
+  assert.equal(stream.text, '\u001b]9;4;1;42\u0007', 'a percentage rides along when known')
+})
+
+test('leaving the alternate screen clears a spinner that was still running', () => {
+  const { screen, stream } = screenOf(80, 24)
+  screen.attention = null
+  screen.enter()
+  stream.clear()
+  screen.setProgress(3)
+  stream.clear()
+  screen.exit()
+  assert.ok(stream.text.includes('\u001b]9;4;0\u0007'), 'exit clears the progress indicator')
+})

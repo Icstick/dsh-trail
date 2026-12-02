@@ -454,8 +454,28 @@ export class Screen {
     if (!this.entered) return
     this.entered = false
     this.invalidate()
+    // A turn left running when the client quits must not leave the tab spinning.
+    if (this.progressKey !== undefined && this.progressKey !== '0') this.setProgress(0)
     this.disposeResize?.()
     this.stream.write(RESET + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '?25h' + ESC + '?1049l' + '\x1b]2;\x07')
+  }
+
+  /**
+   * Report turn progress to the terminal itself (OSC 9;4), so the tab or taskbar
+   * shows a spinner while the agent works. State only changes on transition, and
+   * a terminal that does not understand the sequence ignores it.
+   */
+  setProgress(state = 0, percent = null) {
+    const code = Number.isFinite(Number(state)) ? Number(state) : 0
+    // Number(null) is 0, so an absent percentage has to be caught before the
+    // numeric test or every spinner would claim "0% done".
+    const hasPercent = percent !== null && percent !== undefined && Number.isFinite(Number(percent))
+    const pct = hasPercent ? Math.max(0, Math.min(100, Math.round(Number(percent)))) : null
+    const key = code + (pct === null ? '' : ':' + pct)
+    if (this.progressKey === key) return
+    this.progressKey = key
+    const payload = code === 0 ? '0' : (pct === null ? String(code) : code + ';' + pct)
+    this.stream.write('\x1b]9;4;' + payload + '\x07')
   }
 
   setTitle(title = '') {

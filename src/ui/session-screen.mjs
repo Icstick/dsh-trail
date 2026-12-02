@@ -234,6 +234,9 @@ export function createScreenView(ctx) {
     const focusedPane = panes[focus]
     const fTitle = paneTitle(focusedPane)
     const running = Boolean(focusedPane?.extra?.running)
+    // Tell the terminal itself, not just the status line: one spinner in the tab
+    // beats a caption nobody looks at while a long turn runs.
+    screen.setProgress?.(running ? 3 : 0)
     const nextTitle = 'dsh-trail' + (fTitle ? ' \u00b7 ' + (running ? '\u27f3 ' : '') + fTitle : '')
     if (nextTitle !== lastTitle) {
       lastTitle = nextTitle
