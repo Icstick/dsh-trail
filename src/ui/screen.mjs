@@ -449,6 +449,11 @@ export class Screen {
      * never reached by a relative cursor move.
      */
     const emitRow = (r, content, closeSrc = content, opts = {}) => {
+      // Never write past the last row: in the alternate screen a newline on the
+      // bottom line scrolls the whole frame up and leaves the top row missing and
+      // the bottom rows overlapping. A layout that overshoots is a bug, but it
+      // must not corrupt the screen on the way out.
+      if (r > rows) return ''
       const close = closeCellEscapes(closeSrc, sgrReset)
       const framed = borderOn && !opts.raw
       const gutter = opts.gutter || '\u2502'
