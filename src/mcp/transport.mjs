@@ -205,7 +205,9 @@ export function createStdioTransport({
             'ERR_ELICITATION_TIMEOUT',
           ))
         }, timeoutMs)
-        entry.timer.unref?.()
+        // Not unref'd: the caller is awaiting this promise, and a pending promise
+        // is not a handle. With nothing else ref'd, an unref'd timer lets the
+        // process exit before the timeout fires.
       }
 
       if (signal) {
