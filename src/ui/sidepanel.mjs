@@ -1,7 +1,7 @@
 // The right-hand panel, shown only at the wide breakpoint. It holds the
 // numbers you want to glance at rather than read: how full the context is,
 // which model is answering, how big the Session is, and latest work-state.
-import { visibleWidth, clipFlat, clipTo } from './width.mjs'
+import { visibleWidth, clipFlat, clipTo, padTo } from './width.mjs'
 import { breakpoint, sidePanelWidth } from './responsive.mjs'
 import { renderUserText, shortCwd } from '../render/text.mjs'
 import { formatDuration } from '../render/text-utils.mjs'
@@ -17,6 +17,27 @@ const isMonoPal = pal => Boolean(
     k => CHROMATIC_SGR_RE.test(String(pal[k] ?? '')),
   ),
 )
+
+// Section marks. Geometric shapes rather than pictographs: they stay one cell
+// wide in a monospace font and read as part of the same family as ● ◇ ▓.
+const SECTION_ICONS = {
+  '上下文': '▤',   // 上下文 ▤
+  '模型': '◈',         // 模型   ◈
+  '会话': '▣',         // 会话   ▣
+  '当前进展': '◎', // 当前进展 ◎
+  '看板娘': '✦︎', // 看板娘 ✦︎
+}
+
+// Counts are read at a glance, not counted on fingers: 190572 is noise next to
+// 190.6k, and the pair only needs to be comparable.
+const compactNum = value => {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return String(value ?? '?')
+  const abs = Math.abs(n)
+  if (abs < 10000) return String(Math.round(n))
+  if (abs < 1000000) return (n / 1000).toFixed(1).replace(/\.0$/u, '') + 'k'
+  return (n / 1000000).toFixed(1).replace(/\.0$/u, '') + 'M'
+}
 
 const bar = (percent, cells, pack = 'default') => {
   if (pack === 'engineering') {
@@ -92,14 +113,20 @@ export function sidePanel(state, extra = {}, columns = 0, {
       }
       return
     }
-    const label = pack === 'atelier' ? '\u2726\uFE0E ' + text : text
+    const icon = SECTION_ICONS[text]
+    const label = pack === 'atelier'
+      ? '\u2726\uFE0E ' + text
+      : (icon ? icon + ' ' + text : text)
     const title = clipFlat(label, inner)
     rows.push(C ? (C.heading || C.bold || '') + title + C.reset : title)
   }
 
+  // One column for every label, so the values line up instead of stepping in
+  // and out with the length of the word in front of them.
+  const LABEL_W = 7
   const field = (label, value, valColor = null) => {
-    const cleanLabel = clipFlat(label, Math.max(1, inner - 4))
-    const prefix = '  ' + cleanLabel + ' '
+    const cleanLabel = clipFlat(label, LABEL_W)
+    const prefix = '  ' + padTo(cleanLabel, LABEL_W) + ' '
     const budget = Math.max(1, inner - visibleWidth(prefix))
     const cleanVal = clipFlat(String(value ?? ''), budget)
     const plain = clipTo(prefix + cleanVal, width - 2)
@@ -127,7 +154,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
     } else {
       rows.push(line)
     }
-    field('tokens', projectedTokens + ' / ' + contextWindow)
+    field('tokens', compactNum(projectedTokens) + ' / ' + compactNum(contextWindow))
     if (percent >= 85) {
       const alertText = percent >= 90 ? '高水位 · 建议新开/压缩' : '接近上限'
       const alertCol = percent >= 90 ? (C?.error || '') : (C?.warning || '')
@@ -143,7 +170,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
   field('name', model?.model ?? '?')
   if (model?.reasoningEffort) field('effort', model.reasoningEffort)
   const usage = state?.projections?.tokenUsage
-  if (usage?.outputTokens !== undefined) field('out', usage.outputTokens)
+  if (usage?.outputTokens !== undefined) field('out', compactNum(usage.outputTokens))
 
   const timing = resolveTimingStats(state, extra, now)
   heading('会话')

@@ -32,7 +32,7 @@ test('the panel reports context percentage and tokens', () => {
   const text = sidePanel(state(), {}, 160).body.join('\n')
   assert.match(text, /上下文/)
   assert.match(text, /25%/)
-  assert.match(text, /25000 \/ 100000/)
+  assert.match(text, /25k \/ 100k/, 'counts are compacted for glancing, not counted')
 })
 
 test('the panel reports the model and its effort', () => {
@@ -99,13 +99,13 @@ test('a panel row is padded to exactly the panel width', () => {
 test('sidePanel starts at row 0 without leading spacer, renders short cwd, and compacts spacers under tight maxRows', () => {
   const st = state({ header: { agentPreset: 'yuki', cwd: 'D:\\repo\\dsh-trail' } })
   const full = sidePanel(st, {}, 160)
-  assert.match(stripAnsi(full.body[0]), /^上下文/)
+  assert.match(stripAnsi(full.body[0]), /^\u25a4 上下文/)
   assert.ok(full.body.some(line => stripAnsi(line).includes('repo/dsh-trail')))
 
   const compact = sidePanel(st, {}, 160, { maxRows: 8 })
   assert.ok(compact.body.length <= 8)
   assert.equal(compact.body.includes(''), false)
-  assert.match(stripAnsi(compact.body[0]), /^上下文/)
+  assert.match(stripAnsi(compact.body[0]), /^\u25a4 上下文/)
 })
 
 test('sidePanel shows high-watermark alert >= 85%, live/post timing stats, safe ? fallback, and optional mascotPose', () => {
@@ -139,5 +139,5 @@ test('sidePanel shows high-watermark alert >= 85%, live/post timing stats, safe 
     160,
   )
   assert.equal(invalid.body.map(stripAnsi).join('\n').includes('NaN'), false)
-  assert.match(invalid.body.map(stripAnsi).join('\n'), /tokens \?/)
+  assert.match(invalid.body.map(stripAnsi).join('\n'), /tokens\s+\?/)
 })
