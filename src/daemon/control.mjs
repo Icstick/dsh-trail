@@ -192,11 +192,22 @@ export async function spawnDetachedServe({ argv, cacheRoot, extraEnv = {} }) {
     try { fs.closeSync(logFd) } catch {}
   }
 
-  const deadline = Date.now() + 1500
-  while (Date.now() < deadline && !childExited) {
+  // Wait for the child to publish its pid record, because the caller is about to
+  // tell the user the daemon is running. Returning before the record exists means
+  // the message says "started" while "serve --status" finds nothing, and on a slow
+  // machine the child's own startup can easily outlast the old 1.5s window.
+  const deadline = Date.now() + 10_000
+  let ready = false
+  while (Date.now() < deadline) {
     const rec = readPid(pid)
-    if (rec?.pid === child.pid && rec?.nonce) break
+    if (rec?.pid === child.pid && rec?.nonce) { ready = true; break }
+    if (childExited) break
     await new Promise(resolve => setTimeout(resolve, 40))
+  }
+  if (!ready) {
+    throw new Error(childExited
+      ? 'serve 子进程启动后立刻退出；看 ' + logPath + ' 里的原因'
+      : 'serve 子进程 10s 内没有写 pid 文件；看 ' + logPath)
   }
   return child.pid
 }
