@@ -47,8 +47,10 @@ test('the side panel only exists at the wide breakpoint', () => {
 test('a narrow status bar drops the fields you can infer from the screen', () => {
   const text = statusBar(state(), { connected: true, running: true }, 40)
   assert.ok(text.includes('●'), 'the connection dot survives a narrow bar: ' + text)
-  assert.ok(text.includes('abcdef12'), text)
-  // dropped: event count, model, preset, ctx, more-history
+  // The identity is the preset; the session id only shows when there is none.
+  assert.ok(text.includes('yuki'), text)
+  assert.equal(text.includes('abcdef12'), false, text)
+  // dropped: event count, model, ctx, more-history
   assert.equal(text.includes('2 条'), false, text)
   assert.equal(text.includes('deepseek-flash'), false, text)
   assert.equal(text.includes('ctx'), false, text)

@@ -159,9 +159,12 @@ test('Golden Frame 1 (145x40 wide): sidepanel + CJK table + borderless code bloc
   assert.ok(joined.includes('#987654'))
   assert.equal(joined.includes('\u258e \u276f [acp:observation'), false)
 
-  // Segmented statusBar (omits 已连接 & 更多历史)
+  // Segmented statusBar (omits 已连接 & 更多历史). Identity is the preset, not the
+  // session id — the id is a row in a database, and it only shows when no preset
+  // is set (see the narrow-bar case in responsive.test.mjs).
   const statusPlain = plainRows[plainRows.length - 1]
-  assert.ok(statusPlain.includes('wide1450'))
+  assert.ok(statusPlain.includes('engineer'))
+  assert.equal(statusPlain.includes('wide1450'), false)
   assert.ok(statusPlain.includes('ctx 33%'))
   assert.equal(statusPlain.includes('已连接'), false)
   assert.equal(statusPlain.includes('更多历史'), false)

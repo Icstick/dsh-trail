@@ -10,6 +10,7 @@ import { CATEGORIES, DEFAULTS } from './detail.mjs'
 import { renderEvent, renderAssistantMarkdownLines } from './render-events.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent, rawTextOf } from './background.mjs'
 import { breakpoint, isCompact } from './responsive.mjs'
+import { spinGlyph } from './spin.mjs'
 import { visibleWidth, clipTo, clipFlat, clipTailTo, padTo, highlightAnsi, stripAnsi } from './width.mjs'
 
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
@@ -528,23 +529,25 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
   const dotText = connected ? '\u25cf' : '\u25cb 重连中'
   const shortId = clipFlat(String(state?.header?.id ?? '').replace('session-', ''), 8)
   const usePill = pack !== 'default' && !compact && (width === 0 || width >= 60)
+  // Who you are talking to, not which row in a database this is: the preset names
+  // the assistant, and the session id only stands in when there is no preset.
+  const identity = clipFlat(state?.header?.agentPreset ?? shortId, 20)
 
   const leftItems = usePill
     ? [{
         key: 'dotPill',
         text: pack === 'engineering'
-          ? '[' + dotText + ' ' + shortId + ']'
-          : ' ' + dotText + ' ' + shortId + ' ',
+          ? '[' + dotText + ' ' + identity + ']'
+          : ' ' + dotText + ' ' + identity + ' ',
       }]
     : [
         { key: 'dot', text: dotText },
-        { key: 'id', text: shortId },
+        { key: 'preset', text: identity },
       ]
   if (!narrow) {
     const selection = state?.projections?.modelSelection
     const model = selection?.next ?? selection?.lastUsed
     if (model?.model) leftItems.push({ key: 'model', text: clipFlat(model.model, 32) })
-    if (state?.header?.agentPreset) leftItems.push({ key: 'preset', text: clipFlat(state.header.agentPreset, 20) })
   }
 
   const rightItems = []
@@ -570,12 +573,15 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
       : (pack === 'atelier' && !compact ? ' \u25c8 队列 ' + extra.queueSize + ' ' : '队列 ' + extra.queueSize)
     rightItems.push({ key: 'queue', text: qText })
   }
+  // Without a clock the mark is static, which is what every non-interactive
+  // renderer (plain tail, exports, tests) wants.
+  const runGlyph = extra?.spin === undefined || extra?.spin === null ? '\u27f3' : spinGlyph(extra.spin)
   if (extra?.running) {
     if (!compact && timing.rateCps !== null) rightItems.push({ key: 'rate', text: timing.rateCps + 'c/s' })
     if (!compact && timing.elapsedMs !== null) rightItems.push({ key: 'elapsed', text: formatDuration(timing.elapsedMs) })
     const rText = (pack === 'engineering' && !compact)
-      ? '[\u27f3 运行中]'
-      : (pack === 'atelier' && !compact ? ' ' + S.reasoning + ' \u27f3 运行中 ' : '\u27f3 运行中')
+      ? '[' + runGlyph + ' 运行中]'
+      : (pack === 'atelier' && !compact ? ' ' + S.reasoning + ' ' + runGlyph + ' 运行中 ' : runGlyph + ' 运行中')
     rightItems.push({ key: 'run', text: rText })
   } else if (!narrow && timing.lastTurnDurationMs !== null) {
     rightItems.push({ key: 'dur', text: '耗时 ' + formatDuration(timing.lastTurnDurationMs) })
@@ -583,7 +589,15 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
   if (extra?.note) rightItems.push({ key: 'note', text: clipFlat(extra.note, 40) })
 
   const sep = pack === 'engineering' && !compact ? ' \u2502 ' : ' \u00b7 '
-  const joinText = items => items.map(item => item.text).join(sep)
+  // The connection dot labels whatever follows it: "● yuki", not "● · yuki".
+  const glueAfter = item => (item.key === 'dot' || item.key === 'dotPill' ? ' ' : sep)
+  const joinText = items => items
+    .map((item, index) => item.text + (index + 1 < items.length ? glueAfter(item) : ''))
+    .join('')
+  const joinStyled = (items, styleFn, styledSep) => items.map((item, index) => {
+    const glue = index + 1 < items.length ? glueAfter(item) : ''
+    return styleFn(item) + (glue === sep ? styledSep : glue)
+  }).join('')
 
   if (!width) {
     const leftText = joinText(leftItems)
@@ -593,12 +607,24 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
     const base = (C.statusBg || '') + (C.statusFg || '')
     const sepCol = pack === 'engineering' ? (C.border || C.dim || '') : ''
     const styledSep = sepCol ? sepCol + sep + C.reset + base : sep
-    const styledLeft = leftItems.map(it => styleLeft(it, C, base, connected)).join(styledSep)
-    const styledRight = rightItems.map(it => styleRight(it, C, base, ctxPercent, pack)).join(styledSep)
+    const styledLeft = joinStyled(leftItems, it => styleLeft(it, C, base, connected), styledSep)
+    const styledRight = joinStyled(rightItems, it => styleRight(it, C, base, ctxPercent, pack), styledSep)
     return base + (styledRight ? styledLeft + styledSep + styledRight : styledLeft) + C.reset
   }
 
-  let rightPlain = joinText(rightItems)
+  // Three segments when the terminal is wide: who is answering on the left, what
+  // the current turn is doing in the middle, what is left of the budget on the
+  // right. Only the middle comes and goes, so the other two never move.
+  // State first, then the numbers behind it: "◝ 运行中 · 7.7s · 152c/s" answers
+  // the question the eye is asking before it reads anything else.
+  const liveKeys = new Set(['rate', 'elapsed', 'run'])
+  const liveItems = ['run', 'elapsed', 'rate']
+    .map(key => rightItems.find(item => item.key === key))
+    .filter(Boolean)
+  const tailItems = rightItems.filter(item => !liveKeys.has(item.key))
+  const threeWay = liveItems.length > 0 && width >= 120
+
+  let rightPlain = joinText(threeWay ? tailItems : rightItems)
   let rightTruncated = false
   const rightBudget = Math.max(4, width - 8)
   if (visibleWidth(rightPlain) > rightBudget) {
@@ -606,6 +632,7 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
     rightTruncated = true
   }
 
+  let livePlain = threeWay ? joinText(liveItems) : ''
   const room = Math.max(4, width - visibleWidth(rightPlain) - (rightPlain ? 2 : 0))
   while (leftItems.length > (usePill ? 1 : 2) && visibleWidth(joinText(leftItems)) > room) leftItems.pop()
   let leftPlain = joinText(leftItems)
@@ -614,9 +641,23 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
     leftPlain = clipTo(leftPlain, room)
     leftTruncated = true
   }
+  // The middle only earns its space when the two edges still clear each other.
+  if (livePlain && visibleWidth(leftPlain) + visibleWidth(livePlain) + visibleWidth(rightPlain) + 6 > width) {
+    livePlain = ''
+  }
 
-  const gap = rightPlain ? Math.max(1, width - visibleWidth(leftPlain) - visibleWidth(rightPlain)) : Math.max(0, width - visibleWidth(leftPlain))
-  const combinedPlain = leftPlain + ' '.repeat(gap) + rightPlain
+  const free = width - visibleWidth(leftPlain) - visibleWidth(livePlain) - visibleWidth(rightPlain)
+  let gapHead = 0
+  let gapTail = 0
+  if (livePlain) {
+    gapHead = Math.max(1, Math.floor(free / 2))
+    gapTail = Math.max(1, free - gapHead)
+  } else if (rightPlain) {
+    gapHead = Math.max(1, free)
+  } else {
+    gapHead = Math.max(0, free)
+  }
+  const combinedPlain = leftPlain + ' '.repeat(gapHead) + livePlain + ' '.repeat(gapTail) + rightPlain
   const overflowed = visibleWidth(combinedPlain) > width
   if (overflowed) {
     const clipped = clipTo(combinedPlain, width)
@@ -632,11 +673,14 @@ export function statusBar(state, extra = {}, width = 0, opts = {}) {
   const styledSep = sepCol ? sepCol + sep + C.reset + base : sep
   const styledLeft = leftTruncated
     ? leftPlain
-    : leftItems.map(it => styleLeft(it, C, base, connected)).join(styledSep)
+    : joinStyled(leftItems, it => styleLeft(it, C, base, connected), styledSep)
   const styledRight = rightTruncated
     ? rightPlain
-    : rightItems.map(it => styleRight(it, C, base, ctxPercent, pack)).join(styledSep)
-  return base + styledLeft + ' '.repeat(gap) + styledRight + C.reset
+    : joinStyled(threeWay ? tailItems : rightItems, it => styleRight(it, C, base, ctxPercent, pack), styledSep)
+  const styledLive = livePlain
+    ? joinStyled(liveItems, it => styleRight(it, C, base, ctxPercent, pack), styledSep)
+    : ''
+  return base + styledLeft + ' '.repeat(gapHead) + styledLive + ' '.repeat(gapTail) + styledRight + C.reset
 }
 
 function styleLeft(item, C, base, connected) {

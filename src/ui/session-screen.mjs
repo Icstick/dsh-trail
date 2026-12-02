@@ -2,6 +2,7 @@
 import { buildUnits, statusBar, createUnitCache } from './view.mjs'
 import { visibleWidth, clipFlat } from './width.mjs'
 import { sidePanel } from './sidepanel.mjs'
+import { spinGlyph } from './spin.mjs'
 import { paletteOf } from './palette.mjs'
 import { dimPalette } from './dim.mjs'
 import { artPackOf } from './art-pack.mjs'
@@ -259,9 +260,11 @@ export function createScreenView(ctx) {
 
     // Title bar right side: the split mode, or the session title with a running
     // mark — window chrome rather than a second status bar.
+    const spinValue = typeof ctx.extra === 'function' ? ctx.extra()?.spin : undefined
+    const runGlyph = spinValue === undefined || spinValue === null ? '\u27f3' : spinGlyph(spinValue)
     const outerBadge = panes.length > 1
       ? (ctx.orientation() === 'horizontal' ? '上下分屏' : '左右分屏')
-      : ((running ? '\u27f3 ' : '') + (fTitle || ''))
+      : ((running ? runGlyph + ' ' : '') + (fTitle || ''))
 
     screen.drawPanes({
       panes: rendered,

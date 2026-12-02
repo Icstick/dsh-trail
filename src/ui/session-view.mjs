@@ -18,6 +18,7 @@ import { createLayers } from './layers.mjs'
 import { createKeymap, normalizeKey } from './keymap.mjs'
 import { createBottom } from './bottom.mjs'
 import { createPane } from './pane.mjs'
+import { spinPhase } from './spin.mjs'
 import { createScrolling } from './scrolling.mjs'
 import { createScreenView } from './session-screen.mjs'
 import { startEvents } from './session-events.mjs'
@@ -448,6 +449,28 @@ export async function openSession({
   })
   const redraw = screenView.draw
 
+  // A turn in flight is the only thing on this screen that moves by itself, so it
+  // gets a clock. One tick sets the spinner frame and asks for a repaint; row
+  // diffing turns that into a single repainted row, and nothing ticks at all
+  // while the session is idle.
+  const ANIM_TICK_MS = 100
+  let animTimer = null
+  const animating = () => Boolean(extra?.running) || Boolean(pending.first) || panes.some(pane => pane?.running)
+  const startAnimation = () => {
+    if (animTimer || finished) return
+    animTimer = setInterval(() => {
+      if (finished || !animating()) return
+      extra.spin = spinPhase(Date.now())
+      requestRedraw()
+    }, ANIM_TICK_MS)
+    animTimer.unref?.()
+  }
+  const stopAnimation = () => {
+    if (!animTimer) return
+    clearInterval(animTimer)
+    animTimer = null
+  }
+
   const settlePending = async outcome => {
     const item = pending.first
     if (!item) return
@@ -498,6 +521,7 @@ export async function openSession({
 
   const restore = () => {
     finished = true
+    stopAnimation()
     if (restored) return
     restored = true
     screen.onResize = null
@@ -602,6 +626,7 @@ export async function openSession({
   // Entering the alternate screen clears it; draw once immediately or the first
   // frame stays blank until something else happens to request a redraw.
   redraw()
+  startAnimation()
   try { input.setRawMode?.(true) } catch {}
   input.resume?.()
   input.setEncoding?.('utf8')
