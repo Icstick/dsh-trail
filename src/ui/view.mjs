@@ -8,7 +8,7 @@ import { paletteOf } from './palette.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { CATEGORIES, DEFAULTS } from './detail.mjs'
 import { renderEvent, renderAssistantMarkdownLines } from './render-events.mjs'
-import { classifyInboxOrUserEvent, renderBackgroundEvent } from './background.mjs'
+import { classifyInboxOrUserEvent, renderBackgroundEvent, rawTextOf } from './background.mjs'
 import { breakpoint, isCompact } from './responsive.mjs'
 import { visibleWidth, clipTo, clipFlat, clipTailTo, padTo, highlightAnsi, stripAnsi } from './width.mjs'
 
@@ -175,11 +175,24 @@ export function buildUnits(state, {
   }
 
   const events = state?.events ?? []
+  // The host echoes every user message into the agent inbox as well, so the same
+  // text arrives twice: once as user/message and once as agent/inbox/spliced. The
+  // splice is redundant — it is the same turn, not a second one.
+  const seenUserText = new Set()
+  const normalizeForDedup = text => String(text ?? '').replace(/\s+/gu, ' ').trim().slice(0, 400)
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]
     const seq = event?.seq
     const id = 'e' + (seq ?? index)
     const cacheKey = cache?.entries && typeof seq === 'number' && Number.isFinite(seq) ? id : null
+
+    if (event?.type === 'user/message') {
+      const own = normalizeForDedup(rawTextOf(event))
+      if (own) seenUserText.add(own)
+    } else if (event?.type === 'agent/inbox/spliced') {
+      const echoed = normalizeForDedup(rawTextOf(event))
+      if (echoed && seenUserText.has(echoed)) continue
+    }
 
     const isResult = event?.type === 'tool/result'
     const isDecided = event?.type === 'approval/decided'

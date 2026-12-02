@@ -6,6 +6,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildLines, buildUnits } from '../src/ui/view.mjs'
 import { S } from '../src/render/symbols.mjs'
+import { createSessionState } from '../src/session/store.mjs'
+import { createDetails } from '../src/ui/detail.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
 
 const fixture = () => ({
   events: [
@@ -132,4 +135,32 @@ test('6-key details object falls back cleanly to system/job/approval defaults', 
   assert.equal(units[0].kind, 'system')
   assert.equal(units[0].lines.length, 1)
   assert.ok(stripAnsi(units[0].lines[0]).includes('状态快照'))
+})
+
+const plainState = events => ({
+  events,
+  header: { id: 'session-dup' },
+  projections: {},
+  hasMore: false,
+  streaming: new Map(),
+})
+
+test('a user message echoed into the inbox renders once, not twice', () => {
+  const body = '建新branch一点一点做吧，定个goal'
+  const units = buildUnits(plainState([
+    { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: body }], role: 'user' } },
+    { seq: 2, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: body }] }] } },
+  ]), { width: 60, details: createDetails({}).values, theme: null })
+  const plain = units.map(u => stripAnsi(u.lines.join('\n'))).join('\n')
+  assert.equal(plain.split(body).length - 1, 1, 'the echoed turn is dropped: ' + JSON.stringify(plain.slice(0, 240)))
+})
+
+test('a different inbox splice is still rendered', () => {
+  const units = buildUnits(plainState([
+    { seq: 1, type: 'user/message', data: { content: [{ type: 'text', text: '真正的消息' }], role: 'user' } },
+    { seq: 2, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: '[acp:observation | id=obs_1] 后台扫描完成' }] }] } },
+  ]), { width: 60, details: createDetails({}).values, theme: null })
+  const plain = units.map(u => stripAnsi(u.lines.join('\n'))).join('\n')
+  assert.ok(plain.includes('真正的消息'))
+  assert.ok(plain.includes('后台扫描完成'), 'other splices survive: ' + plain.slice(0, 300))
 })

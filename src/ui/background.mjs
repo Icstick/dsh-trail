@@ -9,6 +9,9 @@ const WORK_STATE_HARNESS_RE = /^运行状态[（(]harness/i
 const WORK_STATE_KEY_RE = /^(?:goal|next|decided|open|handoff)\s*:/gim
 const OBS_TAG_RE = /^\[acp:observation(?:\s[^\]]*|\s*\|[^\]]*)?\]/i
 const SYS_TAG_RE = /^\[(?:system|harness|hook|context|memory|auto-inject|acp:[a-z0-9_-]+)(?:\s+[^\]]*|\s*\|[^\]]*)?\]/i
+// Harness blocks that arrive as XML-ish tags rather than [brackets]:
+// <system-reminder>, <deja-recall>, <goal_round>, ... — no metadata, no bracket.
+const ANGLE_TAG_RE = /^<[a-z][a-z0-9:_-]*\b/i
 
 const WORK_STATE_META = new Set(['work-state', 'work_state'])
 const OBS_META = new Set(['observation', 'acp:observation'])
@@ -39,6 +42,32 @@ const extractRawText = event => {
   }
   return ''
 }
+
+// The harness marks where a "user" message really came from. Reading it is the
+// only reliable way to tell a person from a plugin: the injected ones are shaped
+// exactly like user messages, and several of them (system-reminder, deja-recall)
+// carry no [tag] prefix at all, so content heuristics miss them.
+const sourceOf = event => {
+  const source = event?.data?.source
+  if (typeof source === 'string') return { kind: source, form: '' }
+  if (source && typeof source === 'object' && typeof source.kind === 'string') {
+    return { kind: source.kind, form: typeof source.form === 'string' ? source.form : '' }
+  }
+  return null
+}
+
+/** Kinds that come from a person; everything else is harness or plugin output. */
+const HUMAN_KINDS = new Set(['user'])
+
+export const sourceLabelOf = event => {
+  const source = sourceOf(event)
+  if (!source) return ''
+  const form = source.form ? ':' + source.form : ''
+  return source.kind + form
+}
+
+/** Raw text of an event, whichever shape it arrived in (user message or inbox splice). */
+export const rawTextOf = event => extractRawText(event)
 
 const collectMetadataTags = event => {
   const tags = []
@@ -110,11 +139,21 @@ const classifyByContent = clean => {
   }
   if (OBS_TAG_RE.test(trimmed)) return 'observation'
   if (SYS_TAG_RE.test(trimmed)) return 'system'
+  if (ANGLE_TAG_RE.test(trimmed)) return 'system'
   return 'user'
 }
 
 export function classifyInboxOrUserEvent(event) {
   if (!event || typeof event !== 'object') return 'user'
+  const source = sourceOf(event)
+  if (source) {
+    const kind = source.kind.toLowerCase()
+    if (HUMAN_KINDS.has(kind)) return 'user'
+    if (WORK_STATE_META.has(kind) || kind === 'plugin:dsh-work-continuity') return 'work-state'
+    if (OBS_META.has(kind)) return 'observation'
+    if (kind.startsWith('plugin:')) return 'system'
+    return 'system'
+  }
   const tags = collectMetadataTags(event)
   for (const tag of tags) {
     if (WORK_STATE_META.has(tag)) return 'work-state'
@@ -129,8 +168,23 @@ export function classifyInboxOrUserEvent(event) {
   return 'user'
 }
 
+// Injections that arrive on every single turn and never say anything new. In the
+// collapsed view they are pure noise; `full` still shows them.
+const AMBIENT_SOURCE_KINDS = new Set([
+  'plugin:deja',
+  'plugin:dsh-time-ink',
+  'plugin:dsh-adaptive-context',
+  'skill-catalog',
+])
+
+export const isAmbientInjection = event => {
+  const source = sourceOf(event)
+  return Boolean(source && AMBIENT_SOURCE_KINDS.has(source.kind.toLowerCase()))
+}
+
 export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, palette = null } = {}) {
   if (mode === 'hidden') return []
+  if (mode !== 'full' && isAmbientInjection(event)) return []
   const safeWidth = Number.isFinite(width) && width > 0 ? width : 80
   const muted = palette?.systemMuted || palette?.dim || ''
   const reset = palette?.reset || ''
@@ -193,9 +247,10 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
     return [paint(line)]
   }
 
+  const label = sourceLabelOf(event) || '系统注入'
   const body = text.replace(/^\s*\[[^\]]+\]\s*/, '').trim() || text.trim()
   if (mode === 'full') {
-    const out = [paint(clipTo('  \u2514 系统注入', safeWidth))]
+    const out = [paint(clipTo('  \u2514 ' + label, safeWidth))]
     const indent = safeWidth > 4 ? '    ' : (safeWidth > 2 ? '  ' : '')
     const wrapW = Math.max(1, safeWidth - indent.length)
     for (const wrapped of wrap(body || text, wrapW)) {
@@ -203,7 +258,7 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
     }
     return out
   }
-  const prefix = '  \u2514 系统注入 \u00b7 '
+  const prefix = '  \u2514 ' + label + ' \u00b7 '
   const budget = Math.max(0, safeWidth - visibleWidth(prefix))
   const summary = budget > 0 ? clipFlat(body || '系统消息', budget) : ''
   const raw = prefix + summary
