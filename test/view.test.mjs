@@ -167,8 +167,8 @@ test('incremental unit cache survives anchor/fold changes, handles prepend & tri
     { seq: 9, type: 'approval/asked', data: { id: 'a1', toolName: 'run_code', reason: 'r' } },
   ])
   const u3 = buildUnits(store, { width: 80, details, theme: null, cache })
-  assert.match(stripAnsi(u3.find(u => u.id === 'e11').lines[0]), /500ms/)
-  assert.ok(stripAnsi(u3.find(u => u.id === 'e12').lines[0]).includes('run_code'))
+  assert.match(stripAnsi(u3.find(u => u.id === 'e11').lines.join('\n')), /500ms/)
+  assert.ok(stripAnsi(u3.find(u => u.id === 'e12').lines.join('\n')).includes('run_code'))
 
   // Trimming store head + evicting seqs sets hasMore=true and cleans unit cache.
   const trimmed = store.trimIfNeeded({ scroll: 0, maxEvents: 3 })

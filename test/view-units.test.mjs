@@ -39,6 +39,8 @@ const options = {
 
 const stripAnsi = text => String(text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 
+// Unlike neighbours keep a blank line between them: a tool call no longer runs
+// straight into the prose above it, and a result stays glued to its own call.
 const GOLDEN = [
   '',
   '\u001b[36m▎ 先看下 src/main.mjs\u001b[0m',
@@ -46,15 +48,20 @@ const GOLDEN = [
   '\u001b[90m  ' + S.reasoning + ' 先确认 import\u001b[0m',
   '\u001b[1;37m  结论\u001b[0m',
   '\u001b[37m  跑得通\u001b[0m',
+  '',
   '\u001b[33m  ' + S.tool + '  read · src/main.mjs\u001b[0m',
   '\u001b[2m  ↳ 2 行结果已折叠（/details toolResult summary 展开）  500ms\u001b[0m',
+  '',
   '\u001b[35m  ⧗ pwsh · npm test\u001b[0m',
   '\u001b[35m  ⧗ pwsh 完成 · npm test\u001b[0m',
+  '',
   '\u001b[2m  ' + S.approval + ' run_code 请求授权\u001b[0m',
   '\u001b[2m    needs danger-full-access\u001b[0m',
   '\u001b[2m    evidence: ev_1\u001b[0m',
   '\u001b[2m  ' + S.approval + ' run_code 已拒绝\u001b[0m',
+  '',
   '\u001b[31m  ' + S.error + ' boom\u001b[0m',
+  '',
   '\u001b[2m  ⤷ 子代理 checker\u001b[0m',
 ]
 

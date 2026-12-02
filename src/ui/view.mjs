@@ -79,6 +79,21 @@ export function resolveTimingStats(state, extra = {}, now = Date.now()) {
 /** Keep the tail of a string within a display budget, never splitting a grapheme. */
 const tailOf = (text, budget) => clipTailTo(text, budget, '\u2026 ')
 
+/** Kinds that deserve a blank line when the neighbour is a different kind. */
+const SPACED_KINDS = new Set(['assistant', 'tool', 'result', 'job', 'subagent', 'error', 'other'])
+
+// A tool result belongs to the call above it, so the two stay glued together.
+const spacingGroup = kind => (kind === 'result' ? 'tool' : kind)
+
+const needsGap = (previous, current) => {
+  const before = spacingGroup(previous)
+  const after = spacingGroup(current)
+  if (!before || !after || before === after) return false
+  // User turns already carry a blank line on both sides.
+  if (before === 'user' || after === 'user') return false
+  return SPACED_KINDS.has(before) || SPACED_KINDS.has(after)
+}
+
 /** What kind of thing a unit is, from the event type that produced it. */
 const KIND_OF = type => {
   if (type === 'user/message') return 'user'
@@ -168,6 +183,7 @@ export function buildUnits(state, {
     width,
     state: { collapsedHintShown: false, toolStarted: new Map() },
     approvalTools: new Map(),
+    lastKind: null,
     syntaxHighlight,
     codeBlockPrefix,
     codeBlockNumbers: Boolean(codeBlockNumbers),
@@ -253,6 +269,13 @@ export function buildUnits(state, {
       renderEvent(event, ctx)
     }
 
+    // Breathing room between unlike things. Tool calls used to run straight into
+    // the reasoning above them and the result below them, which is what made a
+    // turn read as one dense wall. Same-kind neighbours stay joined so a run of
+    // tool calls still reads as one block.
+    if (activeLines.length > 0 && needsGap(ctx.lastKind ?? null, kind)) activeLines.unshift('')
+    ctx.lastKind = kind
+
     if (cacheKey) {
       if (!cache.entries.has(cacheKey) && cache.entries.size >= (cache.maxEntries ?? 4000)) {
         const oldestKey = cache.entries.keys().next().value
@@ -327,7 +350,10 @@ export function buildUnits(state, {
     for (const unit of units) {
       if (!folded.has(unit.id) || unit.lines.length === 0) continue
       unit.folded = true
-      unit.lines = [C.dim + '  \u2934 已折叠 ' + unit.lines.length + ' 行（/unfold 展开）' + C.reset]
+      // The leading blank line belongs to the neighbour, not to this unit: counting
+      // it would report one line more than the reader is folding away.
+      const body = unit.lines[0] === '' ? unit.lines.slice(1) : unit.lines
+      unit.lines = [C.dim + '  \u2934 已折叠 ' + body.length + ' 行（/unfold 展开）' + C.reset]
     }
   }
 
@@ -383,7 +409,10 @@ export function buildUnits(state, {
     const unit = units.find(entry => entry.id === anchor && entry.lines.length > 0)
     if (unit) {
       unit.anchored = true
-      unit.lines[0] = C.bold + '\u25b8 ' + C.reset + unit.lines[0]
+      // The marker goes on the first line that carries something; a unit may open
+      // with the blank line that separates it from its neighbour.
+      const target = Math.max(0, unit.lines.findIndex(line => String(line ?? '').length > 0))
+      unit.lines[target] = C.bold + '\u25b8 ' + C.reset + unit.lines[target]
     }
   }
   return units
