@@ -138,6 +138,19 @@ test('filterSessions matches case-insensitively and trims the query', () => {
   assert.equal(filterSessions(entries, 'zzz').hits.size, 0)
 })
 
+test('filterSessions folds inner whitespace in the query, the way titles are folded', () => {
+  // A doubled space used to be unfindable: the title is folded by cleanInline
+  // but the query was only trimmed. Pasted multi-line text hits this every time.
+  const entries = [entry('session-a', 'dsh trail notes', 'D:/a', 1)]
+  for (const query of ['dsh  trail', 'dsh\ttrail', '  dsh   trail  ']) {
+    assert.deepEqual(
+      filterSessions(entries, query).matched.map(row => row.id),
+      ['session-a'],
+      'query=' + JSON.stringify(query),
+    )
+  }
+})
+
 test('filterSessions ties inside one rank keep the newest first, then the input order', () => {
   const entries = [
     entry('session-1', 'trail first', 'D:/a', 100),

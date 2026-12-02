@@ -157,7 +157,11 @@ const fieldOf = (entry, needle, foldedNeedle) => {
  */
 export function filterSessions(entries, query) {
   const list = Array.isArray(entries) ? entries : []
-  const needle = String(query ?? '').trim().toLowerCase()
+  // Titles are folded to single spaces by cleanInline, so the query has to be
+  // folded the same way. Without this a doubled space typed (or pasted) into the
+  // picker can never match a title that reads with one -- the same words give
+  // '0/0 items' in the picker and a hit in /sessions.
+  const needle = String(query ?? '').trim().toLowerCase().replace(/\s+/gu, ' ')
   if (needle === '') return { matched: list.slice(), hits: new Map() }
   const foldedNeedle = needle.replace(/\\/gu, '/')
   const buckets = [[], [], []]
