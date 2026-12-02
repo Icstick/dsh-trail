@@ -209,6 +209,20 @@ test('a ptc dispatch names the inner call', () => {
   assert.equal(lines[0].startsWith('    '), true, 'nested under the run_code call')
 })
 
+test('a ptc dispatch reads its hint from the arguments, not the result blocks', () => {
+  // The host sends `content` as a block array, so keying off it alone left every
+  // nested call as a bare "· read".
+  const read = render({
+    type: 'tool/ptc-dispatch',
+    data: { name: 'read', arguments: { file_path: 'src/main.mjs' }, content: [{ type: 'text', text: '1: hello' }] },
+  })
+  assert.equal(read.lines.length, 1)
+  assert.ok(read.lines[0].includes('src/main.mjs'), read.lines[0])
+
+  const grep = render({ type: 'tool/ptc-dispatch', data: { name: 'grep', arguments: { pattern: 'cua', path: 'src' } } })
+  assert.ok(grep.lines[0].includes('cua'), grep.lines[0])
+})
+
 test('a failing ptc dispatch keeps its message', () => {
   const { lines } = render({ type: 'tool/ptc-dispatch', data: { name: 'grep', isError: true, content: 'no such file' } })
   assert.equal(lines.length, 1)

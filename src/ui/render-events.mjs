@@ -221,9 +221,14 @@ export function renderEvent(event, ctx) {
         const rawErr = typeof data.content === 'string' ? data.content : JSON.stringify(data.content ?? '')
         push('    ' + S.error + ' ' + name + ' \u00b7 ' + clipFlat(rawErr, Math.min(100, Math.max(20, safeWidth - 12))), pal.error)
       } else {
-        const hint = typeof data.content === 'string' ? firstLine(data.content) : ''
-        const clippedHint = hint ? clipFlat(hint, Math.min(70, Math.max(16, safeWidth - 12))) : ''
-        push('    \u00b7 ' + name + (clippedHint ? ' \u00b7 ' + clippedHint : ''), pal.dim)
+        // The arguments object is where the useful bit lives: the host sends
+        // `content` as a block array, so keying off it alone rendered every
+        // nested call as a bare "\u00b7 read" with no path and no pattern.
+        const summary = toolSummary(data)
+        const fallback = typeof data.content === 'string' ? firstLine(data.content) : ''
+        const clippedFallback = fallback ? clipFlat(fallback, Math.min(70, Math.max(16, safeWidth - 12))) : ''
+        const body = summary === name && clippedFallback ? name + ' \u00b7 ' + clippedFallback : summary
+        push('    \u00b7 ' + body, pal.systemMuted || pal.dim)
       }
       break
     }

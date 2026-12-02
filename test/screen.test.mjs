@@ -99,6 +99,20 @@ test('single-pane draw writes a cursor position and shows the cursor', () => {
   assert.match(stream.text, /\u001b\[\d+;\d+H/, 'cursor is positioned')
 })
 
+test('the outer frame keeps the last cell of its top and bottom border', () => {
+  const { screen, stream } = screenOf(40, 10)
+  screen.draw(['hello'], { input: '', status: 'S', outerBorder: true })
+  // Erase-then-write: a trailing ESC[K after a row that fills every column lands
+  // on DECAWM's pending-wrap cell and eats the corner glyph.
+  const rows = stream.text.split('\r\n')
+  const topRow = rows.find(row => stripAnsi(row).includes('\u256d'))
+  const bottomRow = rows.find(row => stripAnsi(row).includes('\u2570'))
+  assert.ok(topRow.includes('\u001b[K'), 'the top row is cleared as part of drawing it')
+  assert.ok(topRow.indexOf('\u001b[K') < topRow.indexOf('\u256d'), 'the clear comes before the border')
+  assert.equal(stripAnsi(topRow).endsWith('\u256e'), true, 'the top-right corner is the last cell of its row')
+  assert.equal(stripAnsi(bottomRow).endsWith('\u256f'), true, 'the bottom-right corner survives to the end')
+})
+
 test('single-pane draw keeps every row within the terminal width', () => {
   const { screen, stream } = screenOf(20, 10)
   screen.draw(['x'.repeat(200)], { input: 'y'.repeat(50), status: 'z'.repeat(80) })
@@ -400,8 +414,8 @@ test('Screen.draw locks row/column cursors around │, avoids trailing sidepanel
   // Frames arrive wrapped in DECSET 2026 (synchronized output) after a HOME.
   const rows = stream.text.replace(/^\x1b\[H(?:\x1b\[\?2026h)?/, '').split('\r\n')
   const bodyColumns = 60 - 20 - 1
-  assert.ok(rows[0].startsWith('\x1b[1;1H'), 'row 1 starts with explicit CUP(1,1)')
-  assert.ok(rows[0].includes('\x1b[' + (bodyColumns + 1) + 'G<RST><B>\u2502<RST> 上下文<RST>\x1b[K'), rows[0])
+  assert.ok(rows[0].startsWith('\x1b[1;1H\x1b[K'), 'row 1 is cleared, then drawn from CUP(1,1)')
+  assert.ok(rows[0].includes('\x1b[' + (bodyColumns + 1) + 'G<RST><B>\u2502<RST> 上下文<RST>'), rows[0])
   assert.ok(stream.text.includes('<DIM>输入 @ 引用文件或目录<RST>'))
 
   // Under capability=none, placeholder emits zero SGR codes

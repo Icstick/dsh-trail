@@ -83,8 +83,12 @@ export function toolSummary(data) {
     try { args = JSON.parse(raw) } catch { args = null }
   }
   const name = firstCleanInline([data?.name, data?.toolName], 'tool')
+  // Order is "the most human field first": a description says what the call is
+  // FOR, a command says how, a path/pattern says where. A real tool/ptc-dispatch
+  // carries its arguments here, and read/write/grep use file_path/pattern rather
+  // than path — without those two the nested call rendered as a bare tool name.
   const hint = args && typeof args === 'object'
-    ? firstClipped([args.description, args.command, args.path, args.query], 80)
+    ? firstClipped([args.description, args.command, args.file_path, args.pattern, args.path, args.query], 80)
     : (typeof raw === 'string' ? clip(raw, 60) : '')
   return name + (hint ? ' · ' + hint : '')
 }

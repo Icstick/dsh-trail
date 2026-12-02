@@ -8,8 +8,10 @@ All notable changes to `dsh-trail` are documented in this file.
 - **用户消息不再重复**：Host 会把每条用户消息同时回灌到 agent inbox，客户端两边都画了一遍；现在同文回声的 splice 直接丢弃。
 - **注入不再冒充用户输入**：按 `data.source`（`plugin:deja` / `runtime-context` / `agent-instructions` / `goal` …）分类，`<system-reminder>`、`<deja-recall>` 这类无元数据的块按尖括号标签兜底；折叠行标出来源。每轮必到且没有新信息的注入（deja / 时间 / adaptive-context / 技能表）默认隐藏，`/details system full` 仍可展开。
 - **不再挤成一坨**：相邻的不同类型之间留空行（工具调用不再贴着上面的正文，结果仍粘着自己的调用）。
-- **状态栏搬到标题栏**：有外框时状态进顶边右段，底边那行还给内容；会话标题跟产品名一起靠左。无外框时行为不变。
+- **顶边有标题栏，状态栏留在底部**：有外框时顶边左段是产品名、右段是会话标题（运行中前置 `⟳`）；状态栏仍在输入框下面那一行。无外框时行为不变。
 - **右边缘变成滚动条**：可见窗口画成滑块，每轮起点画成刻度；内容不满一屏时两者都不出现。分屏时跟随焦点格。
+- **外框最后一格不再被吃掉**：行尾清屏（`ESC[K`）落在一整行写满之后的待折行位上，会把顶边 `╮` 和底边 `╯` 一起擦掉；改成每行先清、再画。
+- **嵌套工具调用显示参数**：`tool/ptc-dispatch` 的参数在 `data.arguments` 里（`content` 是结果块数组），此前只认字符串形式的 `content`，于是每次嵌套调用都只剩一个 `· read`。现在取 `description / command / file_path / pattern / path / query` 里最有信息量的一项，配色从最暗的 `dim` 提到 `systemMuted`。
 
 ### 交互：审批卡、模态遮罩、终端进度、键盘协议
 - **审批卡不再说谎**：输入框有内容时卡片改提示 `Alt+Y`/`Alt+N`，这两个键也真的接上了；提问卡不补 Alt，提示直说「清空后可选」。

@@ -257,10 +257,11 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     if (typeof emitRow === 'function') return emitRow(rowNum, content, closeSrc, { noNewline: !addNewline })
     const close = closeCellEscapes(closeSrc, sgrReset)
     if (!outer) {
-      return rowStart(rowNum) + content + close + CLEAR_LINE + (addNewline ? '\r\n' : '')
+      return rowStart(rowNum) + CLEAR_LINE + content + close + (addNewline ? '\r\n' : '')
     }
-    return ESC + rowNum + ';1H' + borderCol + '\u2502' + sgrReset
-      + content + close + CLEAR_LINE
+    return ESC + rowNum + ';1H' + CLEAR_LINE
+      + borderCol + '\u2502' + sgrReset
+      + content + close
       + ESC + rowNum + ';' + outerCols + 'H' + borderCol + '\u2502' + sgrReset
       + (addNewline ? '\r\n' : '')
   }
@@ -338,7 +339,7 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   } else {
     out += typeof emitRow === 'function'
       ? emitRow(rowNum, statusLine, '', { noNewline: true })
-      : ESC + rowNum + ';1H' + statusLine + CLEAR_LINE + sgrReset
+      : ESC + rowNum + ';1H' + CLEAR_LINE + statusLine + sgrReset
   }
 
   const firstInputRow = rowOff + rows - 1 - composer.inputExtra
@@ -439,7 +440,7 @@ export class Screen {
       const topLine = buildOuterTopLine(columns, frame, pal, sgrReset)
       if (this.rowCache[0] !== topLine) {
         this.rowCache[0] = topLine
-        out += ESC + '1;1H' + topLine + CLEAR_LINE + '\r\n'
+        out += ESC + '1;1H' + CLEAR_LINE + topLine + '\r\n'
       }
       rowNum = 2
     }
@@ -464,7 +465,11 @@ export class Screen {
       const key = left + content + close + right + gutter + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
       if (this.rowCache[r] === key) return ''
       this.rowCache[r] = key
-      return ESC + r + ';1H' + left + content + close + CLEAR_LINE + right
+      // Erase BEFORE the content, never after: a row that fills every column
+      // leaves the cursor in DECAWM's pending-wrap state, so a trailing ESC[K
+      // eats the row's last cell (the frame's corner glyph). Clearing first also
+      // removes whatever a previous, longer frame left behind.
+      return ESC + r + ';1H' + CLEAR_LINE + left + content + close + right
         + (opts.noNewline ? '' : '\r\n')
     }
     return { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, out, rowNum, emitRow }
