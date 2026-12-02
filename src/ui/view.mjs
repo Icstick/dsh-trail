@@ -192,23 +192,61 @@ export function buildUnits(state, {
   }
 
   const events = state?.events ?? []
-  // The host echoes every user message into the agent inbox as well, so the same
-  // text arrives twice: once as user/message and once as agent/inbox/spliced. The
-  // splice is redundant — it is the same turn, not a second one.
-  const seenUserText = new Set()
+  // The host echoes every human turn twice: once as user/message, once spliced
+  // into the agent inbox. The splice is the same turn, not a second one — but it
+  // does not always arrive after the message it echoes, so matching on arrival
+  // order left both copies on screen. Match on the turn's own identity instead:
+  // the rpcId the client stamped, falling back to the text.
   const normalizeForDedup = text => String(text ?? '').replace(/\s+/gu, ' ').trim().slice(0, 400)
+  const sourceKindOf = source => (typeof source === 'string' ? source : source?.kind)
+  const turnKeysOf = (source, text) => {
+    const keys = []
+    const rpcId = source && typeof source === 'object' && source.rpcId ? String(source.rpcId) : ''
+    if (rpcId) keys.push('rpc:' + rpcId)
+    const norm = normalizeForDedup(text)
+    if (norm) keys.push('txt:' + norm)
+    return keys
+  }
+  const entryTextOf = entry => {
+    if (typeof entry?.text === 'string' && entry.text.trim()) return entry.text
+    const blocks = Array.isArray(entry?.content) ? entry.content : []
+    return blocks.filter(block => block?.type === 'text' && block.text != null).map(block => String(block.text)).join('\n')
+  }
+  const humanEchoKeysOf = event => {
+    const entries = Array.isArray(event?.data?.inserted) ? event.data.inserted : []
+    const keys = []
+    // Every payload is recorded twice — once spliced into the inbox, once as a
+    // user/message carrying the same source stamp. That holds for plugin
+    // injections too (an attached image showed up as both 系统注入 and ptc-mode),
+    // so the splice yields to the message whatever the source says.
+    for (const entry of entries) keys.push(...turnKeysOf(entry?.source, entryTextOf(entry)))
+    return keys
+  }
+  // Every human turn that exists as a user/message anywhere in the stream. Built
+  // on first need, so a transcript without echoes never pays for the pass.
+  let humanTurnKeys = null
+  const humanTurnKeysNow = () => {
+    if (humanTurnKeys) return humanTurnKeys
+    humanTurnKeys = new Set()
+    for (const event of events) {
+      if (event?.type !== 'user/message') continue
+      for (const key of turnKeysOf(event?.data?.source, rawTextOf(event))) humanTurnKeys.add(key)
+    }
+    return humanTurnKeys
+  }
+
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]
     const seq = event?.seq
     const id = 'e' + (seq ?? index)
     const cacheKey = cache?.entries && typeof seq === 'number' && Number.isFinite(seq) ? id : null
 
-    if (event?.type === 'user/message') {
-      const own = normalizeForDedup(rawTextOf(event))
-      if (own) seenUserText.add(own)
-    } else if (event?.type === 'agent/inbox/spliced') {
-      const echoed = normalizeForDedup(rawTextOf(event))
-      if (echoed && seenUserText.has(echoed)) continue
+    if (event?.type === 'agent/inbox/spliced') {
+      const echoKeys = humanEchoKeysOf(event)
+      if (echoKeys.length > 0) {
+        const known = humanTurnKeysNow()
+        if (echoKeys.some(key => known.has(key))) continue
+      }
     }
 
     const isResult = event?.type === 'tool/result'
@@ -316,23 +354,11 @@ export function buildUnits(state, {
   const streamBlockCounter = { value: 0 }
   for (const [, entry] of state?.streaming ?? []) {
     if (entry.done) continue
-    if (entry.text) {
-      const cleanText = stripTerminalControls(entry.text, { preserveNewlines: true }).trimEnd()
-      if (cleanText) {
-        renderAssistantMarkdownLines(cleanText, {
-          push: streamPush,
-          C,
-          width,
-          streaming: true,
-          syntaxHighlight,
-          codeBlockPrefix,
-          codeBlockNumbers: Boolean(codeBlockNumbers),
-          codeBlockCounter: streamBlockCounter,
-          osc8,
-        })
-      }
-    }
-    if (entry.reasoning && streamMode !== 'hidden') {
+    const cleanText = entry.text ? stripTerminalControls(entry.text, { preserveNewlines: true }).trimEnd() : ''
+    const showReasoning = Boolean(entry.reasoning) && streamMode !== 'hidden'
+    // Thinking comes first, then the answer, with a break between them — the same
+    // seam the committed-message path draws.
+    if (showReasoning) {
       if (streamMode === 'full') {
         const cleanR = stripTerminalControls(entry.reasoning, { preserveNewlines: true }).trimEnd()
         for (const rLine of cleanR.split('\n')) {
@@ -341,6 +367,20 @@ export function buildUnits(state, {
       } else {
         streamLines.push(C.reasoning + '  ' + S.reasoning + ' ' + firstLine(entry.reasoning) + C.reset)
       }
+      if (cleanText) streamLines.push('')
+    }
+    if (cleanText) {
+      renderAssistantMarkdownLines(cleanText, {
+        push: streamPush,
+        C,
+        width,
+        streaming: true,
+        syntaxHighlight,
+        codeBlockPrefix,
+        codeBlockNumbers: Boolean(codeBlockNumbers),
+        codeBlockCounter: streamBlockCounter,
+        osc8,
+      })
     }
   }
   if (streamLines.length > 0) {

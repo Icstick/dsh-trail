@@ -31,6 +31,17 @@ test('assistant text is indented and split into lines', () => {
   assert.deepEqual(lines, ['  one', '  two'])
 })
 
+test('reasoning and the answer in one message are separated by a blank line', () => {
+  const { lines } = render({
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'reasoning', text: '先看看现场' }, { type: 'text', text: '答案是四十二' }] } },
+  })
+  const reasoningAt = lines.findIndex(line => line.includes('先看看现场'))
+  const answerAt = lines.findIndex(line => line.includes('答案是四十二'))
+  assert.ok(reasoningAt >= 0 && answerAt > reasoningAt, JSON.stringify(lines))
+  assert.equal(lines[answerAt - 1], '', 'the working-out does not run straight into the answer')
+})
+
 test('reasoning at summary shows only the first line', () => {
   const { lines } = render({ type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'first\nsecond' }] } } })
   assert.equal(lines.length, 1)

@@ -5,7 +5,8 @@ All notable changes to `dsh-trail` are documented in this file.
 ## [Unreleased]
 
 ### 阅读体验（2026-12-02 验收后反馈）
-- **用户消息不再重复**：Host 会把每条用户消息同时回灌到 agent inbox，客户端两边都画了一遍；现在同文回声的 splice 直接丢弃。
+- **用户消息不再重复**：Host 会把每条用户消息同时回灌到 agent inbox，客户端两边都画了一遍。现在按这一轮自己的身份去重——客户端盖的 `rpcId`，没有就退回文本——所以回声先到还是后到都只留一条。注入也走同一条规则——一份内容同时以 splice 和 user/message 出现时只画一次（之前一张附图会同时冒出 `系统注入` 和 `ptc-mode` 两行）。
+- **思考和回答之间留空行**：同一条 assistant 消息里 `reasoning` 和正文是一起到的，之前直接接在一起，看不出回答从哪开始。现在块类型一变就空一行；流式那侧也把顺序改成"先想、再说"并补上这条空行。
 - **注入不再冒充用户输入**：按 `data.source`（`plugin:deja` / `runtime-context` / `agent-instructions` / `goal` …）分类，`<system-reminder>`、`<deja-recall>` 这类无元数据的块按尖括号标签兜底；折叠行标出来源。每轮必到且没有新信息的注入（deja / 时间 / adaptive-context / 技能表）默认隐藏，`/details system full` 仍可展开。
 - **不再挤成一坨**：相邻的不同类型之间留空行（工具调用不再贴着上面的正文，结果仍粘着自己的调用）。
 - **顶边有标题栏，状态栏留在底部**：有外框时顶边左段是产品名、右段是会话标题（运行中前置 `⟳`）；状态栏仍在输入框下面那一行。无外框时行为不变。

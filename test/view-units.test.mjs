@@ -46,6 +46,9 @@ const GOLDEN = [
   '\u001b[36m▎ 先看下 src/main.mjs\u001b[0m',
   '',
   '\u001b[90m  ' + S.reasoning + ' 先确认 import\u001b[0m',
+  // Thinking and the answer arrive in the same assistant message; the seam is
+  // drawn here so the answer does not read as more thinking.
+  '',
   '\u001b[1;37m  结论\u001b[0m',
   '\u001b[37m  跑得通\u001b[0m',
   '',
@@ -160,6 +163,31 @@ test('a user message echoed into the inbox renders once, not twice', () => {
   ]), { width: 60, details: createDetails({}).values, theme: null })
   const plain = units.map(u => stripAnsi(u.lines.join('\n'))).join('\n')
   assert.equal(plain.split(body).length - 1, 1, 'the echoed turn is dropped: ' + JSON.stringify(plain.slice(0, 240)))
+})
+
+test('an inbox echo that arrives before its user message is still dropped', () => {
+  // The host does not guarantee which copy lands first; matching on arrival order
+  // is what let the same turn show up twice.
+  const body = '我发送的内容还是会显示两遍'
+  const units = buildUnits(plainState([
+    { seq: 1, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: body }], source: { kind: 'user', rpcId: 'r-1' } }] } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r-1' }, content: [{ type: 'text', text: body }], role: 'user' } },
+  ]), { width: 60, details: createDetails({}).values, theme: null })
+  const plain = units.map(u => stripAnsi(u.lines.join('\n'))).join('\n')
+  assert.equal(plain.split(body).length - 1, 1, 'the echo is dropped whichever order it lands in: ' + JSON.stringify(plain.slice(0, 240)))
+})
+
+test('a plugin injection recorded twice is drawn once', () => {
+  // An attached image arrives as a 系统注入 splice and again as a ptc-mode
+  // user/message; both describe the same payload, so only one is drawn. (Ambient
+  // sources such as plugin:deja are hidden by default, hence ptc-mode here.)
+  const body = '同一段文字'
+  const units = buildUnits(plainState([
+    { seq: 1, type: 'user/message', data: { source: { kind: 'ptc-mode' }, content: [{ type: 'text', text: body }], role: 'user' } },
+    { seq: 2, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: body }], source: { kind: 'ptc-mode' } }] } },
+  ]), { width: 60, details: createDetails({}).values, theme: null })
+  const plain = units.map(u => stripAnsi(u.lines.join('\n'))).join('\n')
+  assert.equal(plain.split(body).length - 1, 1, 'the splice yields to the message: ' + JSON.stringify(plain.slice(0, 240)))
 })
 
 test('a different inbox splice is still rendered', () => {

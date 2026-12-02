@@ -92,8 +92,17 @@ export function renderEvent(event, ctx) {
     case 'assistant/message': {
       const data = event.data ?? {}
       const codeBlockCounter = { value: 0 }
+      // Reasoning and the answer ride in the same assistant message. Without a
+      // break the working-out runs straight into what was actually said, so the
+      // reader cannot tell where the answer starts.
+      let lastBlockKind = null
+      const markBlock = kind => {
+        if (lastBlockKind && lastBlockKind !== kind) push('', null)
+        lastBlockKind = kind
+      }
       for (const block of data.message?.content ?? []) {
         if (block?.type === 'text' && block.text?.trim()) {
+          markBlock('text')
           renderAssistantMarkdownLines(block.text.trimEnd(), {
             push,
             C: pal,
@@ -113,10 +122,12 @@ export function renderEvent(event, ctx) {
             : ''
           const pack = artPackOf(pal)
           const attPrefix = pack === 'engineering' ? '  [att] ' : (pack === 'atelier' ? '  \u25c7 ' : '  \ud83d\udcce ')
+          markBlock('text')
           push(attPrefix + typeLabel + detail, pal.dim)
         } else if (block?.type === 'reasoning' && block.text?.trim()) {
           const mode = level('reasoning')
           if (mode === 'hidden') continue
+          markBlock('reasoning')
           if (mode === 'full') {
             const clean = stripTerminalControls(block.text.trimEnd(), { preserveNewlines: true })
             for (const line of clean.split('\n')) push('  ' + S.reasoning + ' ' + line, pal.reasoning)
