@@ -77,10 +77,24 @@ export function toolErrorResult(message, code = 'ERR_TOOL_FAILED', toolName, ext
   }
 }
 
+/**
+ * A timeout signal that keeps the process alive until it fires.
+ *
+ * AbortSignal.timeout() unrefs its timer on purpose, which is right for a guard
+ * nobody awaits and wrong for one that is the only thing a caller is waiting on:
+ * a pending promise is not a handle, so with nothing else ref'd the process exits
+ * before the timeout can fire (node --test reports that as cancelledByParent).
+ * This guard exists precisely to be waited for, so its timer is ref'd; callers
+ * must clear() it or it outlives the call.
+ */
 function linkTimeoutSignal(signal, timeoutMs) {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException(`Timed out after ${timeoutMs}ms`, 'TimeoutError'))
+  }, timeoutMs)
+  const timeoutSignal = controller.signal
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
-  return { timeoutSignal, combinedSignal }
+  return { timeoutSignal, combinedSignal, clear: () => clearTimeout(timer) }
 }
 
 const TOOL_SPECS = [
@@ -180,8 +194,10 @@ const TOOL_SPECS = [
           : events.filter(ev => !String(ev?.type ?? '').startsWith('tool/'))
       )
 
-      const { timeoutSignal, combinedSignal } = linkTimeoutSignal(signal, timeoutMs)
-
+      const { timeoutSignal, combinedSignal, clear } = linkTimeoutSignal(signal, timeoutMs)
+      // clear() in the finally below is what stops the ref'd timer from keeping
+      // the process alive after this call is done.
+      try {
       if (beforeSeq !== undefined) {
         let page
         try {
@@ -278,6 +294,9 @@ const TOOL_SPECS = [
         count: events.length,
         events,
       })
+      } finally {
+        clear()
+      }
     },
   },
   {
