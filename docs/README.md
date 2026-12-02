@@ -10,3 +10,19 @@
 | [../CHANGELOG.md](../CHANGELOG.md) | 各版本变更记录与发布说明 |
 | [state.md](state.md) | 当前实现现状：功能清单、模块结构、离线/集成测试覆盖与已知边界 |
 | [daemon-plan.md](daemon-plan.md) | `serve` 常驻缓存与多端设计：排他锁、`Named Pipe`/`UDS` + `nonce` 控制端点、流式缓存压缩与 `deploy/` 托管模板 |
+
+## 分支约定
+
+`master` 是共享基线，两边都在上面推进；**每个任务开一个短分支**，做完合回来、合完删掉。
+
+```bash
+git switch -c fix/<一句话>        # 短分支
+# ... 改、测、提交 ...
+git switch master && git merge --ff-only <分支>
+git branch -d <分支>
+```
+
+- 分支名用 `feat/` `fix/` `docs/` `chore/` 前缀，后面跟一句能看懂的话。
+- 合并前先 `npm test` 全绿；跨平台改动在 Windows 和 Linux 都跑一次。
+- **不要把已推送的历史改写掉**（`rebase` / `amend` 之后别 `push --force`）——另一台机器可能已经拉到旧的了。
+- 本地和远端分叉时，先 `git fetch` 看清是谁推了什么，再决定合还是退。
