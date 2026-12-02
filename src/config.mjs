@@ -126,6 +126,8 @@ function validateHost(raw, index) {
 
 function validateTheme(theme) {
   if (theme === undefined) return DEFAULTS.theme
+  // "auto" asks the terminal for its background at startup (see terminal-query.mjs).
+  if (theme === 'auto') return theme
   if (typeof theme === 'string') {
     if (!Object.hasOwn(PRESETS, theme)) {
       throw new Error('config: unknown theme preset "' + theme + '" (expected one of: ' + Object.keys(PRESETS).join(', ') + ')')

@@ -27,6 +27,7 @@ import { createCompletions } from './session-completions.mjs'
 import { startWorkspaces } from './workspaces.mjs'
 import { createListLayer } from './list-layer.mjs'
 import { createPendingLayer } from './pending-layer.mjs'
+import { detectTerminalBackground } from './terminal-query.mjs'
 import { createToast } from './toast.mjs'
 import { buildUnits, createUnitCache, evictUnitCacheSeqs } from './view.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
@@ -78,7 +79,16 @@ export async function openSession({
     ? safeConfig.theme
     : (safeConfig.theme?.preset ?? safeConfig.theme?.name ?? 'midnight')
   let currentArtPack = normalizeArtPack(safeConfig.artPack)
-  let theme = createTheme(safeConfig.theme, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
+  // `theme = "auto"` asks the terminal what colour its background is. Anything
+  // typed while the answer is in flight is replayed once the keys are attached.
+  let replayedInput = ''
+  if (currentThemeName === 'auto') {
+    const detected = await detectTerminalBackground(input, stream)
+    currentThemeName = detected.kind === 'light' ? 'paper-light' : 'midnight'
+    replayedInput = detected.leftover
+  }
+  const themeInput = safeConfig.theme === 'auto' ? currentThemeName : safeConfig.theme
+  let theme = createTheme(themeInput, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
   const screen = new Screen(stream)
   const paneCaches = new WeakMap()
 
@@ -603,6 +613,13 @@ export async function openSession({
     isSplit: () => split,
     redraw,
   })
+
+  // Anything typed while the background query was in flight belongs to the user.
+  if (replayedInput) {
+    const replay = replayedInput
+    replayedInput = ''
+    queueMicrotask(() => { try { input.emit?.('data', replay) } catch {} })
+  }
 
   // All key handling lives in its own module; it only needs the state below.
   const detachKeys = attachKeys({

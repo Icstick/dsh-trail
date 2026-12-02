@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { openSession } from '../src/ui/session-view.mjs'
 import { stripAnsi } from '../src/ui/width.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
 
 const flush = async (rounds = 8) => {
   for (let i = 0; i < rounds; i += 1) await new Promise(resolve => setImmediate(resolve))
@@ -779,5 +781,66 @@ test('Tier5 Finding 5: openSession /mascot preview duo renders truecolor ANSI es
   assert.ok(rendered.includes('\x1b[38;2;'), 'preview sprite must include truecolor ANSI escapes')
 
   input.emit('data', '/quit\r')
+  await done
+})
+test('theme = "auto" asks the terminal about its background and follows a light one', async () => {
+  const { stream, input } = createFakeTty(90, 24)
+  const mocks = baseMocks({
+    snapshotRecords: [{
+      seq: 1,
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '背景是白色的' }] } },
+    }],
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { theme: 'auto', colorMode: 'truecolor' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  // The terminal answers the OSC 11 query before the first frame is built.
+  input.emit('data', '\u001b]11;rgb:ffff/ffff/ffff\u0007')
+  await flush()
+
+  const light = paletteOf(createTheme('paper-light', { capability: 'truecolor' }), 'truecolor').assistant
+  const dark = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor').assistant
+  assert.ok(stream.text.includes(light), 'light background picks the paper preset')
+  assert.equal(stream.text.includes(dark), false)
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('theme = "auto" keeps the dark default when the terminal says nothing', async () => {
+  const { stream, input } = createFakeTty(90, 24)
+  const mocks = baseMocks({
+    snapshotRecords: [{
+      seq: 1,
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '沉默' }] } },
+    }],
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { theme: 'auto', colorMode: 'truecolor' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  // Nothing answers; the probe has to time out before the first frame exists.
+  await new Promise(resolve => setTimeout(resolve, 180))
+  await flush()
+  const dark = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor').assistant
+  assert.ok(stream.text.includes(dark), 'no answer keeps midnight')
+  input.emit('data', '\u0004')
   await done
 })

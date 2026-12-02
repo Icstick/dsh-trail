@@ -164,7 +164,7 @@ base = "http://127.0.0.1:3080"
 # ssh_local_port = 13080
 # allow_insecure = false
 
-# theme = "midnight"
+# theme = "midnight"   # 或 "auto"：启动时查询终端底色，亮底自动用 paper-light
 # artPack = "default"
 # colorMode = "auto"
 # outerBorder = true
