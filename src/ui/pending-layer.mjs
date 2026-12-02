@@ -55,6 +55,10 @@ export function createPendingLayer({
   const lines = (ctx = {}) => {
     const item = pending?.first
     if (!item) return []
+    // A pending card sits above a composer the user may already be typing in. The
+    // hints have to say which keys actually work right now, not which ones would
+    // work on an empty box.
+    const composerEmpty = String(ui?.input ?? '').length === 0
     const width = ctx?.width ?? 80
     const palette = resolvePalette(ctx)
     const paneBadge = buildPaneBadge(item, ctx)
@@ -70,7 +74,9 @@ export function createPendingLayer({
         title: S.approval + ' [\u6388\u6743] ' + toolName,
         badge,
         rows: [reason ? clipWithEllipsis(reason, 240) : '\u786e\u8ba4\u6267\u884c\u6b64\u64cd\u4f5c\uff1f'],
-        hint: 'y \u5141\u8bb8\u4e00\u6b21 \u00b7 n \u62d2\u7edd \u00b7 Esc \u8f6c\u4ea4',
+        hint: composerEmpty
+          ? 'y \u5141\u8bb8\u4e00\u6b21 \u00b7 n \u62d2\u7edd \u00b7 Esc \u8f6c\u4ea4'
+          : 'Alt+Y \u5141\u8bb8\u4e00\u6b21 \u00b7 Alt+N \u62d2\u7edd \u00b7 Esc \u8f6c\u4ea4',
         width,
         palette,
         borderRole,
@@ -95,7 +101,9 @@ export function createPendingLayer({
         title: '? \u9700\u8981\u786e\u8ba4',
         badge: paneBadge,
         rows: [prompt, ...optRows],
-        hint: '1-9 \u9009\u62e9 \u00b7 Enter \u63d0\u4ea4 \u00b7 Esc \u8f6c\u4ea4',
+        hint: composerEmpty
+          ? '1-9 \u9009\u62e9 \u00b7 Enter \u63d0\u4ea4 \u00b7 Esc \u8f6c\u4ea4'
+          : '\u8f93\u5165\u6846\u6709\u5185\u5bb9\uff1aEsc \u8f6c\u4ea4\uff0c\u6e05\u7a7a\u540e\u53ef\u9009',
         width,
         palette,
         borderRole: 'accent',
@@ -129,7 +137,24 @@ export function createPendingLayer({
       void settle?.({ kind: 'next' })
       return true
     }
-    if (!composerEmpty) return false
+    if (!composerEmpty) {
+      // Alt chords survive a non-empty composer: a bare "y" has to stay a typed
+      // letter, but Alt+Y is unambiguously a decision. Questions keep waiting —
+      // there is no Alt chord for "pick option 2".
+      if (isApproval(item.event)) {
+        if (key === '\u001by' || key === '\u001bY') {
+          if (answerApproval) void answerApproval('allowed-once')
+          else void settle?.({ kind: 'result', value: 'allowed-once' })
+          return true
+        }
+        if (key === '\u001bn' || key === '\u001bN') {
+          if (answerApproval) void answerApproval('rejected')
+          else void settle?.({ kind: 'result', value: 'rejected' })
+          return true
+        }
+      }
+      return false
+    }
 
     if (isApproval(item.event)) {
       if (key === 'y' || key === 'Y') {

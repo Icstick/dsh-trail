@@ -106,6 +106,12 @@ test('createPendingLayer renders approval & question cards with callId/pane badg
   assert.ok(lines[0].includes(palette.error), 'destructive approval uses error border')
   assert.equal(/\x1b\]0;/.test(lines.join('\n')), false)
 
+  // The card must say what actually works while the composer holds text: the bare
+  // y/n hint would be a lie, because those keys are typed into the box.
+  assert.ok(plain.includes('Alt+Y'), 'typing hint offers Alt chords: ' + plain)
+  assert.ok(plain.includes('Alt+N'))
+  assert.equal(plain.includes('y \u5141\u8bb8\u4e00\u6b21'), false, 'bare y hint is not shown while typing')
+
   // While composer is non-empty, y/n/Ctrl+C are NOT hijacked; Esc still defers to 'next'
   assert.equal(layer.handleKey('y'), false)
   assert.equal(layer.handleKey('n'), false)
@@ -113,8 +119,18 @@ test('createPendingLayer renders approval & question cards with callId/pane badg
   assert.equal(layer.handleKey('\u001b'), true)
   assert.deepEqual(settled.pop(), { kind: 'next' })
 
-  // When composer is empty, y/n and Ctrl+C work
+  // Alt chords do decide, because Alt+Y cannot be mistaken for a typed letter.
+  assert.equal(layer.handleKey('\u001by'), true)
+  assert.deepEqual(settled.pop(), { kind: 'result', value: 'allowed-once' })
+  assert.equal(layer.handleKey('\u001bN'), true)
+  assert.deepEqual(settled.pop(), { kind: 'result', value: 'rejected' })
+  assert.equal(layer.handleKey('\u001bn'), true, 'reopened: still an approval card')
+  settled.pop()
+
+  // When composer is empty, the plain hints come back and y/n work
   ui.input = ''
+  const plainEmpty = layer.lines({ width: 80, palette }).map(stripAnsi).join('\n')
+  assert.ok(plainEmpty.includes('y \u5141\u8bb8\u4e00\u6b21'), 'empty composer shows the bare chord: ' + plainEmpty)
   assert.equal(layer.handleKey('y'), true)
   assert.deepEqual(settled.pop(), { kind: 'result', value: 'allowed-once' })
   assert.equal(layer.handleKey('\u0003'), true)
