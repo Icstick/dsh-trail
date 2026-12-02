@@ -1,9 +1,7 @@
-chore: a script that runs each test file on its own
+chore: a companion script that prints why a file is red
 
-Written while chasing the Node 22 cancellations. When the full run is red but a
-single file is green, the interesting question is whether the file is broken or
-whether it breaks something else; running them one at a time separates the two.
+audit-node-version.sh answers "which files are not clean"; this one answers
+"what exactly failed in this file" without dumping the whole TAP stream.
 
-The first version of this had a bug that mattered: it cd'd into its own
-directory instead of the repository root, matched no files, and printed nothing.
-Silence read as success for one round of analysis.
+Both were written while separating the Node 22 cancellations from real
+assertion failures. They are diagnosis tools, not part of the product.
