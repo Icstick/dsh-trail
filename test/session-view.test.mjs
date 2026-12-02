@@ -692,8 +692,10 @@ test('regression F7-2: swapping split panes via Ctrl+B s clears ui.search and ui
     assert.ok(beforePlain.includes('搜索 "needleAlpha"'))
     assert.ok(beforePlain.includes('[已选]'))
 
-    // Swap panes via Ctrl+B s -> focus remains 0, now holding session-2
+    // Swap panes via Ctrl+B s -> focus remains 0, now holding session-2.
+    // Widening invalidates the row cache so the whole frame is repainted.
     stream.clear()
+    stream.columns = 112
     input.emit('data', '\u0002s')
     await flush()
     const afterPlain = stripAnsi(stream.text)
@@ -740,6 +742,7 @@ test('regression F7-2: swapping split panes via Ctrl+B s clears ui.search and ui
     assert.ok(stripAnsi(stream.text).includes('搜索 "needleSame"'))
 
     stream.clear()
+    stream.columns = 112
     input.emit('data', '\u0002s')
     await flush()
     assert.ok(stripAnsi(stream.text).includes('搜索 "needleSame"'), 'Ctrl+B s preserves search when both panes watch same sessionId')
@@ -765,6 +768,8 @@ test('Tier5 Finding 5: openSession /mascot preview duo renders truecolor ANSI es
   })
   await flush()
   stream.clear()
+  // Widening invalidates the screen's row cache, so the next frame is painted in full.
+  stream.columns = 42
 
   input.emit('data', '/mascot preview duo\r')
   await flush()

@@ -397,7 +397,8 @@ test('Screen.draw locks row/column cursors around │, avoids trailing sidepanel
     side: { width: 20, body: ['上下文', '  tokens 1 / 10'] },
     palette: { reset: '<RST>', border: '<B>', dim: '<DIM>' },
   })
-  const rows = stream.text.replace(/^\x1b\[H/, '').split('\r\n')
+  // Frames arrive wrapped in DECSET 2026 (synchronized output) after a HOME.
+  const rows = stream.text.replace(/^\x1b\[H(?:\x1b\[\?2026h)?/, '').split('\r\n')
   const bodyColumns = 60 - 20 - 1
   assert.ok(rows[0].startsWith('\x1b[1;1H'), 'row 1 starts with explicit CUP(1,1)')
   assert.ok(rows[0].includes('\x1b[' + (bodyColumns + 1) + 'G<RST><B>\u2502<RST> 上下文<RST>\x1b[K'), rows[0])
@@ -529,4 +530,46 @@ test('splitRatio helpers clamp to min bounds and Screen.drawPanes/drawStacked re
   for (const row of stripAnsi(stream.text).split('\r\n')) {
     assert.ok(visibleWidth(row) <= 103)
   }
+})
+test('every frame is committed inside DECSET 2026 and the cursor move stays outside it', () => {
+  const { screen, stream } = screenOf(60, 10)
+  screen.draw(['hello'], { input: 'x', status: 'S' })
+  assert.ok(stream.text.startsWith('\u001b[H\u001b[?2026h'), 'frame starts with HOME + sync-on')
+  assert.match(stream.text, /\u001b\[\?2026l\u001b\[\d+;\d+H\u001b\[\?25h$/u, 'sync-off precedes the cursor move')
+})
+
+test('an unchanged frame paints no cells, only the cursor', () => {
+  const { screen, stream } = screenOf(80, 24)
+  const lines = Array.from({ length: 80 }, (_, i) => 'row ' + i + ' ' + 'x'.repeat(20))
+  screen.draw(lines, { input: 'hello', status: 'S' })
+  const full = stream.text.length
+  assert.ok(full > 1000, 'first frame is a full paint: ' + full)
+  stream.clear()
+  screen.draw(lines, { input: 'hello', status: 'S' })
+  assert.ok(stream.text.length < 64, 'second frame is only the cursor tail: ' + stream.text.length)
+})
+
+test('a one-line change repaints one row instead of the screen', () => {
+  const { screen, stream } = screenOf(80, 24)
+  const lines = Array.from({ length: 80 }, (_, i) => 'row ' + i + ' ' + 'x'.repeat(20))
+  screen.draw(lines, { input: 'hello', status: 'S' })
+  const full = stream.text.length
+  const changed = lines.slice()
+  changed[changed.length - 1] = 'row 79 changed'
+  stream.clear()
+  screen.draw(changed, { input: 'hello', status: 'S' })
+  assert.ok(stream.text.includes('row 79 changed'), 'the changed row is repainted')
+  assert.equal(stream.text.includes('row 78 '), false, 'unchanged rows are skipped')
+  assert.ok(stream.text.length < full / 4, 'diff frame is far smaller: ' + stream.text.length + ' vs ' + full)
+})
+
+test('a resize invalidates the row cache and repaints every row', () => {
+  const { screen, stream } = screenOf(60, 10)
+  const lines = ['hello', 'world']
+  screen.draw(lines, { input: 'a', status: 'S' })
+  stream.clear()
+  stream.columns = 70
+  screen.draw(lines, { input: 'a', status: 'S' })
+  const painted = (stream.text.match(/\u001b\[\d+;1H/gu) || []).length
+  assert.equal(painted, 10, 'every row is painted after a width change')
 })

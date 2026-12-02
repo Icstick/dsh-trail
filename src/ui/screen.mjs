@@ -1,4 +1,9 @@
-// Alternate-screen owner: full redraw per frame, viewport scrolling, resize aware.
+// Alternate-screen owner: row-diffed frames, viewport scrolling, resize aware.
+//
+// Every row is written at an absolute position, so a row whose content did not
+// change can be skipped entirely — the previous frame is still on screen. Each
+// frame is committed inside DECSET 2026 (synchronized output) when the terminal
+// understands it, and silently ignored when it does not.
 import process from 'node:process'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { wrap, visibleWidth, clipTo, clipWithEllipsis, padTo, stripAnsi, charWidth } from './width.mjs'
@@ -9,6 +14,9 @@ const ESC = '\x1b['
 const RESET = ESC + '0m'
 const HOME = ESC + 'H'
 const CLEAR_LINE = ESC + 'K'
+const SYNC_ON = ESC + '?2026h'
+const SYNC_OFF = ESC + '?2026l'
+const CURSOR_TAIL_RE = /\x1b\[\d+;\d+H\x1b\[\?25h$/u
 
 export const MIN_VERTICAL_PANE_WIDTH = 20
 export const MIN_HORIZONTAL_PANE_HEIGHT = 4
@@ -212,7 +220,7 @@ const measureComposer = (frame, columns, rows) => {
   }
 }
 
-const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow = null, box = null) => {
+const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow = null, box = null, emitRow = null) => {
   const sgrReset = pal.reset ?? ''
   const outer = Boolean(box?.outerBorder)
   const colOff = box?.colOffset ?? 0
@@ -221,6 +229,7 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   const borderCol = pal.border || pal.dim || ''
   const rowStart = rowNum => ESC + rowNum + ';' + (1 + colOff) + 'H'
   const wrapRow = (rowNum, content, closeSrc = content, addNewline = true) => {
+    if (typeof emitRow === 'function') return emitRow(rowNum, content, closeSrc, { noNewline: !addNewline })
     const close = closeCellEscapes(closeSrc, sgrReset)
     if (!outer) {
       return rowStart(rowNum) + content + close + CLEAR_LINE + (addNewline ? '\r\n' : '')
@@ -297,9 +306,14 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   if (outer) {
     out += wrapRow(rowNum, statusLine, '', true)
     rowNum += 1
-    out += ESC + rowNum + ';1H' + buildOuterBottomLine(outerCols, frame, pal, sgrReset)
+    const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)
+    out += typeof emitRow === 'function'
+      ? emitRow(rowNum, bottomLine, '', { noNewline: true, raw: true })
+      : ESC + rowNum + ';1H' + bottomLine
   } else {
-    out += ESC + rowNum + ';1H' + statusLine + CLEAR_LINE + sgrReset
+    out += typeof emitRow === 'function'
+      ? emitRow(rowNum, statusLine, '', { noNewline: true })
+      : ESC + rowNum + ';1H' + statusLine + CLEAR_LINE + sgrReset
   }
 
   const firstInputRow = rowOff + rows - 1 - composer.inputExtra
@@ -346,6 +360,31 @@ export class Screen {
     this.layoutMetrics = null
     this.memo = new Map()
     this.memoWidth = 0
+    // Row cache: index 0 is the outer top border, 1..rows are body/composer rows.
+    this.rowCache = []
+    this.rowGeometry = ''
+  }
+
+  /** Forget the last frame so the next draw repaints every row. */
+  invalidate() {
+    this.rowCache = []
+    this.rowGeometry = ''
+  }
+
+  /**
+   * One frame, committed atomically where the terminal supports DECSET 2026.
+   * The cursor move is held back until after the flush: placing it inside the
+   * synchronized block buys nothing, and keeping it last means the frame still
+   * ends with `CUP + show-cursor`, which is what the rest of the code expects.
+   */
+  writeFrame(out) {
+    if (!out) return
+    const tail = CURSOR_TAIL_RE.exec(out)
+    if (tail) {
+      this.stream.write(HOME + SYNC_ON + out.slice(0, tail.index) + SYNC_OFF + tail[0])
+      return
+    }
+    this.stream.write(HOME + SYNC_ON + out + SYNC_OFF)
   }
 
   _beginBox(frame, pal) {
@@ -364,20 +403,38 @@ export class Screen {
       outerCols: columns,
       outerRows: rows,
     }
-    let out = HOME
+    const geometry = columns + 'x' + rows + (borderOn ? ':b' : '')
+    if (geometry !== this.rowGeometry || frame?.fullRepaint) {
+      this.rowGeometry = geometry
+      this.rowCache = []
+    }
+    let out = ''
     let rowNum = 1
     if (borderOn) {
-      out += ESC + '1;1H' + buildOuterTopLine(columns, frame, pal, sgrReset) + CLEAR_LINE + '\r\n'
+      const topLine = buildOuterTopLine(columns, frame, pal, sgrReset)
+      if (this.rowCache[0] !== topLine) {
+        this.rowCache[0] = topLine
+        out += ESC + '1;1H' + topLine + CLEAR_LINE + '\r\n'
+      }
       rowNum = 2
     }
-    const emitRow = (r, content, closeSrc = content) => {
+    /**
+     * One row, skipped when it is byte-identical to what the last frame left on
+     * screen. Absolute positioning is what makes the skip safe: a skipped row is
+     * never reached by a relative cursor move.
+     */
+    const emitRow = (r, content, closeSrc = content, opts = {}) => {
       const close = closeCellEscapes(closeSrc, sgrReset)
-      if (!borderOn) {
-        return ESC + r + ';1H' + content + close + CLEAR_LINE + '\r\n'
-      }
-      return ESC + r + ';1H' + borderCol + '\u2502' + sgrReset
-        + content + close + CLEAR_LINE
-        + ESC + r + ';' + columns + 'H' + borderCol + '\u2502' + sgrReset + '\r\n'
+      const framed = borderOn && !opts.raw
+      const left = framed ? borderCol + '\u2502' + sgrReset : ''
+      const right = framed
+        ? ESC + r + ';' + columns + 'H' + borderCol + '\u2502' + sgrReset
+        : ''
+      const key = left + content + close + right + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
+      if (this.rowCache[r] === key) return ''
+      this.rowCache[r] = key
+      return ESC + r + ';1H' + left + content + close + CLEAR_LINE + right
+        + (opts.noNewline ? '' : '\r\n')
     }
     return { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, out, rowNum, emitRow }
   }
@@ -385,6 +442,7 @@ export class Screen {
   enter() {
     if (this.entered) return
     this.entered = true
+    this.invalidate()
     // SGR mouse reporting so the wheel can scroll the viewport.
     this.stream.write(ESC + '?1049h' + ESC + '?25l' + ESC + '2J' + ESC + '?1000h' + ESC + '?1006h' + ESC + '?2004h')
     const resize = () => { this.onResize?.() }
@@ -395,6 +453,7 @@ export class Screen {
   exit() {
     if (!this.entered) return
     this.entered = false
+    this.invalidate()
     this.disposeResize?.()
     this.stream.write(RESET + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '?25h' + ESC + '?1049l' + '\x1b]2;\x07')
   }
@@ -683,8 +742,8 @@ export class Screen {
       out += emitRow(rowNum, clipped, clipped)
       rowNum += 1
     }
-    out += renderComposer(frame, innerCols, innerRows, pal, composer, 0, rowNum, box)
-    this.stream.write(out)
+    out += renderComposer(frame, innerCols, innerRows, pal, composer, 0, rowNum, box, emitRow)
+    this.writeFrame(out)
   }
 
   /** Panes stacked top to bottom, separated by a rule. */
@@ -801,8 +860,8 @@ export class Screen {
       out += emitRow(rowNum, clipped, clipped)
       rowNum += 1
     }
-    out += renderComposer(frame, innerCols, innerRows, pal, composer, 0, rowNum, box)
-    this.stream.write(out)
+    out += renderComposer(frame, innerCols, innerRows, pal, composer, 0, rowNum, box, emitRow)
+    this.writeFrame(out)
   }
 
   /**
@@ -882,8 +941,8 @@ export class Screen {
       out += emitRow(rowNum, clipped, clipped)
       rowNum += 1
     }
-    out += renderComposer(frame, innerCols, innerRows, pal, composer, lead, rowNum, box)
-    this.stream.write(out)
+    out += renderComposer(frame, innerCols, innerRows, pal, composer, lead, rowNum, box, emitRow)
+    this.writeFrame(out)
   }
 }
 

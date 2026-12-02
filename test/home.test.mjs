@@ -399,13 +399,26 @@ test('home aligns CJK box width, clamps narrow 30-col & short 6-row viewports, a
 })
 
 test('home strips OSC/DCS/APC/C1 in paste/errors and lands cursorRow on input row across 80x12, 80x13, and 80x6', async () => {
-  const parseScreenFrame = raw => {
-    const cup = /\u001b\[(\d+);(\d+)H\u001b\[\?25h$/.exec(raw)
-    assert.ok(cup, 'missing cursor position: ' + JSON.stringify(raw.slice(-30)))
-    const cursorRow = Number(cup[1])
-    const body = raw.replace(/^\u001b\[H/, '').replace(/\u001b\[\d+;\d+H\u001b\[\?25h$/, '')
-    const renderedRows = body.split('\r\n').map(r => stripAnsi(r.replace(/\u001b\[K/g, '')))
-    return { cursorRow, renderedRows }
+  // Frames are row-diffed: a chunk carries only the rows that changed, so a
+  // single chunk is not a whole screen. Replay every absolutely-positioned row
+  // from every chunk into a grid, which is what the terminal itself sees.
+  const parseScreenFrame = (chunks, rows) => {
+    const grid = new Array(rows).fill('')
+    const touched = new Set()
+    let cursorRow = 1
+    for (const chunk of chunks) {
+      const cup = /\u001b\[(\d+);(\d+)H\u001b\[\?25h$/.exec(chunk)
+      if (cup) cursorRow = Number(cup[1])
+      const parts = String(chunk).split(/\u001b\[(\d+);1H/u)
+      for (let i = 1; i < parts.length; i += 2) {
+        const row = Number(parts[i]) - 1
+        if (row < 0 || row >= rows) continue
+        touched.add(row)
+        grid[row] = parts[i + 1] ?? ''
+      }
+    }
+    const renderedRows = grid.map(r => stripAnsi(r.replace(/\u001b\[K/gu, '')).replace(/\r\n/gu, ''))
+    return { cursorRow, renderedRows, touched: touched.size }
   }
 
   // Split-chunk OSC/DCS/C1 + bracketed paste
@@ -454,10 +467,8 @@ test('home strips OSC/DCS/APC/C1 in paste/errors and lands cursorRow on input ro
       await new Promise(r => setImmediate(r))
     }
 
-    const lastDraw = stdout.chunks.filter(c => c.includes('\u001b[H')).pop()
-    assert.ok(lastDraw)
-    const { cursorRow, renderedRows } = parseScreenFrame(lastDraw)
-    assert.equal(renderedRows.length, rows, `rows=${rows}`)
+    const { cursorRow, renderedRows, touched } = parseScreenFrame(stdout.chunks, rows)
+    assert.equal(touched, rows, `rows=${rows}`)
     const targetRow = renderedRows[cursorRow - 1]
     assert.ok(targetRow.includes('\u2502') && targetRow.includes('hi'), `rows=${rows} err=${triggerError} landed on: ${targetRow}`)
     if (triggerError) {

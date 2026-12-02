@@ -204,12 +204,13 @@ test('per-pane unitCache avoids seq collision in split panes and supports evictU
   assert.equal(caches.get(p0).size, 1)
   assert.equal(caches.get(p1).size, 1)
 
-  // Redraw keeps distinct contents without thrashing
+  // A redraw with unchanged content repaints no cells at all: every row is
+  // byte-identical to what the last frame left on screen, so the diff is empty.
   h.stream.clear()
   h.view.draw()
-  const plain2 = stripAnsi(h.stream.text)
-  assert.ok(plain2.includes('pane-zero-msg'))
-  assert.ok(plain2.includes('pane-one-msg'))
+  assert.equal(stripAnsi(h.stream.text).trim(), '', 'unchanged frame repaints nothing')
+  assert.equal(caches.get(p0).size, 1)
+  assert.equal(caches.get(p1).size, 1)
 
   assert.equal(evictUnitCacheSeqs(caches.get(p0), [1]), 1)
   assert.equal(caches.get(p0).size, 0)
