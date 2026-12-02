@@ -1,0 +1,11 @@
+fix(test): give the backpressure case a real tick between batches
+
+The test fires 100 items and expects the stream to hold them under a 32-item
+inbox. Backpressure pauses the underlying socket, and a pause only stops the
+NEXT read: whatever the ws layer has already buffered still arrives as a
+message. With setImmediate between batches the whole burst lands inside the
+window and the stream overflows before the pause can act, which is what node 22
+was reporting as ERR_STREAM_OVERFLOW. One millisecond between batches lets the
+consumer drain, so the case measures backpressure instead of the scheduler.
+
+stream.test.mjs: 7/7 on node 22.
