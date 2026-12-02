@@ -65,8 +65,10 @@ export function detectTerminalBackground(input, stream, { timeoutMs = 120 } = {}
       const leftover = buffer.slice(0, found.index) + buffer.slice(found.index + found.length)
       finish({ kind: found.kind, leftover })
     }
+    // Not unref'd on purpose: the caller awaits this promise, and an unref'd
+    // timer lets the event loop drain first — the promise then never settles.
+    // The wait is bounded by timeoutMs and cleared on finish, so it costs nothing.
     const timer = setTimeout(() => finish({ kind: null, leftover: buffer }), timeoutMs)
-    timer.unref?.()
     try { input.setRawMode?.(true) } catch {}
     input.on('data', onData)
     try { stream.write(BACKGROUND_QUERY) } catch { finish({ kind: null, leftover: buffer }) }
