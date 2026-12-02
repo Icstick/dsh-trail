@@ -549,6 +549,7 @@ export async function openSession({
   layers.push({
     id: 'trajectory',
     priority: 10,
+    modal: true,
     lines: () => ui.popupOverride ?? [],
     handleKey: rawKey => {
       if (!ui.popupOverride) return false

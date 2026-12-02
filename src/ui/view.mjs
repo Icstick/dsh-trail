@@ -135,6 +135,7 @@ export function buildUnits(state, {
   details,
   theme,
   capability,
+  palette = null,
   folded = null,
   anchor = null,
   syntaxHighlight = true,
@@ -145,7 +146,9 @@ export function buildUnits(state, {
   osc8 = true,
   cache = null,
 } = {}) {
-  const C = paletteOf(theme, capability)
+  // A caller may hand in a ready palette (the modal dimming path does), so the
+  // colours painted here and the chrome painted by screen.mjs stay one system.
+  const C = palette ?? paletteOf(theme, capability)
   const level = category => details?.[category] ?? DEFAULTS[category] ?? 'summary'
   const detailsSig = CATEGORIES.map(cat => cat + '=' + level(cat)).join('|')
     + '|sh=' + (syntaxHighlight !== false)

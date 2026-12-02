@@ -16,7 +16,13 @@ export function createLayers() {
     for (const layer of stack) {
       const produced = layer.lines?.(context) ?? []
       if (!Array.isArray(produced) || produced.length === 0) continue
-      out.push({ id: layer.id, priority: priorityOf(layer), lines: produced })
+      out.push({
+        id: layer.id,
+        priority: priorityOf(layer),
+        // Modals sit *over* the transcript and dim it; hints (completion) do not.
+        modal: layer.modal === true,
+        lines: produced,
+      })
     }
     return out
   }

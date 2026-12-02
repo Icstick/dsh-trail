@@ -5,6 +5,8 @@ import { createScreenView } from '../src/ui/session-screen.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
+import { dimPalette } from '../src/ui/dim.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createBottom } from '../src/ui/bottom.mjs'
 import { createToast } from '../src/ui/toast.mjs'
@@ -385,4 +387,39 @@ test('regression F8-4: cycleCodeBlock aligns with multi-entry state.streaming wh
   h.stream.clear()
   h.view.draw()
   assert.ok(stripAnsi(h.stream.text).includes('py \u00b7 #2 \u2500\u2500 [已选]'))
+})
+test('a modal layer dims the transcript and leaves the card bright; a hint layer dims nothing', () => {
+  const event = {
+    seq: 1,
+    type: 'assistant/message',
+    data: { message: { role: 'assistant', content: [{ type: 'text', text: '阴影里的正文' }] } },
+  }
+  const h = makeScreenHarness({
+    columns: 90,
+    rows: 20,
+    capability: 'truecolor',
+    themeName: 'midnight',
+    panes: [makePane('session-dim1', { events: [event] })],
+  })
+  const bright = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor').assistant
+  const dimmed = dimPalette({ assistant: bright }).assistant
+  assert.notEqual(bright, dimmed, 'the blend actually changes the colour')
+
+  h.view.draw()
+  assert.ok(h.stream.text.includes(bright), 'with no layer the transcript paints at full brightness')
+  assert.equal(h.stream.text.includes(dimmed), false)
+
+  h.layers.push({ id: 'modal-thing', priority: 30, modal: true, lines: () => ['CARD-INPUT'] })
+  h.stream.clear()
+  h.view.draw()
+  assert.ok(h.stream.text.includes(dimmed), 'a modal repaints the transcript dimmed')
+  assert.equal(h.stream.text.includes(bright), false, 'no bright body role survives the modal')
+  assert.ok(h.stream.text.includes('CARD-INPUT'), 'the card itself still renders')
+
+  h.layers.remove('modal-thing')
+  h.layers.push({ id: 'hint-thing', priority: 40, lines: () => ['HINT-ROW'] })
+  h.stream.clear()
+  h.view.draw()
+  assert.ok(h.stream.text.includes(bright), 'a hint layer (completion) must not dim the transcript')
+  assert.ok(h.stream.text.includes('HINT-ROW'))
 })

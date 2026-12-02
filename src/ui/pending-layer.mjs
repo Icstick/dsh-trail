@@ -194,6 +194,7 @@ export function createPendingLayer({
   return {
     id: 'pending',
     priority: 30,
+    modal: true,
     lines,
     handleKey,
   }

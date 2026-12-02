@@ -3,6 +3,7 @@ import { buildUnits, statusBar, createUnitCache } from './view.mjs'
 import { visibleWidth, clipFlat } from './width.mjs'
 import { sidePanel } from './sidepanel.mjs'
 import { paletteOf } from './palette.mjs'
+import { dimPalette } from './dim.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
 import { titleOf, eventText } from '../render/text.mjs'
@@ -150,6 +151,20 @@ export function createScreenView(ctx) {
     const ratio = curRatio()
     const rawMascot = curMascotMode()
 
+    // Layers are resolved before the transcript so a modal can dim it in the same
+    // pass — painting the body twice per frame would cost more than the depth is
+    // worth. The card itself keeps the bright palette.
+    const toastLine = toast?.render?.(columns, pal) ?? null
+    const inputLines = String(ui.input ?? '').split('\n').length
+    const baseChrome = 3 + (toastLine ? 1 : 0)
+    const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(rows * 0.35), rows - baseChrome)))
+    const inputExtra = Math.max(0, Math.min(inputLines, maxInputRows) - 1)
+    const maxRows = Math.max(1, rows - baseChrome - 2 - inputExtra)
+    const layerEntries = layers.entries
+      ? layers.entries({ width: columns, maxRows, palette: pal, panes, split: ctx.split() })
+      : undefined
+    const bodyPal = (layerEntries ?? []).some(entry => entry.modal) ? dimPalette(pal) : null
+
     const rendered = visible.map((pane, idx) => {
       const paneWidth = wrapWidthFor(idx, widths, visible, each)
       const isFocused = pane === panes[focus]
@@ -162,6 +177,7 @@ export function createScreenView(ctx) {
           details: details.values,
           theme: activeTheme,
           capability: cap,
+          palette: bodyPal ?? undefined,
           folded: ui.folded,
           anchor: ui.anchor,
           syntaxHighlight,
@@ -195,16 +211,6 @@ export function createScreenView(ctx) {
         transientTail,
       }
     })
-
-    const toastLine = toast?.render?.(columns, pal) ?? null
-    const inputLines = String(ui.input ?? '').split('\n').length
-    const baseChrome = 3 + (toastLine ? 1 : 0)
-    const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(rows * 0.35), rows - baseChrome)))
-    const inputExtra = Math.max(0, Math.min(inputLines, maxInputRows) - 1)
-    const maxRows = Math.max(1, rows - baseChrome - 2 - inputExtra)
-    const layerEntries = layers.entries
-      ? layers.entries({ width: columns, maxRows, palette: pal, panes, split: ctx.split() })
-      : undefined
 
     const prefixLabel = keymap.label('app:prefix')
     const hint = ctx.prefix()

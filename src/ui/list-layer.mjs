@@ -229,6 +229,7 @@ export function createListLayer(ui) {
   return {
     id: 'list',
     priority: 20,
+    modal: true,
     lines: ctx => listLines(ui, ctx),
     handleKey: key => handleListKey(ui, key),
   }
