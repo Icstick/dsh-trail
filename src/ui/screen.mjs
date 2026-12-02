@@ -253,8 +253,8 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   const outerCols = box?.outerCols ?? columns
   const borderCol = pal.border || pal.dim || ''
   const rowStart = rowNum => ESC + rowNum + ';' + (1 + colOff) + 'H'
-  const wrapRow = (rowNum, content, closeSrc = content, addNewline = true) => {
-    if (typeof emitRow === 'function') return emitRow(rowNum, content, closeSrc, { noNewline: !addNewline })
+  const wrapRow = (rowNum, content, closeSrc = content, addNewline = true, caps = null) => {
+    if (typeof emitRow === 'function') return emitRow(rowNum, content, closeSrc, { noNewline: !addNewline, ...(caps ?? {}) })
     const close = closeCellEscapes(closeSrc, sgrReset)
     if (!outer) {
       return rowStart(rowNum) + CLEAR_LINE + content + close + (addNewline ? '\r\n' : '')
@@ -274,6 +274,7 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     rowNum += 1
   }
 
+  const caps = outer ? { leftGutter: '\u251c', gutter: '\u2524' } : null
   if (!frame?.noRule) {
     const pack = artPackOf(pal)
     const ruleStyle = pal.border || pal.dim || ''
@@ -290,9 +291,11 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
       const ruleText = ruleStyle + ruleChar + sgrReset
         + labelStyle + clippedLabel + sgrReset
         + ruleStyle + ruleChar.repeat(rightCount) + sgrReset
-      out += wrapRow(rowNum, ruleText, '', true)
+      // A full-width rule between the transcript and the composer is a junction in
+      // the frame, not a body row: caps are ┤/├, otherwise it reads as a stray line.
+      out += wrapRow(rowNum, ruleText, '', true, caps)
     } else {
-      out += wrapRow(rowNum, ruleStyle + ruleChar.repeat(columns) + sgrReset, '', true)
+      out += wrapRow(rowNum, ruleStyle + ruleChar.repeat(columns) + sgrReset, '', true, caps)
     }
     rowNum += 1
   }
@@ -458,11 +461,12 @@ export class Screen {
       const close = closeCellEscapes(closeSrc, sgrReset)
       const framed = borderOn && !opts.raw
       const gutter = opts.gutter || '\u2502'
-      const left = framed ? borderCol + '\u2502' + sgrReset : ''
+      const leftCap = opts.leftGutter || '\u2502'
+      const left = framed ? borderCol + leftCap + sgrReset : ''
       const right = framed
         ? ESC + r + ';' + columns + 'H' + borderCol + gutter + sgrReset
         : ''
-      const key = left + content + close + right + gutter + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
+      const key = left + content + close + right + gutter + leftCap + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
       if (this.rowCache[r] === key) return ''
       this.rowCache[r] = key
       // Erase BEFORE the content, never after: a row that fills every column
