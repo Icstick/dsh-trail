@@ -60,6 +60,7 @@ const makeScreenHarness = ({
   sidepanelWorkState = true,
   toast = null,
   getUnitCache = null,
+  outerBorder = false,
 } = {}) => {
   const stream = fakeStream(columns, rows)
   const screen = new Screen(stream)
@@ -87,6 +88,7 @@ const makeScreenHarness = ({
     layers,
     ui,
     toast,
+    outerBorder,
     cursor: () => bottom.cursor,
     getUnitCache,
     syntaxHighlight,
@@ -422,4 +424,21 @@ test('a modal layer dims the transcript and leaves the card bright; a hint layer
   h.view.draw()
   assert.ok(h.stream.text.includes(bright), 'a hint layer (completion) must not dim the transcript')
   assert.ok(h.stream.text.includes('HINT-ROW'))
+})
+test('with an outer border the status moves into the title bar and the bottom row returns to content', () => {
+  const event = { seq: 1, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '正文' }] } } }
+  const h = makeScreenHarness({
+    columns: 100,
+    rows: 20,
+    outerBorder: true,
+    panes: [makePane('session-topbar1', { events: [event] })],
+  })
+  h.view.draw()
+  const rows = stripAnsi(h.stream.text).split('\r\n')
+  assert.ok(rows[0].startsWith('\u256d'), 'top row is the title bar: ' + rows[0])
+  assert.ok(rows[0].includes('topbar1'), 'status identity lives in the title bar: ' + rows[0])
+  const bottom = rows[rows.length - 1]
+  assert.ok(bottom.startsWith('\u2570'), 'bottom row is just the border: ' + bottom)
+  assert.equal(bottom.includes('ctx'), false, 'no status text left at the bottom')
+  assert.equal(rows.length, 20, 'the frame still fills the screen')
 })

@@ -71,6 +71,30 @@ export function computeHorizontalPaneHeights(bodyRows, count = 2, splitRatio = D
   return [h0, h1]
 }
 
+/**
+ * A one-column map for the right edge: where the thumb sits, and which rows open a
+ * new turn. A transcript with no scroll room gets no plan, so the border stays a
+ * border.
+ */
+const edgePlan = window => {
+  const total = Number(window?.total) || 0
+  const bodyRows = Number(window?.bodyRows) || 0
+  if (total <= bodyRows || bodyRows <= 0) return null
+  const plan = new Map()
+  const maxScroll = Math.max(1, total - bodyRows)
+  const thumbLen = Math.max(1, Math.round((bodyRows * bodyRows) / total))
+  const thumbTop = Math.round((Math.max(0, window.start) / maxScroll) * (bodyRows - thumbLen))
+  // Turn ticks win over the thumb: a bar with a notch says "a turn starts here"
+  // even when that row happens to be inside the thumb.
+  for (const row of window.turnRows ?? []) {
+    if (row >= 0 && row < bodyRows) plan.set(row, '\u2577')
+  }
+  for (let row = thumbTop; row < thumbTop + thumbLen && row < bodyRows; row += 1) {
+    if (!plan.has(row)) plan.set(row, '\u2588')
+  }
+  return plan
+}
+
 const cleanTitleText = title =>
   stripTerminalControls(title ?? '', { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
@@ -121,6 +145,26 @@ const buildOuterTopLine = (columns, frame, pal, sgrReset) => {
     : (pack === 'atelier' && rawBadge ? '\u25c8 ' + rawBadge : rawBadge)
   const tl = pack === 'engineering' ? '\u250c' : '\u256d'
   const tr = pack === 'engineering' ? '\u2510' : '\u256e'
+
+  // A status line living in the title bar: the top edge is the only row that is
+  // always on screen, and it costs no content row.
+  const rawStatus = typeof frame?.topStatus === 'string' ? frame.topStatus : ''
+  if (rawStatus) {
+    const statusBudget = Math.max(0, innerTop - 14)
+    const statusText = visibleWidth(rawStatus) > statusBudget
+      ? clipTo(rawStatus, statusBudget, { ellipsis: '\u2026' })
+      : rawStatus
+    const statusW = visibleWidth(statusText)
+    const titleBudget = Math.max(0, innerTop - statusW - 7)
+    // The badge (session title / split mode) used to live at the right edge; with the
+    // status there now it rides along with the name on the left.
+    const namedTitle = [title, badge].filter(Boolean).join(' \u00b7 ')
+    const titleStr = namedTitle && titleBudget >= 2 ? clipTo(namedTitle, titleBudget, { ellipsis: '\u2026' }) : ''
+    const leftText = titleStr ? '\u2500 ' + titleStr + ' ' : '\u2500\u2500'
+    const fill = Math.max(1, innerTop - visibleWidth(leftText) - statusW - 2)
+    return borderCol + tl + sgrReset + borderCol + leftText + '\u2500'.repeat(fill) + sgrReset
+      + statusText + borderCol + ' \u2500' + tr + sgrReset
+  }
 
   if (title && badge && innerTop >= 14) {
     const maxBadge = Math.max(1, Math.floor(innerTop * 0.45))
@@ -189,7 +233,7 @@ const measureComposer = (frame, columns, rows) => {
   const typedLines = rawInput.split('\n')
   const rawToast = frame?.toast
   let toastLine = typeof rawToast === 'string' && rawToast.length > 0 ? clipTo(rawToast, columns) : null
-  const baseChrome = frame?.noRule ? 2 : 3
+  const baseChrome = (frame?.noRule ? 2 : 3) - (frame?.statusInTop ? 1 : 0)
   if (toastLine && 1 + baseChrome + 1 > rows) toastLine = null
   const chromeRows = baseChrome + (toastLine ? 1 : 0)
   const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(rows * 0.35), rows - chromeRows)))
@@ -294,6 +338,7 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     rowNum += 1
   })
 
+  const statusInTop = Boolean(frame?.statusInTop)
   const statusStyle = (pal.statusBg || pal.statusFg)
     ? ((pal.statusBg ?? '') + (pal.statusFg ?? ''))
     : (pal.status ?? '')
@@ -303,7 +348,15 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     ? clipTo(rawStatus, statusCols, { ellipsis: '\u2026' })
     : rawStatus
   const statusLine = statusStyle + padTo(fittedStatus, statusCols) + (outer ? sgrReset : '')
-  if (outer) {
+  if (statusInTop) {
+    // The status already lives in the title bar; this row is the bottom edge.
+    if (outer) {
+      const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)
+      out += typeof emitRow === 'function'
+        ? emitRow(rowNum, bottomLine, '', { noNewline: true, raw: true })
+        : ESC + rowNum + ';1H' + bottomLine
+    }
+  } else if (outer) {
     out += wrapRow(rowNum, statusLine, '', true)
     rowNum += 1
     const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)
@@ -426,11 +479,12 @@ export class Screen {
     const emitRow = (r, content, closeSrc = content, opts = {}) => {
       const close = closeCellEscapes(closeSrc, sgrReset)
       const framed = borderOn && !opts.raw
+      const gutter = opts.gutter || '\u2502'
       const left = framed ? borderCol + '\u2502' + sgrReset : ''
       const right = framed
-        ? ESC + r + ';' + columns + 'H' + borderCol + '\u2502' + sgrReset
+        ? ESC + r + ';' + columns + 'H' + borderCol + gutter + sgrReset
         : ''
-      const key = left + content + close + right + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
+      const key = left + content + close + right + gutter + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
       if (this.rowCache[r] === key) return ''
       this.rowCache[r] = key
       return ESC + r + ';1H' + left + content + close + CLEAR_LINE + right
@@ -525,10 +579,13 @@ export class Screen {
 
   /** Wrap once and return `{ rows, total, bodyRows }`. */
   visibleWindow(lines = [], columns, bodyRows, scroll = 0, options = {}) {
-    const { cacheablePerLine = true, transientTail = 0 } = options ?? {}
+    const { cacheablePerLine = true, transientTail = 0, turnLines = null } = options ?? {}
     const screenLines = []
+    const turnStarts = []
+    const turnSet = Array.isArray(turnLines) && turnLines.length > 0 ? new Set(turnLines) : null
     const count = lines.length
     for (let i = 0; i < count; i += 1) {
+      if (turnSet && turnSet.has(i)) turnStarts.push(screenLines.length)
       const line = lines[i]
       let allowCache = true
       if (typeof cacheablePerLine === 'function') allowCache = Boolean(cacheablePerLine(line, i, lines))
@@ -545,7 +602,9 @@ export class Screen {
     this.lastBody = bodyRows
     const end = total - clamped
     const start = Math.max(0, end - bodyRows)
-    return { rows: screenLines.slice(start, end), total, bodyRows }
+    // Turn starts land on screen rows, which is what the gutter can draw on.
+    const turnRows = turnStarts.filter(row => row >= start && row < end).map(row => row - start)
+    return { rows: screenLines.slice(start, end), total, bodyRows, turnRows, start }
   }
 
   /** Wrap once and return the visible array with non-enumerable .total/.bodyRows/.rows. */
@@ -642,6 +701,7 @@ export class Screen {
       return this.draw(only.lines, {
         ...frame,
         status: frame.status ?? only.status,
+        turnLines: only.turnLines,
       })
     }
     if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)
@@ -675,6 +735,7 @@ export class Screen {
     const divider = (pal.border || pal.dim || '') + ' ' + divGlyph + ' ' + sgrReset
 
     const metrics = []
+    const paneWindows = []
     const columns2d = panes.map((pane, index) => {
       const isLastPane = index === count - 1
       const paneW = widths[index] ?? cellWidth
@@ -684,8 +745,9 @@ export class Screen {
         wrapW,
         paneBodyRows,
         pane.scroll ?? 0,
-        { cacheablePerLine: pane.cacheablePerLine, transientTail: pane.transientTail ?? 0 },
+        { cacheablePerLine: pane.cacheablePerLine, transientTail: pane.transientTail ?? 0, turnLines: pane.turnLines },
       )
+      paneWindows.push(win)
       metrics.push({ total: win.total, bodyRows: win.bodyRows })
       const lead = Math.max(0, paneBodyRows - win.rows.length)
       return Array.from({ length: lead }, () => '').concat(win.rows)
@@ -738,6 +800,9 @@ export class Screen {
       rowNum += 1
     }
 
+    // The gutter follows the focused pane: with several transcripts side by side,
+    // "where am I" only has one answer.
+    const edge = edgePlan(paneWindows[focusIndex])
     for (let row = 0; row < paneBodyRows; row += 1) {
       let rowOut = ''
       let colPos = 1 + colOffset
@@ -756,7 +821,8 @@ export class Screen {
         colPos += paneW
       })
       const lastCell = columns2d[columns2d.length - 1]?.[row] ?? ''
-      out += emitRow(rowNum, rowOut, lastCell)
+      const gutter = edge?.get(row)
+      out += emitRow(rowNum, rowOut, lastCell, gutter ? { gutter } : undefined)
       rowNum += 1
     }
 
@@ -915,7 +981,7 @@ export class Screen {
       wrapWidth,
       bodyRows,
       this.scrollFromBottom,
-      { cacheablePerLine: frame.cacheablePerLine, transientTail: frame.transientTail ?? 0 },
+      { cacheablePerLine: frame.cacheablePerLine, transientTail: frame.transientTail ?? 0, turnLines: frame.turnLines },
     )
     this.paneMetrics = [{ total: win.total, bodyRows: win.bodyRows }]
     this.paneTotals = [win.total]
@@ -938,6 +1004,7 @@ export class Screen {
 
     const lead = frame.align === 'top' ? 0 : Math.max(0, bodyRows - win.rows.length)
     const borderStyle = pal.border || pal.dim || ''
+    const edge = edgePlan(win)
     for (let index = 0; index < bodyRows; index += 1) {
       const line = index < lead ? '' : (win.rows[index - lead] ?? '')
       if (showSide) {
@@ -955,7 +1022,8 @@ export class Screen {
         out += emitRow(rowNum, rowContent, sideText)
       } else {
         const safeLine = borderOn ? clipTo(line, innerCols) : line
-        out += emitRow(rowNum, safeLine, safeLine)
+        const gutter = edge?.get(index)
+        out += emitRow(rowNum, safeLine, safeLine, gutter ? { gutter } : undefined)
       }
       rowNum += 1
     }

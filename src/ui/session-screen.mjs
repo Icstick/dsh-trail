@@ -171,6 +171,7 @@ export function createScreenView(ctx) {
       const content = hasContent(pane)
       let lines
       let transientTail = 0
+      const turnLines = []
       if (content) {
         const units = buildUnits(pane.state, {
           width: paneWidth,
@@ -190,6 +191,17 @@ export function createScreenView(ctx) {
         const lastUnit = units[units.length - 1]
         transientTail = (lastUnit?.cacheable === false || lastUnit?.transient) ? lastUnit.lines.length : 0
         lines = units.flatMap(unit => unit.lines)
+        // Where each turn begins, in transcript lines: the edge gutter marks them so
+        // a long scroll still answers "which turn am I looking at".
+        let offset = 0
+        for (const unit of units) {
+          if (unit.kind === 'user' && unit.lines.length > 0) {
+            // The unit may open with the blank that separates it from the previous
+            // turn; the tick belongs on the message, not on the gap above it.
+            turnLines.push(offset + (unit.lines[0] === '' ? 1 : 0))
+          }
+          offset += unit.lines.length
+        }
       } else {
         const pose = resolveMascotPose({ mode: rawMascot, running: Boolean(pane.extra?.running) })
         lines = renderEmptySessionArt(paneWidth, bodyPal ?? pal, { asciiArt: isAsciiArtOn(), capability: cap, pose })
@@ -206,6 +218,7 @@ export function createScreenView(ctx) {
         running: Boolean(pane.extra?.running),
         hasPending: Boolean(hasPendingFor?.(pane.sessionId)),
         lines,
+        turnLines,
         status: paneStatusBase + focusMark,
         scroll: pane.scroll ?? 0,
         transientTail,
@@ -222,6 +235,12 @@ export function createScreenView(ctx) {
     const statusLine = pal.reset
       ? baseStatus + (pal.statusBg || '') + (pal.statusFg || '') + suffix + pal.reset
       : baseStatus + suffix
+    // The title bar needs the segments packed, not spread across the full width:
+    // a width of 0 tells statusBar to join them without padding.
+    const packedStatus = statusBar(ctx.state(), ctx.extra(), 0, { palette: pal })
+    const topStatus = pal.reset
+      ? packedStatus + (pal.statusBg || '') + (pal.statusFg || '') + suffix + pal.reset
+      : packedStatus + suffix
 
     const cursorVal = typeof cursor === 'function' ? cursor() : (cursor ?? ui.cursor)
     const searchLabel = ui.search?.query
@@ -269,6 +288,10 @@ export function createScreenView(ctx) {
       transientTail: visible.length === 1 ? (rendered[0]?.transientTail ?? 0) : 0,
       ...(layerEntries ? { layerEntries } : { layerLines: layers.lines() }),
       status: statusLine,
+      // With an outer border the status goes into the title bar: the top edge is
+      // always visible and the bottom row goes back to being content.
+      statusInTop: borderOn,
+      topStatus: borderOn ? topStatus : undefined,
     })
   }
 
