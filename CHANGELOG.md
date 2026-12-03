@@ -4,9 +4,11 @@ All notable changes to `dsh-trail` are documented in this file.
 
 ## [Unreleased]
 
-## [0.4.0-rc.1] - 2026-12-03
+## [0.4.0] - 2026-12-03
 
-Pre-release 合并分支：合入 `master`（`v0.3.1`）、远程 `feat/session-lists`、本地协议/分屏修复（`fix/v031-protocol-and-split`）及状态栏/外观/流式投影升级（`feat/bottom-status-bar`）。
+正式版：把 0.3.x 之后的会话索引、顶置状态栏、过程事件风格、diff 渲染与真彩色收口到一处。预发布在 `release/v0.4.0-rc.1` 分支上验过（未打 tag），正式版由该分支合入 `master` 后发布。
+
+合并内容：`master`（`v0.3.1`）、`feat/session-lists`、本地协议/分屏修复（`fix/v031-protocol-and-split`）及状态栏/外观/流式投影升级（`feat/bottom-status-bar`）。
 
 ### 新增与改进
 - **顶置/底置状态栏与过程风格可配**：新增布局方案 `B`（顶部全信息双行状态栏）与 `C`（顶部单行+底部轻量状态栏）及旧版 `legacy` 兼容，支持 `statusBarLayout` 配置、`/layout` 命令与外观菜单切换；新增 3 种过程处理展示风格（`style 1/2/3`）与 `/style`、`/events` 实时切换。
