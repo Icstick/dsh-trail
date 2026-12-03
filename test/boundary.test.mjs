@@ -4,18 +4,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createControlStripper, stripTerminalControls } from '../src/render/sanitize.mjs'
 import { assertTransportPolicy, createRpc, isLoopbackHost } from '../src/connect/rpc.mjs'
 import { MAX_LINE_BYTES, appendFrame, compact, encodeFrame, readCache } from '../src/daemon/cache.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 
-const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
-
-// Temp dirs stay inside the repo: this host refuses writes to the OS Temp dir.
+// Scratch files go to the OS temp dir; a killed run leaves nothing in the tree.
 async function withTmp(fn) {
-  const dir = fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-boundary-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-boundary-'))
   try {
     return await fn(dir)
   } finally {

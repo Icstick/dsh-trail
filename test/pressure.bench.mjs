@@ -1,13 +1,13 @@
 // Pressure: the same code paths at ten times the size a real Session reaches.
-// Every case prints its measured wall time and heap, then asserts a limit three
-// times looser than what the machine actually did, so a genuine regression trips
-// the limit while a slow day on a busy box does not. Memory is bounded against
-// the file rather than against a delta, which a GC can drive negative.
+// Every case prints its measured wall time and heap, then asserts a limit far
+// looser than what the machine actually did -- see the budget() comment below
+// for why that band is 20x, not 3x. Memory is bounded against the file rather
+// than against a delta, which a GC can drive negative.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { titleOf, shortAge, shortCwd } from '../src/render/text.mjs'
 import { clipTo, padTo, visibleWidth } from '../src/ui/width.mjs'
 import {
@@ -19,11 +19,11 @@ import {
 import { scanCacheSync, cachePath } from '../src/daemon/cache.mjs'
 import { cacheDigest } from '../src/daemon/digest.mjs'
 
-const TEST_DIR = path.dirname(fileURLToPath(import.meta.url))
-const ROOT = path.resolve(TEST_DIR, '..')
-
-// Temp dirs live inside the repo, never in the system temp dir.
-const scratch = label => fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-pressure-' + label + '-'))
+// Scratch files go to the OS temp dir. An earlier turn kept them inside the
+// repo because "this host refuses writes to the OS Temp dir" -- mkdtemp in
+// %TEMP% works on this box, and a killed run used to leave 200 MB of ndjson in
+// the working tree.
+const scratch = label => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-pressure-' + label + '-'))
 const drop = dir => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ } }
 
 const heapMB = () => process.memoryUsage().heapUsed / 1024 / 1024
@@ -250,7 +250,19 @@ test('100k assistant-stream frames stay inside the streaming caps', () => {
   }
   const framesMs = performance.now() - started
 
-  // One attempt that keeps streaming long past the cap.
+  // What 100k unclosed attempts left behind: the last 20, contiguous. This is
+  // one property, checked on its own -- the hot attempt below evicts one more,
+  // and that is a second property with its own assertion.
+  assert.equal(DEFAULT_MAX_STREAMING, 20)
+  assert.equal(DEFAULT_MAX_STREAM_CHARS, 512 * 1024)
+  assert.equal(state.streaming.size, DEFAULT_MAX_STREAMING, 'streaming entries exceeded the cap')
+  assert.equal(state.streaming.has('a0'), false, 'the oldest attempt was never evicted')
+  assert.equal(state.streaming.has('a' + (FRAMES - 1)), true, 'the newest attempt was evicted first')
+  assert.equal(state.streaming.has('a' + (FRAMES - DEFAULT_MAX_STREAMING)), true, 'the oldest kept attempt is missing')
+  assert.equal(state.streaming.has('a' + (FRAMES - DEFAULT_MAX_STREAMING - 1)), false, 'a trimmed attempt came back')
+
+  // One attempt that keeps streaming long past the cap. Joining the window means
+  // the oldest kept attempt above is evicted to make room.
   const chunk = 'z'.repeat(1024)
   const hotStarted = performance.now()
   for (let i = 0; i < 2048; i += 1) {
@@ -266,12 +278,8 @@ test('100k assistant-stream frames stay inside the streaming caps', () => {
     framesMs: framesMs.toFixed(1) + ' ms',
   })
 
-  assert.equal(DEFAULT_MAX_STREAMING, 20)
-  assert.equal(DEFAULT_MAX_STREAM_CHARS, 512 * 1024)
-  assert.equal(state.streaming.size, DEFAULT_MAX_STREAMING, 'streaming entries exceeded the cap')
-  assert.equal(state.streaming.has('a0'), false, 'the oldest attempt was never evicted')
-  assert.equal(state.streaming.has('a' + (FRAMES - 1)), true, 'the newest attempt was evicted first')
-  assert.equal(state.streaming.has('a' + (FRAMES - DEFAULT_MAX_STREAMING)), false, 'the oldest kept attempt survived')
+  assert.equal(state.streaming.size, DEFAULT_MAX_STREAMING, 'the hot attempt grew the window')
+  assert.equal(state.streaming.has('a' + (FRAMES - DEFAULT_MAX_STREAMING)), false, 'the hot attempt did not evict the oldest kept one')
   assert.ok(state.streaming.has('hot'))
   assert.equal(hot.text.length, DEFAULT_MAX_STREAM_CHARS, 'hot attempt is not pinned at the cap')
   assert.equal(hot.done, false)

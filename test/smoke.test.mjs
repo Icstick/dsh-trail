@@ -6,6 +6,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'smol-toml'
@@ -16,7 +17,7 @@ const MAIN = path.join(ROOT, 'src', 'main.mjs')
 const DEAD_HOST = 'http://127.0.0.1:9'
 const COOKIE_TEXT = 'dsh-auth-dGVzdA==.v1.e30.c2ln'
 
-const sandbox = () => fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-smoke-'))
+const sandbox = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-smoke-'))
 
 const withSandbox = async fn => {
   const dir = sandbox()
