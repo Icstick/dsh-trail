@@ -6,6 +6,7 @@ import { runCommand, formatNoteError, notifyNote, extractCodeBlocks } from '../s
 import { createDetails, CATEGORIES } from '../src/ui/detail.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 import { listLines } from '../src/ui/list-layer.mjs'
+import { buildSessionIndex, filterSessions } from '../src/ui/session-index.mjs'
 
 const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
   const seen = { redraws: 0, exits: 0, timers: 0, opened: [] }
@@ -390,6 +391,50 @@ test('/sessions says the archived set is unknown until the workspace baseline la
   ctx.workspaces = { state: { items: [], archived: new Set(), pinned: [], loaded: false, isArchived: () => false } }
   await runCommand('/sessions', ctx)
   assert.match(ctx.ui.list.title, /归档未知/)
+})
+
+test('/sessions -a is the same switch as --all, and does not swallow a query that contains -a', async () => {
+  const { ctx } = setup({}, { items: [
+    row('session-real', 'D:/a', 'real task', 2),
+    { sessionId: 'abc123', origin: 'subagent', parentSessionId: 'session-real', cwd: 'D:/a', updatedAt: Date.now() - 60_000, projections: { values: { title: 'child task' } } },
+  ] })
+  ctx.workspaces = registry([], [])
+  await runCommand('/sessions -a', ctx)
+  assert.equal(ctx.ui.list.rows.map(row => row.label).join('\n').includes('child task'), true)
+  assert.match(ctx.ui.list.title, /含子代理/)
+})
+
+test('/sessions and the picker agree on what a query matches, and in what order', async () => {
+  // The two surfaces share filterSessions, but /sessions re-groups the rows.
+  // This is the case that used to split them: a title hit in an old workspace
+  // vs a cwd hit in a newer one.
+  const items = [
+    row('s-title', 'D:/old', 'trail notes', 10),
+    row('s-cwd', 'D:/trail/proj', 'nothing here', 1),
+    row('s-id', 'D:/other', 'unrelated', 5),
+  ]
+  const indexed = buildSessionIndex(items).entries
+  const fromPicker = filterSessions(indexed, 'trail').matched
+  assert.deepEqual(fromPicker.map(entry => entry.id), ['s-title', 's-cwd'])
+
+  const { ctx } = setup({}, { items })
+  ctx.workspaces = registry([], [])
+  await runCommand('/sessions trail', ctx)
+  const panel = ctx.ui.list.rows.map(entry => entry.label).join('\n')
+  // Every matched row appears, in the picker's order, even across group headings.
+  let cursor = -1
+  for (const entry of fromPicker) {
+    const at = panel.indexOf(entry.title, cursor + 1)
+    assert.ok(at > cursor, 'row out of order: ' + entry.title + '\n' + panel)
+    cursor = at
+  }
+  assert.equal(panel.includes('unrelated'), false)
+
+  // A doubled space is folded on both surfaces now.
+  const folded = setup({}, { items })
+  folded.ctx.workspaces = registry([], [])
+  await runCommand('/sessions trail  notes', folded.ctx)
+  assert.ok(folded.ctx.ui.list.rows.map(row => row.label).join('\n').includes('trail notes'))
 })
 
 test('/workspace counts the Sessions a reader can open, archived ones aside', async () => {

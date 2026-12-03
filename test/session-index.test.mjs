@@ -263,6 +263,19 @@ test('filterSessions matches the whole workspace path, in either separator spell
   assert.deepEqual(filterSessions(entries, 'D:/projects').matched.map(row => row.id), ['session-deep'])
 })
 
+test('buildSessionIndex accepts the archived set as an array, and hides those rows', () => {
+  const raw = [
+    { sessionId: 's-live', cwd: 'D:/a', projections: { values: { title: 'live' } } },
+    { sessionId: 's-archived', cwd: 'D:/a', projections: { values: { title: 'archived' } } },
+  ]
+  const asArray = buildSessionIndex(raw, { archived: ['s-archived'] })
+  assert.deepEqual(asArray.entries.map(entry => entry.id), ['s-live'])
+  assert.equal(asArray.hidden, 1)
+  // A Set and an array must mean the same thing.
+  const asSet = buildSessionIndex(raw, { archived: new Set(['s-archived']) })
+  assert.deepEqual(asSet.entries.map(entry => entry.id), ['s-live'])
+})
+
 test('groupByWorkspace groups by cwd, names each group, and keeps the order it was given', () => {
   const entries = [
     entry('s-a-old', 'a-old', 'D:/alpha', 100),

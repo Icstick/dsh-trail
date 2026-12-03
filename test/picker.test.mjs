@@ -215,6 +215,29 @@ test('a is a normal character: the first letter of a query is not eaten by the s
   assert.deepEqual(await run, { quit: true })
 })
 
+test('Ctrl-A flips the subagent switch even while a filter is being typed', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(90, 24)
+  const run = picker({
+    rpc: async () => ({ items: [sampleItems[0], sampleItems[2]] }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+  })
+  await new Promise(r => setImmediate(r))
+  stdin.emit('data', 'beta')
+  stdin.emit('data', '\u0001')
+  const plain = frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+  assert.ok(plain.includes('子代理:全部'), plain)
+  assert.ok(plain.includes('过滤: beta'), 'the filter survives the switch: ' + plain)
+  stdin.emit('data', '\u001b')
+  stdin.emit('data', 'q')
+  assert.deepEqual(await run, { quit: true })
+})
+
 test('picker supports live keyword filter, grapheme Backspace, Esc clear-then-quit, and SS3 navigation', async () => {
   const { stdin, stdout, screen, frames } = makeTty(90, 24)
   const opened = []
