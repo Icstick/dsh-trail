@@ -9,10 +9,12 @@ import { dirname, join, relative } from 'node:path'
 import { S } from '../src/render/symbols.mjs'
 import { charWidth, visibleWidth } from '../src/ui/width.mjs'
 import { renderEvent } from '../src/render/text.mjs'
+import { MASCOT_POSES } from '../src/ui/ascii-sprites.mjs'
+import { completionFor } from '../src/ui/commands.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SELECTOR = '\uFE0E'
-const RISKY = ['\u2699', '\u2696', '\u2726', '\u2716']
+const RISKY = ['\u2699', '\u2696', '\u2726', '\u2716', '\u2611', '\u2665']
 
 test('every emoji-capable symbol asks for the text form', () => {
   for (const [name, value] of Object.entries(S)) {
@@ -61,4 +63,12 @@ test('no source line opens a symbol without the selector', () => {
   }
   walk(join(ROOT, 'src'))
   assert.deepEqual(offenders, [])
+})
+
+test('ballot box with check and black heart carry U+FE0E and stay 1 cell wide', () => {
+  assert.equal(visibleWidth('\u2611\uFE0E '), 2)
+  assert.equal(visibleWidth('\u2665\uFE0E'), 1)
+  assert.ok(MASCOT_POSES.duo.caption.includes('\u2665\uFE0E'))
+  const duoItem = completionFor('/mascot ').find(item => item.text === 'duo')
+  assert.ok(duoItem && duoItem.description.includes('\u2665\uFE0E'))
 })

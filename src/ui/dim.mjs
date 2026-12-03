@@ -16,6 +16,7 @@ function blendParams(params, toward, amount) {
   const parts = params.split(';')
   const out = []
   let touched = false
+  let hasReverse = false
   for (let i = 0; i < parts.length; i += 1) {
     const code = Number(parts[i])
     if ((code === 38 || code === 48) && parts[i + 1] === '2') {
@@ -34,13 +35,22 @@ function blendParams(params, toward, amount) {
         continue
       }
     }
+    if ((code === 38 || code === 48) && parts[i + 1] === '5' && i + 2 < parts.length) {
+      out.push(parts[i], parts[i + 1], parts[i + 2])
+      i += 2
+      continue
+    }
+    if (parts[i] === '7') hasReverse = true
     out.push(parts[i])
   }
-  return { params: out.join(';'), touched }
+  return { params: out.join(';'), touched, hasReverse }
 }
 
 /** The darkest surface in the Catppuccin ramp, used as the mix target. */
 export const DIM_TOWARD = Object.freeze([17, 17, 27])
+
+/** Pale surface target for light-background themes (e.g. paper-light, violet-frost). */
+export const LIGHT_DIM_TOWARD = Object.freeze([244, 245, 248])
 
 /**
  * Dim one SGR string. Strings that carry no colour (a lone reset) pass through
@@ -49,17 +59,28 @@ export const DIM_TOWARD = Object.freeze([17, 17, 27])
 export function dimSgr(text, { amount = 0.45, toward = DIM_TOWARD } = {}) {
   if (typeof text !== 'string' || text.length === 0) return text
   return text.replace(SGR_RE, (match, params) => {
-    if (!params || params === '0') return match
-    const { params: next, touched } = blendParams(params, toward, amount)
-    return touched ? '\x1b[' + next + 'm' : '\x1b[' + next + ';2m'
+    if (!params || /^[0;]*$/u.test(params)) return match
+    const { params: next, touched, hasReverse } = blendParams(params, toward, amount)
+    return touched || hasReverse ? '\x1b[' + next + 'm' : '\x1b[' + next + ';2m'
   })
 }
 
 /** Dim every role of a resolved palette, keeping the art pack attached. */
 export function dimPalette(palette, options = {}) {
   if (!palette || typeof palette !== 'object') return palette
+  let resolvedOptions = options
+  if (!options || options.toward === undefined) {
+    const ink = palette.assistantText || palette.assistant || ''
+    const m = typeof ink === 'string' ? ink.match(/38;2;(\d+);(\d+);(\d+)/) : null
+    if (m) {
+      const avg = (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3
+      if (avg < 110) {
+        resolvedOptions = { ...options, toward: LIGHT_DIM_TOWARD }
+      }
+    }
+  }
   const out = {}
-  for (const [role, value] of Object.entries(palette)) out[role] = dimSgr(value, options)
+  for (const [role, value] of Object.entries(palette)) out[role] = dimSgr(value, resolvedOptions)
   if (palette.artPack) {
     Object.defineProperty(out, 'artPack', { value: palette.artPack, enumerable: false, configurable: true })
   }

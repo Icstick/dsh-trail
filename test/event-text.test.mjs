@@ -69,6 +69,10 @@ test('titleOf, shortCwd, and shortAge sanitize controls and handle edge inputs',
   assert.equal(titleOf(null), '(untitled)')
   assert.equal(titleOf({ projections: { values: { title: '\x1b[31m标题\x1b[0m\n副标题' } } }), '标题 副标题')
   assert.equal(titleOf({ projections: { values: { title: '\x1b]0;x\x07' } } }), '(untitled)')
+  assert.equal(titleOf({ projections: { title: 'Unwrapped Title' }, header: { title: 'Header Fallback' } }), 'Unwrapped Title')
+  assert.equal(titleOf({ projections: {}, header: { title: 'Header Fallback' } }), 'Header Fallback')
+  assert.equal(titleOf({ projections: { values: { title: 'Nested' }, title: 'Unwrapped' } }), 'Nested')
+  assert.equal(titleOf({ projections: { title: { text: 'Obj Text' } } }), 'Obj Text')
 
   assert.equal(shortCwd('C:\\Users\\\x1b[31mAlice\x1b[0m\\repo\r\n'), 'Alice/repo')
   assert.equal(shortCwd('\x1b[31m'), '?')

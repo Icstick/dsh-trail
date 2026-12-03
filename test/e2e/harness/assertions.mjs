@@ -48,7 +48,7 @@ function isEmojiSymbolBlock(code) {
     || (code >= 0x1f000 && code <= 0x1faff)
 }
 
-function graphemeWidth(seg, columnOffset = 0, tabWidth = 8) {
+export function graphemeWidth(seg, columnOffset = 0, tabWidth = 8) {
   if (!seg) return 0
   if (seg === '\t') return tabWidth - (columnOffset % tabWidth)
   if (seg === '\n' || seg === '\r' || seg === '\r\n') return 0
@@ -1079,4 +1079,138 @@ export function assertJsonSchema(value, schema, label = '$') {
   const res = validateJsonSchema(value, schema, label)
   assert.equal(res.valid, true, `Schema validation failed for ${label}:\n${res.errors.join('\n')}`)
   return res
+}
+
+const SGR_SEQ_RE = /\x1b\[([0-9;:]*)m/g
+
+function isByteInt(n) {
+  return Number.isInteger(n) && n >= 0 && n <= 255
+}
+
+function parseSgrTokens(line) {
+  const input = String(line ?? '')
+  const truecolors = []
+  const indexed256 = []
+  const basicColors = []
+  let hasDim = false
+
+  SGR_SEQ_RE.lastIndex = 0
+  let match
+  while ((match = SGR_SEQ_RE.exec(input)) !== null) {
+    const raw = match[1]
+    if (!raw) continue
+    const parts = raw.split(';')
+    let i = 0
+    while (i < parts.length) {
+      const token = parts[i]
+      if (token.includes(':')) {
+        const sub = token.split(':').map(x => (x === '' ? 0 : Number(x)))
+        const head = sub[0]
+        if (head === 38 || head === 48 || head === 58) {
+          if (sub[1] === 2) {
+            let r, g, b
+            if (sub.length >= 6) {
+              r = sub[3]; g = sub[4]; b = sub[5]
+            } else if (sub.length === 5) {
+              r = sub[2]; g = sub[3]; b = sub[4]
+            }
+            if (isByteInt(r) && isByteInt(g) && isByteInt(b) && (head === 38 || head === 48)) {
+              truecolors.push({ kind: head === 38 ? 'fg' : 'bg', r, g, b })
+            }
+          } else if (sub[1] === 5 && sub.length >= 3) {
+            const n = sub[2]
+            if (isByteInt(n) && (head === 38 || head === 48)) {
+              indexed256.push({ kind: head === 38 ? 'fg' : 'bg', n })
+            }
+          }
+        }
+        i += 1
+        continue
+      }
+
+      const code = token === '' ? 0 : Number(token)
+      if (!Number.isInteger(code)) {
+        i += 1
+        continue
+      }
+
+      if (code === 38 || code === 48 || code === 58) {
+        if (parts[i + 1] === '2' && i + 4 < parts.length) {
+          const r = Number(parts[i + 2])
+          const g = Number(parts[i + 3])
+          const b = Number(parts[i + 4])
+          if (isByteInt(r) && isByteInt(g) && isByteInt(b) && (code === 38 || code === 48)) {
+            truecolors.push({ kind: code === 38 ? 'fg' : 'bg', r, g, b })
+          }
+          i += 5
+          continue
+        }
+        if (parts[i + 1] === '5' && i + 2 < parts.length) {
+          const n = Number(parts[i + 2])
+          if (isByteInt(n) && (code === 38 || code === 48)) {
+            indexed256.push({ kind: code === 38 ? 'fg' : 'bg', n })
+          }
+          i += 3
+          continue
+        }
+      } else if (code === 2) {
+        hasDim = true
+      } else if (
+        (code >= 30 && code <= 37)
+        || (code >= 40 && code <= 47)
+        || (code >= 90 && code <= 97)
+        || (code >= 100 && code <= 107)
+      ) {
+        basicColors.push(code)
+      }
+      i += 1
+    }
+  }
+
+  return { truecolors, indexed256, basicColors, hasDim }
+}
+
+/**
+ * Returns true if the line contains at least one 24-bit SGR foreground or background color (38;2;... / 48;2;... or colon variant).
+ */
+export function hasSgrTruecolor(line) {
+  return parseSgrTokens(line).truecolors.length > 0
+}
+
+/**
+ * Returns true if the line contains any SGR color sequence (truecolor, 256-color, or basic 16-color).
+ */
+export function hasAnySgrColor(line) {
+  const tokens = parseSgrTokens(line)
+  return tokens.truecolors.length > 0 || tokens.indexed256.length > 0 || tokens.basicColors.length > 0
+}
+
+/**
+ * Verify that `dimLine` exhibits SGR dim (code 2) or darkened truecolor RGB values compared to `brightLine`.
+ */
+export function hasDimSgrOrDarkenedRgb(dimLine, brightLine) {
+  const dim = parseSgrTokens(dimLine)
+  if (dim.hasDim) return true
+  if (brightLine === undefined || brightLine === null) return false
+
+  const bright = parseSgrTokens(brightLine)
+  const dimFg = dim.truecolors.filter(c => c.kind === 'fg')
+  const brightFg = bright.truecolors.filter(c => c.kind === 'fg')
+  const dimSet = dimFg.length > 0 && brightFg.length > 0 ? dimFg : dim.truecolors
+  const brightSet = dimFg.length > 0 && brightFg.length > 0 ? brightFg : bright.truecolors
+  if (dimSet.length === 0 || brightSet.length === 0) return false
+
+  const lum = c => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+  const maxCh = c => Math.max(c.r, c.g, c.b)
+  const sumCh = c => c.r + c.g + c.b
+  const avg = (arr, fn) => arr.reduce((acc, item) => acc + fn(item), 0) / arr.length
+  const maxOf = (arr, fn) => arr.reduce((m, item) => Math.max(m, fn(item)), -Infinity)
+
+  if (avg(dimSet, lum) > avg(brightSet, lum) + 1) return false
+  return (
+    avg(dimSet, lum) < avg(brightSet, lum) - 0.5
+    || maxOf(dimSet, lum) < maxOf(brightSet, lum) - 0.5
+    || avg(dimSet, maxCh) < avg(brightSet, maxCh) - 1
+    || avg(dimSet, sumCh) < avg(brightSet, sumCh) - 1
+  )
 }

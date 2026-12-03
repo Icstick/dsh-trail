@@ -1,7 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { openSession } from '../src/ui/session-view.mjs'
+import { clearGitBranchCache } from '../src/ui/status-bar.mjs'
+import { SPIN_FRAMES } from '../src/ui/spin.mjs'
 import { stripAnsi } from '../src/ui/width.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -922,7 +927,8 @@ test('openSession handles Kitty Esc/Alt+P and keeps split background spinner & O
   stream.clear()
   await new Promise(resolve => setTimeout(resolve, 160))
   await flush()
-  assert.ok(/[\u25dc\u25e0\u25dd\u25de\u25e1\u25df]/u.test(stripAnsi(stream.text)), 'background pane spinner continues animating')
+  const plainAnim = stripAnsi(stream.text)
+  assert.ok(SPIN_FRAMES.some(f => plainAnim.includes(f)), 'background pane spinner continues animating')
 
   // Kitty Esc (27u) clears search/steer cleanly
   input.emit('data', '/find pane\r')
@@ -933,6 +939,689 @@ test('openSession handles Kitty Esc/Alt+P and keeps split background spinner & O
   await flush()
   assert.equal(stripAnsi(stream.text).includes('搜索 "pane"'), false, 'Kitty Esc clears search bar')
 
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('openSession live switches /layout, /style, /events and updates config safely', async () => {
+  const { stream, input } = createFakeTty(100, 26)
+  const cfg = {
+    colorMode: 'none',
+    statusBarLayout: 'C',
+    processStyle: 2,
+    showSessionId: true,
+    showBranch: true,
+    showSparkline: true,
+  }
+  const mocks = baseMocks({
+    snapshotRecords: [
+      { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hello appearance' }] } },
+    ],
+  })
+
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: cfg,
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  stream.clear()
+  input.emit('data', '/layout B\r')
+  await flush()
+  assert.equal(cfg.statusBarLayout, 'B')
+  assert.match(stripAnsi(stream.text), /已切换顶栏布局：B/)
+
+  stream.clear()
+  input.emit('data', '/layout id off\r')
+  await flush()
+  assert.equal(cfg.showSessionId, false)
+  assert.match(stripAnsi(stream.text), /顶栏短 ID：关/)
+
+  stream.clear()
+  input.emit('data', '/layout branch off\r')
+  await flush()
+  assert.equal(cfg.showBranch, false)
+
+  stream.clear()
+  input.emit('data', '/layout spark off\r')
+  await flush()
+  assert.equal(cfg.showSparkline, false)
+
+  stream.clear()
+  input.emit('data', '/style 1\r')
+  await flush()
+  assert.equal(cfg.processStyle, 1)
+  assert.match(stripAnsi(stream.text), /已切换过程风格：1/)
+
+  stream.clear()
+  input.emit('data', '/events 3\r')
+  await flush()
+  assert.equal(cfg.processStyle, 3)
+  assert.match(stripAnsi(stream.text), /已切换过程风格：3/)
+
+  // Invalid args do not corrupt config
+  stream.clear()
+  input.emit('data', '/layout invalid\r')
+  await flush()
+  assert.equal(cfg.statusBarLayout, 'B')
+  assert.match(stripAnsi(stream.text), /用法：\/layout/)
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('openSession initializes safeConfig.processStyle from runtime override for Ctrl+O before /style and gates local git lookup via isLocalHost/BASE', async () => {
+  // 1. Runtime processStyle=1 overrides config.processStyle=2 for Ctrl+O before any /style command
+  {
+    const { stream, input } = createFakeTty(100, 26)
+    const cfg = { colorMode: 'none', processStyle: 2 }
+    const mocks = baseMocks({
+      snapshotRecords: [
+        { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'step thought' }, { type: 'text', text: 'done' }] } } },
+        { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
+        { seq: 3, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },
+      ],
+    })
+    const done = openSession({
+      sessionId: 'session-style-override',
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c=1',
+      processStyle: 1,
+      rpc: mocks.rpc,
+      config: cfg,
+      followSession: mocks.followSession,
+      openStream: mocks.openStream,
+      stream,
+      input,
+    })
+    await flush()
+    assert.equal(cfg.processStyle, 1)
+
+    stream.clear()
+    input.emit('data', '\x0f') // Ctrl+O before /style
+    await flush()
+    const plain = stripAnsi(stream.text)
+    assert.ok(plain.includes('已切换思考块展开/收起'), 'Ctrl+O honored runtime processStyle=1 override')
+    assert.equal(plain.includes('已切换步骤组折叠'), false)
+
+    input.emit('data', '\u0004')
+    await done
+  }
+
+  // 2. isLocalHost=false and remote BASE suppress local .git branch lookup, whereas local 127.0.0.1 shows it
+  clearGitBranchCache()
+  const root = mkdtempSync(join(tmpdir(), 'dsh-open-local-'))
+  try {
+    mkdirSync(join(root, '.git'), { recursive: true })
+    writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/local-only-branch\n')
+
+    const makeCwdMocks = () => ({
+      followSession: async function* (opts) {
+        yield {
+          type: 'snapshot',
+          header: { id: opts.sessionId, title: '分支检查', cwd: root },
+          cursor: 0,
+          hasMore: false,
+          records: [],
+        }
+        await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+      },
+      openStream: async function* (opts) {
+        if (opts.endpoint === '$events') yield { type: 'ready', clientId: 'c1' }
+        await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+      },
+      rpc: async () => ({}),
+    })
+
+    // Remote BASE -> suppresses local .git branch lookup
+    {
+      const { stream, input } = createFakeTty(120, 24)
+      const mocks = makeCwdMocks()
+      const done = openSession({
+        sessionId: 'session-remote-base',
+        BASE: 'https://remote.example:3080',
+        cookie: 'c=1',
+        rpc: mocks.rpc,
+        config: { colorMode: 'none' },
+        followSession: mocks.followSession,
+        openStream: mocks.openStream,
+        stream,
+        input,
+      })
+      await flush()
+      assert.equal(stripAnsi(stream.text).includes('local-only-branch'), false)
+      input.emit('data', '\u0004')
+      await done
+    }
+
+    // Explicit isLocalHost=false (e.g. SSH tunnel on 127.0.0.1) -> suppresses local .git branch lookup
+    {
+      const { stream, input } = createFakeTty(120, 24)
+      const mocks = makeCwdMocks()
+      const done = openSession({
+        sessionId: 'session-ssh-tunnel',
+        BASE: 'http://127.0.0.1:13080',
+        isLocalHost: false,
+        cookie: 'c=1',
+        rpc: mocks.rpc,
+        config: { colorMode: 'none' },
+        followSession: mocks.followSession,
+        openStream: mocks.openStream,
+        stream,
+        input,
+      })
+      await flush()
+      assert.equal(stripAnsi(stream.text).includes('local-only-branch'), false)
+      input.emit('data', '\u0004')
+      await done
+    }
+
+    // Loopback BASE with default isLocalHost -> reads local .git branch
+    {
+      const { stream, input } = createFakeTty(120, 24)
+      const mocks = makeCwdMocks()
+      const done = openSession({
+        sessionId: 'session-local-base',
+        BASE: 'http://127.0.0.1:3080',
+        cookie: 'c=1',
+        rpc: mocks.rpc,
+        config: { colorMode: 'none' },
+        followSession: mocks.followSession,
+        openStream: mocks.openStream,
+        stream,
+        input,
+      })
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('local-only-branch'))
+      input.emit('data', '\u0004')
+      await done
+    }
+  } finally {
+    clearGitBranchCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('openSession handles frozen, non-extensible, and non-writable config across all runtime appearance setters and split shortcuts', async () => {
+  const runScenario = async ({ cfg, openOpts = {}, expectStyleUpdatedOnConfig = false }) => {
+    const { stream, input } = createFakeTty(120, 28)
+    const mocks = baseMocks({
+      snapshotRecords: [
+        { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: 'step thought' }, { type: 'text', text: 'done' }] } } },
+        { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
+        { seq: 3, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },
+      ],
+    })
+
+    const done = openSession({
+      sessionId: 'session-1',
+      secondId: 'session-2',
+      BASE: 'http://127.0.0.1:3080',
+      cookie: 'c=1',
+      rpc: mocks.rpc,
+      config: cfg,
+      followSession: mocks.followSession,
+      openStream: mocks.openStream,
+      stream,
+      input,
+      ...openOpts,
+    })
+    await flush()
+
+    // 1. /style 1 + Ctrl+O confirms active processStyle runtime state updates to 1
+    stream.clear()
+    input.emit('data', '/style 1\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /已切换过程风格：1/)
+    assert.equal(cfg.processStyle, expectStyleUpdatedOnConfig ? 1 : 2)
+
+    stream.clear()
+    input.emit('data', '\x0f')
+    await flush()
+    assert.match(stripAnsi(stream.text), /已切换思考块展开\/收起/)
+
+    // 2. /layout B
+    stream.clear()
+    input.emit('data', '/layout B\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /已切换顶栏布局：B/)
+    assert.equal(cfg.statusBarLayout, undefined)
+
+    // 3. /layout id off
+    stream.clear()
+    input.emit('data', '/layout id off\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /顶栏短 ID：关/)
+    assert.equal(cfg.showSessionId, undefined)
+
+    // 4. /layout branch off
+    stream.clear()
+    input.emit('data', '/layout branch off\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /顶栏目录\/分支：关/)
+    assert.equal(cfg.showBranch, undefined)
+
+    // 5. /layout spark off
+    stream.clear()
+    input.emit('data', '/layout spark off\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /速率微图：关/)
+    assert.equal(cfg.showSparkline, undefined)
+
+    // 6. /border on
+    stream.clear()
+    input.emit('data', '/border on\r')
+    await flush()
+    const borderPlain = stripAnsi(stream.text)
+    assert.match(borderPlain, /外边框：开/)
+    assert.ok(borderPlain.includes('╭'), 'outer border renders when /border on is active')
+    assert.equal(cfg.outerBorder, undefined)
+
+    // 7. /theme nord-mist
+    stream.clear()
+    input.emit('data', '/theme nord-mist\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /已切换主题：nord-mist/)
+    assert.equal(cfg.theme, undefined)
+
+    // 8. /artpack engineering
+    stream.clear()
+    input.emit('data', '/artpack engineering\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /已切换视觉风格：engineering/)
+    assert.equal(cfg.artPack, undefined)
+
+    // 9. /mascot working
+    stream.clear()
+    input.emit('data', '/mascot working\r')
+    await flush()
+    assert.match(stripAnsi(stream.text), /看板娘：认真干活/)
+    assert.equal(cfg.mascotMode, undefined)
+
+    // 10. Ctrl+B >
+    stream.clear()
+    input.emit('data', '\u0002>')
+    await flush()
+    assert.match(stripAnsi(stream.text), /分屏比例 55% \/ 45%/)
+    assert.equal(cfg.splitRatio, undefined)
+
+    // 11. Ctrl+B =
+    stream.clear()
+    input.emit('data', '\u0002=')
+    await flush()
+    assert.match(stripAnsi(stream.text), /分屏比例已重置为 50% \/ 50%/)
+    assert.equal(cfg.splitRatio, undefined)
+
+    input.emit('data', '\u0004')
+    await done
+  }
+
+  // Case A: Object.freeze({ colorMode: 'none', processStyle: 2 })
+  await runScenario({
+    cfg: Object.freeze({ colorMode: 'none', processStyle: 2 }),
+    openOpts: { processStyle: 1 },
+    expectStyleUpdatedOnConfig: false,
+  })
+
+  // Case B: Object.preventExtensions({ processStyle: 2 })
+  await runScenario({
+    cfg: Object.preventExtensions({ processStyle: 2 }),
+    openOpts: { colorMode: 'none', processStyle: 1 },
+    expectStyleUpdatedOnConfig: true,
+  })
+
+  // Case C: Non-writable property descriptor on extensible config
+  const nonWritableCfg = { colorMode: 'none' }
+  Object.defineProperty(nonWritableCfg, 'processStyle', {
+    value: 2,
+    writable: false,
+    enumerable: true,
+    configurable: true,
+  })
+  const { stream, input } = createFakeTty(100, 26)
+  const mocks = baseMocks()
+  const done = openSession({
+    sessionId: 'session-non-writable',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    processStyle: 1,
+    rpc: mocks.rpc,
+    config: nonWritableCfg,
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+  stream.clear()
+  input.emit('data', '/style 3\r')
+  await flush()
+  assert.match(stripAnsi(stream.text), /已切换过程风格：3/)
+  assert.equal(nonWritableCfg.processStyle, 2)
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('regression BUG-A2: openSession resets ui.anchor on setFocus (Ctrl+B w), swapPanes (Ctrl+B s), openInPane (Ctrl+B r), and Ctrl+B x', async () => {
+  const { stream, input } = createFakeTty(110, 28)
+  const followSession = async function* (opts) {
+    const records = opts.sessionId === 'session-1'
+      ? [
+          { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'pane1-u1' }] } } },
+          { event: { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'pane1-a2' }] } } } },
+        ]
+      : opts.sessionId === 'session-2'
+        ? [
+            { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'pane2-u1' }] } } },
+            { event: { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'x.mjs' } } } },
+            { event: { seq: 3, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } } },
+          ]
+        : [
+            { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'pane3-u1' }] } } },
+            { event: { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'pane3-a2' }] } } } },
+          ]
+    yield {
+      type: 'snapshot',
+      header: { id: opts.sessionId, title: opts.sessionId },
+      cursor: records.length,
+      hasMore: false,
+      records,
+    }
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const mocks = baseMocks({
+    rpcHandler: async method => {
+      if (method === 'session/list') {
+        const now = Date.now()
+        return {
+          items: [
+            { sessionId: 'session-3', cwd: 'D:/c', updatedAt: now + 5000, projections: { values: { title: '第三会话' } } },
+            { sessionId: 'session-1', cwd: 'D:/a', updatedAt: now - 2000, projections: { values: { title: '第一会话' } } },
+            { sessionId: 'session-2', cwd: 'D:/b', updatedAt: now - 1000, projections: { values: { title: '第二会话' } } },
+          ],
+        }
+      }
+      return {}
+    },
+  })
+
+  const done = openSession({
+    sessionId: 'session-1',
+    secondId: 'session-2',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Anchor e1 (user/message) in pane 1 via Ctrl+P twice (e2 -> e1)
+  input.emit('data', '\u0010\u0010')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('选中 e1'))
+
+  // Switch focus to pane 2 (Ctrl+B w): clears ui.anchor so Ctrl+O toggles pane 2's process group (e2) instead of failing on pane 2's e1 user/message
+  stream.clear()
+  input.emit('data', '\u0002w')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('\u25b8 \u258e'), false, 'Ctrl+B w clears ui.anchor')
+
+  stream.clear()
+  input.emit('data', '\x0f') // Ctrl+O
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('已切换步骤组折叠（e2）'), 'Ctrl+O targets pane 2 process group after focus change')
+
+  // Set anchor to e1 in pane 2, then swap panes (Ctrl+B s) -> different sessionId clears ui.anchor
+  input.emit('data', '\u0010\u0010')
+  await flush()
+  stream.clear()
+  input.emit('data', '\u0002s')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('\u25b8 \u258e'), false, 'Ctrl+B s clears ui.anchor across different sessions')
+  stream.clear()
+  input.emit('data', '\u0010')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('选中 e2'), 'Ctrl+P after Ctrl+B s starts from newest unit e2 (anchor was null)')
+
+  // Anchor is now e2; retarget focused pane via Ctrl+B r (openInPane) -> clears ui.anchor
+  input.emit('data', '\u0002r')
+  await flush()
+  stream.clear()
+  input.emit('data', '\r')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('\u25b8'), false, 'openInPane clears ui.anchor')
+  stream.clear()
+  input.emit('data', '\u0010')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('选中 e2'), 'Ctrl+P after openInPane starts from newest unit e2 (anchor was null)')
+
+  // Anchor e1, then close focused pane (Ctrl+B x) -> clears ui.anchor
+  input.emit('data', '\u0010')
+  await flush()
+  stream.clear()
+  input.emit('data', '\u0002x')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('\u25b8 \u258e'), false, 'Ctrl+B x clears ui.anchor')
+  stream.clear()
+  input.emit('data', '\u0010')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('选中 e2'), 'Ctrl+P after Ctrl+B x starts from newest unit e2 (anchor was null)')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('regression BUG-A3: /theme and /artpack invalidate screen rowCache so full screen repaints even under colorMode=none', async () => {
+  const { stream, input } = createFakeTty(100, 26)
+  const mocks = baseMocks({
+    snapshotRecords: [
+      { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '静态正文行' }] } },
+    ],
+  })
+
+  const done = openSession({
+    sessionId: 'session-invalidate',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none', theme: 'midnight', artPack: 'atelier' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Switching /theme under colorMode=none would leave row 1 cached unless screen.invalidate() runs
+  stream.clear()
+  input.emit('data', '/theme paper-light\r')
+  await flush()
+  assert.ok(stream.text.includes('\x1b[1;1H'), '/theme triggers full screen invalidation including row 1')
+
+  stream.clear()
+  input.emit('data', '/artpack engineering\r')
+  await flush()
+  assert.ok(stream.text.includes('\x1b[1;1H'), '/artpack triggers full screen invalidation including row 1')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('regression BUG-T3-2: Ctrl+B s clears ui.anchor even when both panes watch the same sessionId', async () => {
+  const { stream, input } = createFakeTty(110, 26)
+  const followSession = async function* (opts) {
+    yield {
+      type: 'snapshot',
+      header: { id: opts.sessionId, title: opts.sessionId },
+      cursor: 2,
+      hasMore: false,
+      records: [
+        { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'Question A' }] } } },
+        { event: { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Answer B' }] } } } },
+      ],
+    }
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const mocks = baseMocks()
+  const done = openSession({
+    sessionId: 'same-sess',
+    secondId: 'same-sess',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Anchor Answer B via Ctrl+P
+  input.emit('data', '\u0010')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('\u25b8   Answer B') || stripAnsi(stream.text).includes('\u25b8'))
+
+  // Swap panes via Ctrl+B s while both panes watch 'same-sess' -> ui.anchor must clear
+  stream.clear()
+  input.emit('data', '\u0002s')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('\u25b8'), false, 'Ctrl+B s clears ui.anchor even for identical sessionId')
+
+  // Next Ctrl+P starts from newest unit e2 (since anchor was cleared to null)
+  stream.clear()
+  input.emit('data', '\u0010')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('选中 e2'))
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('regression BUG-T3-4: openSession scopes folded state per split pane across Ctrl+O, Ctrl+B w, Ctrl+B s, and /unfold', async () => {
+  const { stream, input } = createFakeTty(120, 26)
+  const followSession = async function* (opts) {
+    const records = opts.sessionId === 's1'
+      ? [
+          { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'U1' }] } } },
+          { event: { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'PANE1_STEP' } } } },
+          { event: { seq: 3, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok1' }] } } } },
+        ]
+      : [
+          { event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'U2' }] } } },
+          { event: { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c2', name: 'bash', arguments: { command: 'PANE2_STEP' } } } },
+          { event: { seq: 3, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c2', content: [{ type: 'text', text: 'ok2' }] } } } },
+        ]
+    yield {
+      type: 'snapshot',
+      header: { id: opts.sessionId, title: opts.sessionId },
+      cursor: records.length,
+      hasMore: false,
+      records,
+    }
+    await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+  }
+  const mocks = baseMocks()
+  const done = openSession({
+    sessionId: 's1',
+    secondId: 's2',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none', processStyle: 2 },
+    followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Initially both panes have settled Style 2 groups collapsed
+  const initialPlain = stripAnsi(stream.text)
+  assert.equal(initialPlain.includes('PANE1_STEP'), false)
+  assert.equal(initialPlain.includes('PANE2_STEP'), false)
+
+  // Ctrl+O in focused Pane 0 expands e2 in Pane 0 ONLY
+  stream.clear()
+  input.emit('data', '\x0f')
+  await flush()
+  const afterPane0Toggle = stripAnsi(stream.text)
+  assert.ok(afterPane0Toggle.includes('PANE1_STEP'), 'Pane 0 expands e2')
+  assert.equal(afterPane0Toggle.includes('PANE2_STEP'), false, 'Pane 1 colliding e2 must stay collapsed')
+
+  // Switch focus to Pane 1 (Ctrl+B w), widen slightly to force full redraw and inspect both panes
+  stream.clear()
+  stream.columns = 122
+  input.emit('data', '\u0002w')
+  await flush()
+  const afterFocusSwitch = stripAnsi(stream.text)
+  assert.ok(afterFocusSwitch.includes('PANE1_STEP'), 'Pane 0 keeps its expanded state after focus leaves')
+  assert.equal(afterFocusSwitch.includes('PANE2_STEP'), false, 'Pane 1 stays collapsed on focus')
+
+  // Ctrl+O in Pane 1 expands Pane 1's e2; /unfold in Pane 1 collapses Pane 1 without collapsing Pane 0
+  stream.clear()
+  input.emit('data', '\x0f')
+  await flush()
+  const bothExpanded = stripAnsi(stream.text)
+  assert.ok(bothExpanded.includes('PANE1_STEP'))
+  assert.ok(bothExpanded.includes('PANE2_STEP'))
+
+  stream.clear()
+  stream.columns = 124
+  input.emit('data', '/unfold\r')
+  await flush()
+  const afterPane1Unfold = stripAnsi(stream.text)
+  assert.ok(afterPane1Unfold.includes('PANE1_STEP'), 'Pane 0 stays expanded when Pane 1 runs /unfold')
+  assert.equal(afterPane1Unfold.includes('PANE2_STEP'), false, 'Pane 1 /unfold collapses Pane 1')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('openSession forwards top-level artPack option even without config.artPack', async () => {
+  const { stream, input } = createFakeTty(100, 26)
+  const mocks = baseMocks({
+    snapshotRecords: [
+      { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'ARTPACK_TOP_LEVEL_PROBE' }] } },
+    ],
+  })
+  const done = openSession({
+    sessionId: 'session-artpack-opt',
+    BASE: 'http://127.0.0.1:3080',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    outerBorder: true,
+    artPack: 'engineering',
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  const rendered = stripAnsi(stream.text)
+  assert.ok(rendered.includes('\u250c'), 'engineering artPack uses square outer border corner')
+  assert.ok(rendered.includes('\u2503 ARTPACK_TOP_LEVEL_PROBE'), 'engineering artPack uses ┃ user rail')
+
+  stream.clear()
+  input.emit('data', '/artpack\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('\u25cf engineering'), 'active /artpack marks engineering as selected')
+
+  input.emit('data', '\x1b')
+  await flush()
   input.emit('data', '\u0004')
   await done
 })

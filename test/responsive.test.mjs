@@ -1,15 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { breakpoint, isWide, sidePanelWidth, BREAKPOINTS } from '../src/ui/responsive.mjs'
-import { statusBar } from '../src/ui/view.mjs'
+import { renderTopStatusBar, renderBottomDivider } from '../src/ui/status-bar.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 
 const state = () => ({
   events: [{ seq: 1 }, { seq: 2 }],
-  header: { id: 'session-abcdef12', agentPreset: 'yuki' },
+  header: { id: 'session-abcdef12', title: '响应式会话', agentPreset: 'yuki', cwd: '/work/dsh-trail' },
   projections: {
+    values: { title: '响应式会话' },
     modelSelection: { lastUsed: { model: 'deepseek-flash' } },
     contextPressure: { projectedTokens: 25, contextWindow: 100 },
   },
@@ -44,39 +45,54 @@ test('the side panel only exists at the wide breakpoint', () => {
   assert.ok(sidePanelWidth(120) >= 26, 'the panel has a floor')
 })
 
-test('a narrow status bar drops the fields you can infer from the screen', () => {
-  const text = statusBar(state(), { connected: true, running: true }, 40)
+test('a narrow top bar drops branch and preset while preserving dot, model, and ctx%', () => {
+  const [text] = renderTopStatusBar(state(), { connected: true, running: true }, 80, { layout: 'C', branch: 'feat/x' })
   assert.ok(text.includes('●'), 'the connection dot survives a narrow bar: ' + text)
-  // The identity is the preset; the session id only shows when there is none.
-  assert.ok(text.includes('yuki'), text)
-  assert.equal(text.includes('abcdef12'), false, text)
-  // dropped: event count, model, ctx, more-history
-  assert.equal(text.includes('2 条'), false, text)
-  assert.equal(text.includes('deepseek-flash'), false, text)
-  assert.equal(text.includes('ctx'), false, text)
-  assert.equal(text.includes('更多历史'), false, text)
+  assert.ok(text.includes('deepseek-flash'), text)
+  assert.ok(text.includes('25%'), text)
+  assert.equal(text.includes('feat/x'), false, text)
+  assert.equal(text.includes('yuki ·'), false, text)
+  assert.equal(text.includes('ctx '), false, text)
 })
 
-test('a narrow status bar keeps the running state', () => {
-  const text = statusBar(state(), { connected: true, running: true }, 40)
-  assert.ok(text.includes('运行中'), text)
+test('Layout C bottom divider keeps the running state even on narrow screens', () => {
+  const div = renderBottomDivider(state(), { connected: true, running: true }, 40, { layout: 'C' })
+  assert.ok(div.ruleLabel.includes('运行中'), div.ruleLabel)
 })
 
-test('a normal status bar carries the fields you cannot infer and omits 更多历史', () => {
-  const text = statusBar(state(), { connected: true }, 90)
-  // The event count and 更多历史 moved out on purpose.
-  assert.equal(text.includes('2 条'), false, text)
+test('a normal top bar carries branch, preset, model, and full ctx bar', () => {
+  const [text] = renderTopStatusBar(state(), { connected: true }, 110, { layout: 'C', branch: 'main' })
   assert.ok(text.includes('deepseek-flash'), text)
   assert.ok(text.includes('ctx 25%'), text)
-  assert.equal(text.includes('更多历史'), false, text)
+  assert.ok(text.includes('main'), text)
 })
 
-test('a narrow status bar still fits the width even with CJK notes and palette', () => {
+test('a narrow top bar still fits the width even with long CJK title and palette', () => {
   const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
-  const plain = statusBar(state(), { connected: true, running: true, note: 'x'.repeat(40) }, 40)
+  const longCjkState = { ...state(), header: { ...state().header, title: '中文超长会话标题'.repeat(6) } }
+  const [plain] = renderTopStatusBar(longCjkState, { connected: true, running: true }, 40)
   assert.ok(visibleWidth(plain) <= 40, 'status exceeded the width: ' + JSON.stringify(plain))
 
-  const cjk = statusBar(state(), { connected: true, running: true, note: '中文超长通知文本'.repeat(4) }, 40, { palette: pal })
+  const [cjk] = renderTopStatusBar(longCjkState, { connected: true, running: true }, 40, { palette: pal })
   assert.ok(visibleWidth(cjk) <= 40, 'themed CJK status exceeded width: ' + visibleWidth(cjk))
   assert.ok(stripAnsi(cjk).includes('●'))
+})
+
+test('renderTopStatusBar and renderBottomDivider stay within width across 40/80/120 cols with CJK and palette', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const longState = {
+    ...state(),
+    header: { id: 'session-abcdef12', title: '中文长标题响应式验证'.repeat(3), agentPreset: 'yuki', cwd: '/work/dsh-trail' },
+  }
+  for (const layout of ['B', 'C']) {
+    for (const width of [40, 80, 120]) {
+      const rows = renderTopStatusBar(longState, { connected: true, running: true, spin: 2 }, width, { layout, palette: pal, branch: 'main' })
+      for (const row of rows) {
+        assert.ok(visibleWidth(row) <= width, `layout=${layout} w=${width} vw=${visibleWidth(row)}`)
+      }
+      const div = renderBottomDivider(longState, { connected: true, running: true, spin: 2 }, width, { layout, palette: pal })
+      assert.ok(visibleWidth(div.ruleLabel) <= width)
+      assert.ok(visibleWidth(div.ruleRight) <= width)
+    }
+  }
 })

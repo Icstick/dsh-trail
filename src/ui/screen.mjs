@@ -6,6 +6,7 @@
 // understands it, and silently ignored when it does not.
 import process from 'node:process'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { formatDuration } from '../render/text-utils.mjs'
 import { wrap, visibleWidth, clipTo, clipWithEllipsis, padTo, stripAnsi, charWidth } from './width.mjs'
 import { paletteOf } from './palette.mjs'
 import { artPackOf } from './art-pack.mjs'
@@ -192,23 +193,71 @@ const buildOuterBottomLine = (columns, frame, pal, sgrReset) => {
   return borderCol + bl + '\u2500'.repeat(innerBot) + br + sgrReset
 }
 
-const formatPaneHeaderText = (pane, focused, maxW, pack = 'default') => {
+const buildPaneHeaderParts = (pane, focused, maxW, pack = 'default') => {
   const dot = pack === 'engineering'
     ? (focused ? '\u25a0' : '\u25a1')
     : (pack === 'atelier' ? (focused ? '\u25c8' : '\u25c7') : (focused ? '\u25cf' : '\u25cb'))
   const rawSid = String(pane?.sessionId ?? pane?.id ?? '').replace(/^session-/, '')
   const shortSid = cleanTitleText(rawSid).slice(0, 8)
-  const sidPart = pack === 'engineering' && shortSid ? '[' + shortSid + ']' : shortSid
+  const sidPart = shortSid
+    ? (pack === 'engineering' ? '[#' + shortSid + ']' : '#' + shortSid)
+    : ''
   const title = cleanTitleText(pane?.title ?? '')
   const parts = [sidPart, title].filter(Boolean).join(' \u00b7 ')
   const focusBadge = focused ? ' [\u7126\u70b9]' : ''
-  const runMark = pane?.spin === undefined || pane?.spin === null ? '\u27f3' : spinGlyph(pane.spin)
-  const stateBadge = (pane?.hasPending ? ' !' : '') + (pane?.running ? ' ' + runMark : '')
-  const tailBadge = focusBadge + stateBadge
-  const prefixText = dot + (parts ? ' ' : '')
-  const partsBudget = Math.max(0, maxW - visibleWidth(prefixText) - visibleWidth(tailBadge))
-  const clippedParts = parts && partsBudget > 0 ? clipTo(parts, partsBudget, { ellipsis: '\u2026' }) : ''
-  return clipTo(dot + (clippedParts ? ' ' + clippedParts : '') + tailBadge, maxW, { ellipsis: '\u2026' })
+  const pendingPrefix = pane?.hasPending ? '! ' : ''
+  const rawElapsed = pane?.elapsedMs ?? pane?.lastTurnDurationMs
+  const hasElapsed = typeof rawElapsed === 'number' && Number.isFinite(rawElapsed) && rawElapsed >= 0
+
+  let rightPlain = ''
+  let rightKind = 'none'
+  if (pane?.running) {
+    const runMark = pane?.spin === undefined || pane?.spin === null ? '\u27f3' : spinGlyph(pane.spin)
+    rightPlain = pendingPrefix + runMark
+    rightKind = 'running'
+  } else {
+    const idleFull = pendingPrefix + (hasElapsed ? '\u7a7a\u95f2 \u00b7 ' + formatDuration(rawElapsed) : '\u7a7a\u95f2')
+    const idleShort = pendingPrefix + '\u7a7a\u95f2'
+    const minLeftNeed = visibleWidth(dot) + visibleWidth(focusBadge) + (parts ? 4 : 0)
+    if (visibleWidth(idleFull) + 1 + minLeftNeed <= maxW) {
+      rightPlain = idleFull
+      rightKind = 'idle'
+    } else if (visibleWidth(idleShort) + 1 + minLeftNeed <= maxW) {
+      rightPlain = idleShort
+      rightKind = 'idle'
+    } else if (pendingPrefix.trim()) {
+      rightPlain = pendingPrefix.trim()
+      rightKind = 'idle'
+    }
+  }
+
+  let leftPlain = ''
+  if (rightPlain && maxW > visibleWidth(rightPlain) + 2) {
+    const leftBudget = maxW - visibleWidth(rightPlain) - 1
+    const partsBudget = Math.max(0, leftBudget - visibleWidth(dot) - (parts ? 1 : 0) - visibleWidth(focusBadge))
+    const clippedParts = parts && partsBudget > 0 ? clipTo(parts, partsBudget, { ellipsis: '\u2026' }) : ''
+    leftPlain = clipTo(dot + (clippedParts ? ' ' + clippedParts : '') + focusBadge, leftBudget, { ellipsis: '\u2026' })
+  } else {
+    rightPlain = ''
+    rightKind = 'none'
+    const partsBudget = Math.max(0, maxW - visibleWidth(dot) - (parts ? 1 : 0) - visibleWidth(focusBadge))
+    const clippedParts = parts && partsBudget > 0 ? clipTo(parts, partsBudget, { ellipsis: '\u2026' }) : ''
+    leftPlain = clipTo(dot + (clippedParts ? ' ' + clippedParts : '') + focusBadge, maxW, { ellipsis: '\u2026' })
+  }
+
+  const gap = rightPlain ? Math.max(1, maxW - visibleWidth(leftPlain) - visibleWidth(rightPlain)) : 0
+  const text = rightPlain ? clipTo(leftPlain + ' '.repeat(gap) + rightPlain, maxW) : leftPlain
+  return { leftPlain, rightPlain, gap, rightKind, text }
+}
+
+export function formatPaneHeaderText(pane, focusedOrWidth, maxWOrOpts, pack = 'default') {
+  if (typeof focusedOrWidth === 'number') {
+    const opts = maxWOrOpts && typeof maxWOrOpts === 'object' ? maxWOrOpts : {}
+    const focused = Boolean(opts.focused ?? pane?.focused)
+    const resolvedPack = opts.pack ?? 'default'
+    return buildPaneHeaderParts(pane, focused, focusedOrWidth, resolvedPack).text
+  }
+  return buildPaneHeaderParts(pane, Boolean(focusedOrWidth), maxWOrOpts, pack).text
 }
 
 const measureComposer = (frame, columns, rows) => {
@@ -216,7 +265,8 @@ const measureComposer = (frame, columns, rows) => {
   const typedLines = rawInput.split('\n')
   const rawToast = frame?.toast
   let toastLine = typeof rawToast === 'string' && rawToast.length > 0 ? clipTo(rawToast, columns) : null
-  const baseChrome = frame?.noRule ? 2 : 3
+  const hasFooter = typeof frame?.footer === 'string'
+  const baseChrome = (frame?.noRule ? 0 : 1) + 1 + (hasFooter ? 1 : 0)
   if (toastLine && 1 + baseChrome + 1 > rows) toastLine = null
   const chromeRows = baseChrome + (toastLine ? 1 : 0)
   const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(rows * 0.35), rows - chromeRows)))
@@ -244,6 +294,7 @@ const measureComposer = (frame, columns, rows) => {
     cursorColText,
     toastLine,
     chromeRows,
+    hasFooter,
   }
 }
 
@@ -254,6 +305,7 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   const rowOff = box?.rowOffset ?? 0
   const outerCols = box?.outerCols ?? columns
   const borderCol = pal.border || pal.dim || ''
+  const hasFooter = Boolean(composer?.hasFooter ?? (typeof frame?.footer === 'string'))
   const rowStart = rowNum => ESC + rowNum + ';' + (1 + colOff) + 'H'
   const wrapRow = (rowNum, content, closeSrc = content, addNewline = true, caps = null) => {
     if (typeof emitRow === 'function') return emitRow(rowNum, content, closeSrc, { noNewline: !addNewline, ...(caps ?? {}) })
@@ -281,18 +333,76 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
     const pack = artPackOf(pal)
     const ruleStyle = pal.border || pal.dim || ''
     const ruleChar = pack === 'atelier' ? '\u2504' : '\u2500'
-    if (frame?.ruleLabel) {
-      const cleanRule = cleanTitleText(frame.ruleLabel)
-      const label = pack === 'engineering'
-        ? ' [' + cleanRule + '] '
-        : (pack === 'atelier' ? ' \u2726\uFE0E ' + cleanRule + ' \u2726\uFE0E ' : ' ' + cleanRule + ' ')
-      const clippedLabel = clipTo(label, Math.max(1, columns - 1))
-      const labelW = visibleWidth(clippedLabel)
-      const rightCount = Math.max(0, columns - 1 - labelW)
-      const labelStyle = pal.steerAccent || pal.accent || pal.warning || ''
-      const ruleText = ruleStyle + ruleChar + sgrReset
-        + labelStyle + clippedLabel + sgrReset
-        + ruleStyle + ruleChar.repeat(rightCount) + sgrReset
+    const rawRuleLabel = typeof frame?.ruleLabel === 'string' ? frame.ruleLabel : ''
+    const rawRuleRight = typeof frame?.ruleRight === 'string' ? frame.ruleRight : ''
+    if (rawRuleLabel || rawRuleRight) {
+      const hasPreStyledLabel = /\x1b\[/.test(rawRuleLabel)
+      const hasPreStyledRight = /\x1b\[/.test(rawRuleRight)
+      let labelBody = ''
+      let labelStyle = ''
+      if (rawRuleLabel) {
+        if (hasPreStyledLabel) {
+          labelBody = ' ' + rawRuleLabel.trim() + ' '
+        } else {
+          const cleanRule = cleanTitleText(rawRuleLabel)
+          if (cleanRule) {
+            labelBody = pack === 'engineering'
+              ? ' [' + cleanRule + '] '
+              : (pack === 'atelier' ? ' \u2726\uFE0E ' + cleanRule + ' \u2726\uFE0E ' : ' ' + cleanRule + ' ')
+            const roleKey = frame?.ruleLabelRole
+            labelStyle = (roleKey && pal[roleKey]) || pal.steerAccent || pal.accent || pal.warning || ''
+          }
+        }
+      }
+
+      let rightBody = ''
+      let rightStyle = ''
+      if (rawRuleRight) {
+        if (hasPreStyledRight) {
+          rightBody = ' ' + rawRuleRight.trim() + ' '
+        } else {
+          const cleanRight = cleanTitleText(rawRuleRight)
+          if (cleanRight) {
+            rightBody = ' ' + cleanRight + ' '
+            rightStyle = pal.systemMuted || pal.dim || ''
+          }
+        }
+      }
+
+      const leadW = columns >= 4 && labelBody ? 1 : 0
+      const trailW = columns >= 4 && rightBody ? 1 : 0
+      const avail = Math.max(1, columns - leadW - trailW)
+
+      if (labelBody && rightBody) {
+        if (visibleWidth(labelBody) + 1 + visibleWidth(rightBody) > avail) {
+          const remForRight = avail - visibleWidth(labelBody) - 1
+          if (remForRight >= 6) {
+            rightBody = clipTo(rightBody, remForRight)
+          } else {
+            rightBody = ''
+          }
+        }
+      }
+      const actualTrailW = columns >= 4 && rightBody ? 1 : 0
+      const labelBudget = Math.max(1, columns - leadW - actualTrailW - (rightBody ? visibleWidth(rightBody) + 1 : 0))
+      if (labelBody && visibleWidth(labelBody) > labelBudget) {
+        labelBody = clipTo(labelBody, labelBudget)
+      }
+      if (!labelBody && rightBody && visibleWidth(rightBody) > Math.max(1, columns - actualTrailW)) {
+        rightBody = clipTo(rightBody, Math.max(1, columns - actualTrailW))
+      }
+
+      const labelW = visibleWidth(labelBody)
+      const rightW = visibleWidth(rightBody)
+      const midCount = Math.max(0, columns - leadW - labelW - rightW - actualTrailW)
+
+      let ruleText = ''
+      if (leadW > 0) ruleText += ruleStyle + ruleChar.repeat(leadW) + sgrReset
+      if (labelBody) ruleText += labelStyle + labelBody + (sgrReset || (hasPreStyledLabel ? RESET : ''))
+      if (midCount > 0) ruleText += ruleStyle + ruleChar.repeat(midCount) + sgrReset
+      if (rightBody) ruleText += rightStyle + rightBody + (sgrReset || (hasPreStyledRight ? RESET : ''))
+      if (actualTrailW > 0) ruleText += ruleStyle + ruleChar.repeat(actualTrailW) + sgrReset
+
       // A full-width rule between the transcript and the composer is a junction in
       // the frame, not a body row: caps are ┤/├, otherwise it reads as a stray line.
       out += wrapRow(rowNum, ruleText, '', true, caps)
@@ -312,51 +422,76 @@ const renderComposer = (frame, columns, rows, pal, composer, lead = 0, startRow 
   composer.shownLines.forEach((line, index) => {
     const absIdx = composer.viewStart + index
     const prefix = absIdx === 0 ? prompt : contPrompt
+    const isBottomTerminalRow = !hasFooter && !outer && index === composer.shownLines.length - 1
+    const addNewline = !isBottomTerminalRow
     if (absIdx === 0 && line.length === 0 && placeholder) {
       const phAvail = Math.max(0, columns - visibleWidth(prefix) - 1)
       const phText = phAvail > 0 ? clipTo(placeholder, phAvail, { ellipsis: '\u2026' }) : ''
       const phStyle = pal.dim || ''
       const rowText = inputStyle + prefix + (phText ? phStyle + phText : '') + sgrReset
-      out += wrapRow(rowNum, rowText, '', true)
+      out += wrapRow(rowNum, rowText, '', addNewline)
     } else {
       const rowText = inputStyle + clipTo(prefix + line, columns) + sgrReset
-      out += wrapRow(rowNum, rowText, '', true)
+      out += wrapRow(rowNum, rowText, '', addNewline)
     }
     rowNum += 1
   })
 
-  const statusStyle = (pal.statusBg || pal.statusFg)
-    ? ((pal.statusBg ?? '') + (pal.statusFg ?? ''))
-    : (pal.status ?? '')
-  const rawStatus = String(frame?.status ?? '')
-  const statusCols = outer ? columns : (columns > 20 ? columns - 1 : columns)
-  const fittedStatus = visibleWidth(rawStatus) > statusCols
-    ? clipTo(rawStatus, statusCols, { ellipsis: '\u2026' })
-    : rawStatus
-  const statusLine = statusStyle + padTo(fittedStatus, statusCols) + (outer ? sgrReset : '')
-  if (outer) {
-    out += wrapRow(rowNum, statusLine, '', true)
-    rowNum += 1
+  if (hasFooter) {
+    const statusStyle = (pal.statusBg || pal.statusFg)
+      ? ((pal.statusBg ?? '') + (pal.statusFg ?? ''))
+      : (pal.status ?? '')
+    const rawFooter = String(frame?.footer ?? '')
+    const statusCols = outer ? columns : (columns > 20 ? columns - 1 : columns)
+    const fittedStatus = visibleWidth(rawFooter) > statusCols
+      ? clipTo(rawFooter, statusCols, { ellipsis: '\u2026' })
+      : rawFooter
+    const footerLine = statusStyle + padTo(fittedStatus, statusCols) + (outer ? sgrReset : '')
+    if (outer) {
+      out += wrapRow(rowNum, footerLine, '', true)
+      rowNum += 1
+      const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)
+      out += typeof emitRow === 'function'
+        ? emitRow(rowNum, bottomLine, '', { noNewline: true, raw: true })
+        : ESC + rowNum + ';1H' + bottomLine
+    } else {
+      out += typeof emitRow === 'function'
+        ? emitRow(rowNum, footerLine, '', { noNewline: true })
+        : ESC + rowNum + ';1H' + CLEAR_LINE + footerLine + sgrReset
+    }
+  } else if (outer) {
     const bottomLine = buildOuterBottomLine(outerCols, frame, pal, sgrReset)
     out += typeof emitRow === 'function'
       ? emitRow(rowNum, bottomLine, '', { noNewline: true, raw: true })
       : ESC + rowNum + ';1H' + bottomLine
-  } else {
-    out += typeof emitRow === 'function'
-      ? emitRow(rowNum, statusLine, '', { noNewline: true })
-      : ESC + rowNum + ';1H' + CLEAR_LINE + statusLine + sgrReset
   }
 
-  const firstInputRow = rowOff + rows - 1 - composer.inputExtra
+  const firstInputRow = rowOff + rows - (hasFooter ? 1 : 0) - composer.inputExtra
   const defaultCursorRow = firstInputRow + composer.cursorLineOffset
-  const cursorRow = frame?.cursorRow ? frame.cursorRow + rowOff + lead : defaultCursorRow
+  const rawCursorRow = frame?.cursorRow ? frame.cursorRow + rowOff + lead : defaultCursorRow
+  const cursorRow = Math.max(1, Math.min(rowOff + rows, rawCursorRow))
   const cursorPrefix = (composer.viewStart + composer.cursorLineOffset) === 0 ? prompt : contPrompt
   const cursorColumn = frame?.cursorColumn !== undefined && frame?.cursorColumn !== null
     ? (frame.cursorColumn + colOff)
     : (Math.min(columns, visibleWidth(cursorPrefix + composer.cursorColText) + 1) + colOff)
 
-  out += ESC + Math.max(1, cursorRow) + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
+  out += ESC + cursorRow + ';' + Math.max(1, cursorColumn) + 'H' + ESC + '?25h'
   return out
+}
+
+const _resolveTopBar = (frame, innerRows) => {
+  const raw = Array.isArray(frame?.topBarLines) ? frame.topBarLines : []
+  if (raw.length === 0) return []
+  const maxTop = Math.max(0, innerRows - 2)
+  return raw.slice(0, Math.min(2, maxTop))
+}
+
+const _emitTopBar = (ctx, topBarLines) => {
+  for (const line of topBarLines) {
+    const fitted = clipTo(String(line ?? ''), ctx.innerCols)
+    ctx.out += ctx.emitRow(ctx.rowNum, fitted, fitted)
+    ctx.rowNum += 1
+  }
 }
 
 const compressLayerBlock = (block, avail, columns) => {
@@ -679,7 +814,7 @@ export class Screen {
 
   /**
    * Several panes side by side, each with its own transcript.
-   * @param frame panes: [{ lines, status, title, sessionId, scroll }], plus input/prompt
+   * @param frame panes: [{ lines, footer, title, sessionId, scroll }], plus input/prompt
    */
   drawPanes(frame = {}) {
     const panes = frame.panes ?? []
@@ -688,7 +823,7 @@ export class Screen {
       this.scrollFromBottom = only.scroll ?? 0
       return this.draw(only.lines, {
         ...frame,
-        status: frame.status ?? only.status,
+        footer: frame.footer ?? only.footer,
         turnLines: only.turnLines,
       })
     }
@@ -697,12 +832,16 @@ export class Screen {
     const pal = resolvePalette(frame, this.palette)
     const ctx = this._beginBox(frame, pal)
     const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+
+    const topBarLines = _resolveTopBar(frame, innerRows)
+    _emitTopBar(ctx, topBarLines)
     let { out, rowNum } = ctx
 
-    const composer = measureComposer(frame, innerCols, innerRows)
+    const contentRows = Math.max(1, innerRows - topBarLines.length)
+    const composer = measureComposer(frame, innerCols, contentRows)
     const layerInput = frame.layerEntries ?? frame.layerLines
-    const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
-    const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
+    const layerLines = this.layerRows(layerInput, innerCols, contentRows, composer.chromeRows, composer.inputExtra)
+    const bodyRows = Math.max(1, contentRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const count = panes.length
     const splitRatio = Number.isFinite(frame.splitRatio) ? frame.splitRatio : DEFAULT_SPLIT_RATIO
@@ -759,8 +898,9 @@ export class Screen {
       cellWidth,
       paneBounds,
       splitRatio,
-      bodyStartRow: rowOffset + 1,
-      bodyEndRow: rowOffset + bodyRows,
+      topBarRows: topBarLines.length,
+      bodyStartRow: rowOffset + 1 + topBarLines.length,
+      bodyEndRow: rowOffset + topBarLines.length + bodyRows,
       stackedBounds: null,
     }
 
@@ -776,12 +916,30 @@ export class Screen {
         const isLastPane = index === panes.length - 1
         const paneW = widths[index] ?? cellWidth
         const maxHeaderW = isLastPane ? Math.max(1, paneW - 1) : paneW
-        const text = formatPaneHeaderText(pane, focused, maxHeaderW, pack)
-        const style = focused
-          ? ((pack === 'engineering' ? (pal.statusBg || '') : '') + (pal.accent || pal.borderFocus || pal.bold || ''))
+        const hdr = buildPaneHeaderParts(pane, focused, maxHeaderW, pack)
+        const engBg = (pack === 'engineering' && focused) ? (pal.statusBg || '') : ''
+        const leftStyle = focused
+          ? (engBg + (pal.accent || pal.borderFocus || pal.bold || ''))
           : (pal.dim || pal.border || '')
-        const headerCell = isLastPane ? text : padTo(text, paneW)
-        headerLine += style + headerCell + sgrReset
+        const rightStyle = hdr.rightKind === 'running'
+          ? (engBg + (pal.warning || pal.steerAccent || pal.accent || ''))
+          : (hdr.rightKind === 'idle' ? (engBg + (pal.systemMuted || pal.dim || '')) : leftStyle)
+        let styledHeader = ''
+        if (hdr.rightPlain) {
+          const gapStr = engBg && sgrReset
+            ? engBg + ' '.repeat(hdr.gap) + sgrReset
+            : ' '.repeat(hdr.gap)
+          styledHeader = leftStyle + hdr.leftPlain + sgrReset
+            + gapStr
+            + rightStyle + hdr.rightPlain + sgrReset
+        } else {
+          styledHeader = leftStyle + hdr.leftPlain + sgrReset
+        }
+        const padCount = !isLastPane ? Math.max(0, paneW - visibleWidth(hdr.text)) : 0
+        const padRight = padCount > 0
+          ? (engBg && sgrReset ? engBg + ' '.repeat(padCount) + sgrReset : ' '.repeat(padCount))
+          : ''
+        headerLine += styledHeader + padRight
         colPos += paneW
       })
       out += emitRow(rowNum, headerLine, '')
@@ -828,12 +986,16 @@ export class Screen {
     const pal = resolvePalette(frame, this.palette)
     const ctx = this._beginBox(frame, pal)
     const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+
+    const topBarLines = _resolveTopBar(frame, innerRows)
+    _emitTopBar(ctx, topBarLines)
     let { out, rowNum } = ctx
 
-    const composer = measureComposer(frame, innerCols, innerRows)
+    const contentRows = Math.max(1, innerRows - topBarLines.length)
+    const composer = measureComposer(frame, innerCols, contentRows)
     const layerInput = frame.layerEntries ?? frame.layerLines
-    const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
-    const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
+    const layerLines = this.layerRows(layerInput, innerCols, contentRows, composer.chromeRows, composer.inputExtra)
+    const bodyRows = Math.max(1, contentRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const pack = artPackOf(pal)
     const stackedDiv = pack === 'engineering' ? '\u2501' : (pack === 'atelier' ? '\u2504' : '\u2500')
@@ -878,12 +1040,30 @@ export class Screen {
         const paneStartRow = rowNum
 
         if (hasPaneHeader) {
-          const text = formatPaneHeaderText(pane, focused, innerCols, pack)
-          const style = focused
-            ? ((pack === 'engineering' ? (pal.statusBg || '') : '') + (pal.accent || pal.borderFocus || pal.bold || ''))
+          const hdr = buildPaneHeaderParts(pane, focused, innerCols, pack)
+          const engBg = (pack === 'engineering' && focused) ? (pal.statusBg || '') : ''
+          const leftStyle = focused
+            ? (engBg + (pal.accent || pal.borderFocus || pal.bold || ''))
             : (pal.dim || pal.border || '')
-          const headerText = pack === 'engineering' ? padTo(text, innerCols) : text
-          out += emitRow(rowNum, style + headerText + sgrReset, '')
+          const rightStyle = hdr.rightKind === 'running'
+            ? (engBg + (pal.warning || pal.steerAccent || pal.accent || ''))
+            : (hdr.rightKind === 'idle' ? (engBg + (pal.systemMuted || pal.dim || '')) : leftStyle)
+          let styledHeader = ''
+          if (hdr.rightPlain) {
+            const gapStr = engBg && sgrReset
+              ? engBg + ' '.repeat(hdr.gap) + sgrReset
+              : ' '.repeat(hdr.gap)
+            styledHeader = leftStyle + hdr.leftPlain + sgrReset
+              + gapStr
+              + rightStyle + hdr.rightPlain + sgrReset
+          } else {
+            styledHeader = leftStyle + hdr.leftPlain + sgrReset
+          }
+          const padCount = pack === 'engineering' ? Math.max(0, innerCols - visibleWidth(hdr.text)) : 0
+          const padRight = padCount > 0
+            ? (engBg && sgrReset ? engBg + ' '.repeat(padCount) + sgrReset : ' '.repeat(padCount))
+            : ''
+          out += emitRow(rowNum, styledHeader + padRight, '')
           rowNum += 1
         }
 
@@ -927,8 +1107,9 @@ export class Screen {
       cellWidth: innerCols,
       paneBounds: stackedBounds,
       splitRatio,
-      bodyStartRow: rowOffset + 1,
-      bodyEndRow: rowOffset + bodyRows,
+      topBarRows: topBarLines.length,
+      bodyStartRow: rowOffset + 1 + topBarLines.length,
+      bodyEndRow: rowOffset + topBarLines.length + bodyRows,
       stackedBounds,
     }
 
@@ -943,18 +1124,22 @@ export class Screen {
 
   /**
    * @param lines logical transcript lines (may contain ANSI colour)
-   * @param frame { input, cursor, prompt, status, composing, toast, palette, theme, capability }
+   * @param frame { input, cursor, prompt, footer, topBarLines, ruleLabel, ruleRight, composing, toast, palette, theme, capability }
    */
   draw(lines, frame = {}) {
     const pal = resolvePalette(frame, this.palette)
     const ctx = this._beginBox(frame, pal)
     const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+
+    const topBarLines = _resolveTopBar(frame, innerRows)
+    _emitTopBar(ctx, topBarLines)
     let { out, rowNum } = ctx
 
-    const composer = measureComposer(frame, innerCols, innerRows)
+    const contentRows = Math.max(1, innerRows - topBarLines.length)
+    const composer = measureComposer(frame, innerCols, contentRows)
     const layerInput = frame.layerEntries ?? frame.layerLines
-    const layerLines = this.layerRows(layerInput, innerCols, innerRows, composer.chromeRows, composer.inputExtra)
-    const bodyRows = Math.max(1, innerRows - composer.chromeRows - layerLines.length - composer.inputExtra)
+    const layerLines = this.layerRows(layerInput, innerCols, contentRows, composer.chromeRows, composer.inputExtra)
+    const bodyRows = Math.max(1, contentRows - composer.chromeRows - layerLines.length - composer.inputExtra)
 
     const side = frame.side ?? null
     const rawSideWidth = side ? Math.floor(Number(side.width) || 0) : 0
@@ -963,7 +1148,8 @@ export class Screen {
       : 0
     const showSide = Boolean(side) && sideCols >= 3 && (innerCols - sideCols - 1) >= 4
     const bodyColumns = showSide ? (innerCols - sideCols - 1) : innerCols
-    const wrapWidth = showSide ? Math.max(1, bodyColumns - 2) : (borderOn ? Math.max(1, innerCols) : innerCols)
+    const bodyInner = showSide ? Math.max(1, bodyColumns - 1) : innerCols
+    const wrapWidth = showSide ? bodyInner : (borderOn ? Math.max(1, innerCols) : innerCols)
     const win = this.visibleWindow(
       lines ?? [],
       wrapWidth,
@@ -985,8 +1171,9 @@ export class Screen {
       paneCount: 1,
       cellWidth: bodyColumns,
       paneBounds: [{ index: 0, startCol: 1 + colOffset, endCol: colOffset + bodyColumns, width: bodyColumns }],
-      bodyStartRow: rowOffset + 1,
-      bodyEndRow: rowOffset + bodyRows,
+      topBarRows: topBarLines.length,
+      bodyStartRow: rowOffset + 1 + topBarLines.length,
+      bodyEndRow: rowOffset + topBarLines.length + bodyRows,
       stackedBounds: null,
     }
 
@@ -996,7 +1183,6 @@ export class Screen {
     for (let index = 0; index < bodyRows; index += 1) {
       const line = index < lead ? '' : (win.rows[index - lead] ?? '')
       if (showSide) {
-        const bodyInner = Math.max(1, bodyColumns - 1)
         const cell = padTo(clipTo(line, bodyInner), bodyColumns)
         const sideInner = Math.max(1, sideCols - 2)
         const sideText = clipTo(side.body?.[index] ?? '', sideInner)

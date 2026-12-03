@@ -13,6 +13,11 @@ import { createListLayer, openList } from '../src/ui/list-layer.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
 import { createPending } from '../src/session/pending.mjs'
 import { applyCompletion, completionFor } from '../src/ui/commands.mjs'
+import { buildUnits, toggleThinkingFold } from '../src/ui/view.mjs'
+import { createSessionState } from '../src/session/store.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { runViewCommand } from '../src/ui/cmd-view.mjs'
+import { stripAnsi } from '../src/ui/width.mjs'
 
 const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit } = {}) => {
   const input = new EventEmitter()
@@ -520,5 +525,179 @@ test('M3 keys: Ctrl+B </>/=/r, F3/Shift+F3/Ctrl+G/Alt+G search jump, Esc search-
   input.emit('data', '\u001b')
   assert.equal(ui.anchor, null)
   assert.equal(ui.selectedCodeBlock, null)
+  detach()
+})
+
+test('regression BUG-A2: Ctrl+B x clears ui.anchor and ui.selectedCodeBlock when closing focused pane', () => {
+  const { input, ui, layout, detach } = harness({ panes: 2 })
+  ui.anchor = 'e1'
+  ui.selectedCodeBlock = { unitId: 'e1', blockIndex: 1 }
+  input.emit('data', '\u0002x')
+  assert.equal(layout.panes.length, 1)
+  assert.equal(layout.split, false)
+  assert.equal(ui.anchor, null)
+  assert.equal(ui.selectedCodeBlock, null)
+  detach()
+})
+
+test('toggling active streaming thinking via Ctrl+O or /fold scopes to active turn/attempt and does not collapse next turn', async () => {
+  const theme = createTheme('midnight', { capability: 'none' })
+  const input = new EventEmitter()
+  input.setEncoding = () => {}
+  input.resume = () => {}
+  input.pause = () => {}
+  const ui = {
+    input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
+    popupOverride: null, folded: new Set(), anchor: null,
+  }
+  const details = createDetails({ reasoning: 'summary' })
+  const paneState = {
+    events: [{ seq: 1, type: 'user/message', time: 1000, data: { role: 'user', content: [{ type: 'text', text: 'turn 1' }] } }],
+    streaming: new Map([['a1', { text: '', reasoning: 'think 1', done: false }]]),
+    scroll: 0,
+  }
+  const layoutObj = {
+    panes: [{ state: paneState, extra: {} }],
+    focus: 0,
+    split: false,
+    orientation: 'vertical',
+    prefix: false,
+    state: paneState,
+    extra: {},
+    setFocus() {},
+  }
+  const keymap = createKeymap({})
+  const layers = createLayers()
+  const bottom = createBottom({ layers, keymap, state: ui })
+  const detach = attachKeys({
+    layout: layoutObj,
+    ui,
+    details,
+    bottom,
+    layers,
+    config: { processStyle: 2 },
+    keymap,
+    getProcessStyle: () => 2,
+    refreshCompletions: () => {},
+    redraw: () => {},
+    requestRedraw: () => {},
+    noteTimer: () => {},
+    restore: () => {},
+    submit: async () => {},
+    cancel: async () => {},
+    scrollBy: () => {},
+    moveAnchor: () => null,
+    jumpSearch: () => false,
+    cycleCodeBlock: () => null,
+    toast: { show: () => {} },
+    onExit: () => {},
+  }, input)
+
+  // Ctrl+O collapses Turn 1 active streaming thinking
+  input.emit('data', '\x0f')
+  const turn1Units = buildUnits(paneState, { width: 80, theme, processStyle: 2, details: details.values, folded: ui.folded })
+  assert.match(stripAnsi(turn1Units.find(u => u.id === 'stream').lines[0]), /▸/)
+
+  // Turn 2 starts fresh active streaming thinking -> must start expanded
+  paneState.events.push({ seq: 2, type: 'assistant/message', time: 2000, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'ans' }] } } })
+  paneState.streaming.set('a1', { text: 'ans', reasoning: 'think 1', done: true })
+  paneState.streaming.set('a2', { text: '', reasoning: 'think 2', done: false })
+
+  const turn2Units = buildUnits(paneState, { width: 80, theme, processStyle: 2, details: details.values, folded: ui.folded })
+  const streamUnit2 = turn2Units.find(u => u.id === 'stream')
+  assert.ok(streamUnit2)
+  assert.doesNotMatch(stripAnsi(streamUnit2.lines[0]), /▸/, 'New turn streaming thinking should start expanded')
+
+  // /fold on Turn 2 active stream folds Turn 2 only, leaving Turn 3 uncollapsed
+  await runViewCommand('/fold', {
+    state: paneState,
+    details,
+    rpc: async () => ({}),
+    ui,
+    redraw: () => {},
+    sessionId: 's1',
+    keymap,
+    getProcessStyle: () => 2,
+    notifyNote: () => {},
+  })
+  const turn2Folded = buildUnits(paneState, { width: 80, theme, processStyle: 2, details: details.values, folded: ui.folded })
+  assert.equal(turn2Folded.find(u => u.id === 'stream').folded, true)
+
+  paneState.streaming.set('a2', { text: 'ans2', reasoning: 'think 2', done: true })
+  paneState.streaming.set('a3', { text: '', reasoning: 'think 3', done: false })
+  const turn3Units = buildUnits(paneState, { width: 80, theme, processStyle: 2, details: details.values, folded: ui.folded })
+  const streamUnit3 = turn3Units.find(u => u.id === 'stream')
+  assert.ok(streamUnit3)
+  assert.equal(Boolean(streamUnit3.folded), false)
+  assert.doesNotMatch(stripAnsi(streamUnit3.lines[0]), /▸/)
+  detach()
+})
+
+test('collapsing active streaming thinking with Ctrl+O or toggleThinkingFold stays collapsed when text chunks arrive, and post-thinking expand stays consistent', () => {
+  const details = createDetails().values
+  const theme = createTheme('midnight', { capability: 'none' })
+  const st = createSessionState({ now: () => 1000 })
+  st.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, startedAt: 1000 } })
+  st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought 1\nthought 2' } } })
+
+  const folded = new Set()
+  toggleThinkingFold(folded, st, 'stream')
+  const collapsed = buildUnits(st, { width: 80, details, theme, processStyle: 2, folded })
+  assert.doesNotMatch(stripAnsi(collapsed[0].lines.join('\n')), /thought 2/)
+
+  // text-delta arrives (activelyThinking true -> false): must stay collapsed
+  st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'text-delta', text: 'Answer' } } })
+  const afterText = buildUnits(st, { width: 80, details, theme, processStyle: 2, folded })
+  assert.doesNotMatch(stripAnsi(afterText[0].lines.join('\n')), /thought 2/, 'Collapsed thinking must stay collapsed after text-delta')
+
+  // Toggling again post-thinking expands it, and toggling a third time collapses it again
+  toggleThinkingFold(folded, st, 'stream')
+  const reopened = buildUnits(st, { width: 80, details, theme, processStyle: 2, folded })
+  assert.match(stripAnsi(reopened[0].lines.join('\n')), /thought 2/)
+
+  toggleThinkingFold(folded, st, 'stream')
+  const recollapsed = buildUnits(st, { width: 80, details, theme, processStyle: 2, folded })
+  assert.doesNotMatch(stripAnsi(recollapsed[0].lines.join('\n')), /thought 2/)
+
+  // Post-thinking streaming expansion (when not folded during active thinking) also stays consistent across more text-delta chunks
+  const st2 = createSessionState({ now: () => 2000 })
+  st2.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a2', turn: 2, startedAt: 2000 } })
+  st2.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', chunk: { type: 'reasoning-delta', text: 'post 1\npost 2' } } })
+  st2.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', chunk: { type: 'text-delta', text: 'Part 1' } } })
+
+  const folded2 = new Set()
+  assert.doesNotMatch(stripAnsi(buildUnits(st2, { width: 80, details, theme, processStyle: 2, folded: folded2 })[0].lines.join('\n')), /post 2/)
+  toggleThinkingFold(folded2, st2, 'stream')
+  assert.match(stripAnsi(buildUnits(st2, { width: 80, details, theme, processStyle: 2, folded: folded2 })[0].lines.join('\n')), /post 2/)
+  st2.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', chunk: { type: 'text-delta', text: ' Part 2' } } })
+  assert.match(stripAnsi(buildUnits(st2, { width: 80, details, theme, processStyle: 2, folded: folded2 })[0].lines.join('\n')), /post 2/)
+  toggleThinkingFold(folded2, st2, 'stream')
+  assert.doesNotMatch(stripAnsi(buildUnits(st2, { width: 80, details, theme, processStyle: 2, folded: folded2 })[0].lines.join('\n')), /post 2/)
+
+  // Real Ctrl+O via attachKeys keeps collapsed active streaming thinking collapsed after text-delta
+  const input = new EventEmitter()
+  input.setEncoding = () => {}
+  input.resume = () => {}
+  input.pause = () => {}
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, folded: new Set(), anchor: null }
+  const stKey = createSessionState({ now: () => 3000 })
+  stKey.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'ak1', turn: 1, startedAt: 3000 } })
+  stKey.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'ak1', chunk: { type: 'reasoning-delta', text: 'key 1\nkey 2' } } })
+  const layout = { panes: [{ state: stKey, extra: {} }], focus: 0, split: false, orientation: 'vertical', prefix: false, state: stKey, extra: {}, setFocus() {} }
+  const keymap = createKeymap({})
+  const layers = createLayers()
+  const detailsCtrl = createDetails({})
+  const bottom = createBottom({ layers, keymap, state: ui })
+  const detach = attachKeys({
+    layout, ui, details: detailsCtrl, bottom, layers, config: { processStyle: 2 }, keymap,
+    getProcessStyle: () => 2, refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
+    noteTimer: () => {}, restore: () => {}, submit: async () => {}, cancel: async () => {},
+    scrollBy: () => {}, moveAnchor: () => null, jumpSearch: () => false, cycleCodeBlock: () => null,
+    toast: { show: () => {} }, onExit: () => {},
+  }, input)
+  input.emit('data', '\x0f')
+  stKey.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'ak1', chunk: { type: 'text-delta', text: 'Body' } } })
+  const afterKeyUnits = buildUnits(stKey, { width: 80, details: detailsCtrl.values, theme, processStyle: 2, folded: ui.folded })
+  assert.doesNotMatch(stripAnsi(afterKeyUnits[0].lines.join('\n')), /key 2/)
   detach()
 })

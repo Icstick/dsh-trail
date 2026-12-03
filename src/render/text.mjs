@@ -6,7 +6,7 @@ import { S, HOURGLASS } from './symbols.mjs'
 
 /** Title of a session list item, whatever shape the projections put it in. */
 export const titleOf = item => {
-  const raw = item?.projections?.values?.title
+  const raw = item?.projections?.values?.title ?? item?.projections?.title ?? item?.header?.title
   const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
   return cleanInline(text, '(untitled)')
 }

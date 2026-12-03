@@ -20,6 +20,11 @@ base = "http://127.0.0.1:3080"
 # theme = "midnight"
 # theme = { preset = "midnight", user = "36", tool = "33" }
 # artPack = "default"          # 视觉风格：default / engineering / atelier
+# statusBarLayout = "C"        # 顶栏布局：B（双层工作台）/ C（单行静态身份 + 输入分割线瞬态）
+# processStyle = 2             # 过程事件风格：1（左轨）/ 2（聚合步骤树）/ 3（语义微胶囊）
+# showSessionId = true         # 顶栏显示会话短 ID
+# showBranch = true            # 顶栏显示工作目录与 Git 分支
+# showSparkline = true         # 状态遥测显示盲文速率微图
 # colorMode = "auto"           # auto / truecolor / 256 / 16 / none
 # syntaxHighlight = true       # 代码块语法高亮
 # codeBlockPrefix = true       # 代码块左侧竖线（false 方便直接框选复制）

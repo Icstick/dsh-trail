@@ -10,6 +10,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { homeDir, credentialsFile } from './connect/credentials.mjs'
 import { createConnectionManager } from './connect/attach.mjs'
+import { isLoopbackHost } from './connect/rpc.mjs'
 import { createClient } from './api.mjs'
 import { loadConfig, resolveHost, cookiePathFor, CONFIG_FILE, CACHE_DIR, sampleConfig, saveUserPreferences } from './config.mjs'
 import { parseArgs, formatUsage, KNOWN_COMMANDS } from './cli/args.mjs'
@@ -100,6 +101,12 @@ async function main() {
     splitKeys: 'tmux',
     orientation: 'vertical',
     theme: 'midnight',
+    artPack: 'default',
+    statusBarLayout: 'C',
+    processStyle: 2,
+    showSessionId: true,
+    showBranch: true,
+    showSparkline: true,
     colorMode: 'auto',
     syntaxHighlight: true,
     codeBlockPrefix: true,
@@ -418,6 +425,10 @@ async function main() {
         return
       }
       const digest = digestLine(cacheDigest(cachePath(CACHE_ROOT, id)))
+      const isLocalHost = !conn.hostEntry?.ssh && (() => {
+        if (!activeBase) return true
+        try { return isLoopbackHost(new URL(activeBase).hostname) } catch { return true }
+      })()
       const prevTui = tuiActive
       tuiActive = true
       try {
@@ -433,11 +444,18 @@ async function main() {
           followSession: options => conn.replayFollow(options),
           openStream: options => conn.openStream(options),
           digest,
+          isLocalHost,
           syntaxHighlight: config.syntaxHighlight,
           codeBlockPrefix: config.codeBlockPrefix,
           sidepanelWorkState: config.sidepanelWorkState,
           outerBorder: config.outerBorder,
           asciiArt: config.asciiArt,
+          artPack: config.artPack,
+          statusBarLayout: config.statusBarLayout,
+          processStyle: config.processStyle,
+          showSessionId: config.showSessionId,
+          showBranch: config.showBranch,
+          showSparkline: config.showSparkline,
           bellOnPending: config.bellOnPending,
           bellOnTurnEnd: config.bellOnTurnEnd,
           colorMode: config.colorMode,

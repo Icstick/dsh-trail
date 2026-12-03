@@ -12,6 +12,7 @@ import { createLoopbackHost } from './harness/loopback-host.mjs'
 import { spawnMcpClient } from './harness/mcp-client.mjs'
 import { runCli, spawnTui, createTempArtPackWorkspace, REPO_ROOT } from './harness/tui-runner.mjs'
 import {
+  visibleWidth,
   stripAnsi,
   assertSymbolSafety,
   assertHtmlXssSafe,
@@ -19,6 +20,9 @@ import {
   validateJsonSchema,
   assertJsonSchema,
 } from './harness/assertions.mjs'
+
+const RUNNING_TELEMETRY_RE = /[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f\u27f3]\s*(?:运行中|工具执行中)/
+const SIDEPANEL_LAST_RE = /last\s+(?:\d+(?:\.\d+)?s|\d+ms)/
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -540,33 +544,36 @@ test('Scenario 4: Interactive TUI Coding & Review Workbench (F6, F7, F8, F9)', a
   })
 
   // Initial render: context progress bar (50%) + numbered code block header
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => {
       const joined = frame.plainRows.join('\n')
       return joined.includes('Confirmed alpha_needle in module B.')
         && joined.includes('ctx 50%')
-        && joined.includes('64000 / 128000')
+        && /(?:64k|64000)\s*\/\s*(?:128k|128000)/.test(joined)
         && joined.includes('── js · #1 ──')
     },
-    { timeoutMs: 8000 },
+    { timeoutMs: 8000, label: 'scenario4-initial' },
   )
 
-  // Send prompt and observe live streaming rate/duration, then completed duration
-  const streamOffset = tui.getOutput().length
+  // Send prompt and observe live streaming rate/duration, then completed sidepanel duration
+  const streamSeq = tui.getUpdateSeq()
   tui.sendKeys('Check live streaming telemetry\r')
 
-  await tui.waitForFrame(
-    frame => frame.plainRows.some(r => r.includes('⟳ 运行中') && r.includes('c/s')),
-    { fromOffset: streamOffset, timeoutMs: 8000 },
+  await tui.waitForScreenFrame(
+    frame => {
+      const joined = frame.plainRows.join('\n')
+      return RUNNING_TELEMETRY_RE.test(joined) && joined.includes('c/s')
+    },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'scenario4-streaming' },
   )
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => {
       const joined = frame.plainRows.join('\n')
       return joined.includes('Streaming live workbench metrics output.')
-        && joined.includes('耗时')
-        && !joined.includes('⟳ 运行中')
+        && SIDEPANEL_LAST_RE.test(joined)
+        && !RUNNING_TELEMETRY_RE.test(joined)
     },
-    { fromOffset: streamOffset, timeoutMs: 8000 },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'scenario4-done' },
   )
 
   // /find workflow: popup -> Esc #1 keeps rule bar + ANSI highlight -> F3/Shift+F3 jump -> Esc #2 clears
@@ -580,17 +587,17 @@ test('Scenario 4: Interactive TUI Coding & Review Workbench (F6, F7, F8, F9)', a
     { fromOffset: findOffset },
   )
 
-  const esc1Offset = tui.getOutput().length
+  const esc1Seq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
-  const highlightedFrame = await tui.waitForFrame(
+  const highlightedFrame = await tui.waitForScreenFrame(
     frame => {
       const joined = frame.plainRows.join('\n')
       return joined.includes('搜索 "alpha_needle"') && !joined.includes('条命中')
     },
-    { fromOffset: esc1Offset },
+    { fromSeq: esc1Seq, label: 'scenario4-find-highlight' },
   )
   assert.match(
-    highlightedFrame.raw,
+    highlightedFrame.rows.join('\n'),
     /\x1b\[[0-9;]*malpha_needle\x1b\[/,
     'active /find highlight must wrap matched keyword in ANSI SGR styling',
   )
@@ -603,19 +610,19 @@ test('Scenario 4: Interactive TUI Coding & Review Workbench (F6, F7, F8, F9)', a
   tui.sendKeys('\u001b[1;2R') // Shift+F3
   await tui.waitForText(/命中 \d+\/\d+/, { fromOffset: jumpPrevOffset })
 
-  const esc2Offset = tui.getOutput().length
+  const esc2Seq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => !frame.plainRows.join('\n').includes('搜索 "alpha_needle"'),
-    { fromOffset: esc2Offset },
+    { fromSeq: esc2Seq, label: 'scenario4-find-clear' },
   )
 
   // Clear the unit anchor left by F3/Shift+F3 navigation (Esc #3) before copying code block #1
-  const esc3Offset = tui.getOutput().length
+  const esc3Seq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => !frame.plainRows.some(r => r.includes('▸')),
-    { fromOffset: esc3Offset },
+    { fromSeq: esc3Seq, label: 'scenario4-anchor-clear' },
   )
 
   // Copy numbered code block via /copy code 1 and verify OSC52 payload
@@ -633,17 +640,22 @@ test('Scenario 4: Interactive TUI Coding & Review Workbench (F6, F7, F8, F9)', a
   const splitOffset = tui.getOutput().length
   tui.sendKeys('\u0002o')
   await tui.waitForText('选择分屏会话', { fromOffset: splitOffset })
-  const splitEnterOffset = tui.getOutput().length
+  const splitEnterSeq = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => {
       const joined = frame.plainRows.join('\n')
       return joined.includes('Workbench Alpha')
         && joined.includes('Workbench Beta')
         && joined.includes('Beta branch verification complete.')
         && joined.includes('ctx 90%')
+        && !joined.includes('ctx 50%')
+        && frame.plainRows.some(
+          r => r.includes('\u25cb') && r.includes('#') && r.includes('Workbench Alpha') && r.includes('空闲')
+            && r.includes('\u25cf') && r.includes('Workbench Beta') && r.includes('[焦点]'),
+        )
     },
-    { fromOffset: splitEnterOffset },
+    { fromSeq: splitEnterSeq, label: 'scenario4-split-open' },
   )
 
   // Adjust split ratio via Ctrl+B >, Ctrl+B <, Ctrl+B =
@@ -672,13 +684,14 @@ test('Scenario 4: Interactive TUI Coding & Review Workbench (F6, F7, F8, F9)', a
   await tui.waitForText('已切换当前格', { fromOffset: recentEnterOffset })
 
   // IPC resize to 60x22 and verify frame bounds
-  const resizeOffset = tui.getOutput().length
+  const resizeSeq = tui.getUpdateSeq()
   tui.resize(60, 22)
-  await tui.waitForFrame(
-    frame => frame.plainRows.length <= 22 && frame.plainRows.every(r => stripAnsi(r).length <= 60),
-    { fromOffset: resizeOffset },
+  await tui.waitForScreenFrame(
+    frame => frame.plainRows.length <= 22
+      && frame.plainRows.every(r => visibleWidth(r) <= 60)
+      && frame.plainRows.join('\n').includes('Workbench Alpha'),
+    { fromSeq: resizeSeq, columns: 60, rows: 22, label: 'scenario4-resized-60x22' },
   )
-  tui.getLatestFrame({ columns: 60, rows: 22, label: 'scenario4-resized-60x22' })
 })
 
 // ---------------------------------------------------------------------------
@@ -729,50 +742,62 @@ test('Scenario 5: TUI Multi-Format Export, XSS Hardening & Mascot Interaction (F
     fs.rmSync(exportDir, { recursive: true, force: true })
   })
 
-  await tui.waitForText('Neutralized', { timeoutMs: 8000 })
+  await tui.waitForScreenFrame(
+    frame => frame.plainRows.join('\n').includes('Neutralized'),
+    { timeoutMs: 8000, label: 'scenario5-init' },
+  )
 
   // 1. Drive /mascot list -> Esc, working, duo, preview duo -> Esc, auto
-  const listOffset = tui.getOutput().length
+  const listSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot list\r')
-  await tui.waitForText('看板娘姿态', { fromOffset: listOffset })
-  const listCloseOffset = tui.getOutput().length
+  await tui.waitForScreenFrame(
+    frame => frame.plainRows.join('\n').includes('看板娘姿态'),
+    { fromSeq: listSeq, label: 'scenario5-mascot-list' },
+  )
+  const listCloseSeq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => !frame.plainRows.join('\n').includes('看板娘姿态'),
-    { fromOffset: listCloseOffset },
+    { fromSeq: listCloseSeq, label: 'scenario5-mascot-list-close' },
   )
 
-  const workOffset = tui.getOutput().length
+  const workSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot working\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => frame.plainRows.join('\n').includes('认真干活') && frame.plainRows.join('\n').includes('看板娘'),
-    { fromOffset: workOffset },
+    { fromSeq: workSeq, label: 'scenario5-mascot-working' },
   )
 
-  const duoOffset = tui.getOutput().length
+  const duoSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot duo\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => frame.plainRows.join('\n').includes('双人互动'),
-    { fromOffset: duoOffset },
+    { fromSeq: duoSeq, label: 'scenario5-mascot-duo' },
   )
 
-  const previewOffset = tui.getOutput().length
+  const previewSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot preview duo\r')
-  await tui.waitForText('看板娘预览', { fromOffset: previewOffset })
-  const previewCloseOffset = tui.getOutput().length
+  await tui.waitForScreenFrame(
+    frame => frame.plainRows.join('\n').includes('看板娘预览'),
+    { fromSeq: previewSeq, label: 'scenario5-mascot-preview' },
+  )
+  const previewCloseSeq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     frame => !frame.plainRows.join('\n').includes('看板娘预览'),
-    { fromOffset: previewCloseOffset },
+    { fromSeq: previewCloseSeq, label: 'scenario5-mascot-preview-close' },
   )
 
-  const autoOffset = tui.getOutput().length
+  const autoSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot auto\r')
-  await tui.waitForText('看板娘：auto', { fromOffset: autoOffset })
+  await tui.waitForScreenFrame(
+    frame => frame.plainRows.join('\n').includes('看板娘：auto'),
+    { fromSeq: autoSeq, label: 'scenario5-mascot-auto' },
+  )
 
   // Verify 1-cell sprite / terminal symbol safety and frame bounds
   assertSymbolSafety(tui.getPlainOutput(), { mode: 'rendered', forbidBareEmoji: true, label: 'scenario5-mascot' })
-  tui.getLatestFrame({ columns: 120, rows: 35, label: 'scenario5-mascot-frame' })
+  tui.getScreenFrame({ columns: 120, rows: 35, label: 'scenario5-mascot-frame' })
 
   // 2. Export standalone HTML via extension auto-detection + --tools and verify XSS safety
   const htmlOffset = tui.getOutput().length
@@ -877,12 +902,11 @@ test('Scenario 6: Visual artPack Evaluation, Live Switching & Rollback Workflow 
         configToml: `theme = "${themeName}"\nartPack = "${packName}"\n`,
       })
       activeTuis.add(homeTui)
-      await homeTui.waitForFrame(
+      const homeFrame = await homeTui.waitForScreenFrame(
         frame => /新建会话|最近会话|DeepSeek/.test(frame.plainRows.join('\n')),
-        { timeoutMs: 8000 },
+        { timeoutMs: 8000, label: `${packName}-${themeName}-home` },
       )
-      const homeFrame = homeTui.getLatestFrame({ columns: 100, rows: 32, label: `${packName}-${themeName}-home` })
-      if (themeName === 'midnight') framesByPack.set(`${packName}:home`, homeFrame.raw)
+      if (themeName === 'midnight') framesByPack.set(`${packName}:home`, homeFrame.rows.join('\n'))
       assertSymbolSafety(homeTui.getPlainOutput(), {
         mode: 'rendered',
         forbidBareEmoji: true,
@@ -899,12 +923,11 @@ test('Scenario 6: Visual artPack Evaluation, Live Switching & Rollback Workflow 
         configToml: `theme = "${themeName}"\nartPack = "${packName}"\n`,
       })
       activeTuis.add(emptyTui)
-      await emptyTui.waitForFrame(
+      const emptyFrame = await emptyTui.waitForScreenFrame(
         frame => frame.plainRows.join('\n').includes('直接输入开始新会话'),
-        { timeoutMs: 8000 },
+        { timeoutMs: 8000, label: `${packName}-${themeName}-empty` },
       )
-      const emptyFrame = emptyTui.getLatestFrame({ columns: 100, rows: 32, label: `${packName}-${themeName}-empty` })
-      if (themeName === 'midnight') framesByPack.set(`${packName}:empty`, emptyFrame.raw)
+      if (themeName === 'midnight') framesByPack.set(`${packName}:empty`, emptyFrame.rows.join('\n'))
       assertSymbolSafety(emptyTui.getPlainOutput(), {
         mode: 'rendered',
         forbidBareEmoji: true,
@@ -921,16 +944,16 @@ test('Scenario 6: Visual artPack Evaluation, Live Switching & Rollback Workflow 
         configToml: `theme = "${themeName}"\nartPack = "${packName}"\nouterBorder = false\n`,
       })
       activeTuis.add(activeTui)
-      await activeTui.waitForFrame(
+      await activeTui.waitForScreenFrame(
         frame => {
           const joined = frame.plainRows.join('\n')
           return joined.includes('Styled response:') && joined.includes('ctx 75%')
         },
-        { timeoutMs: 8000 },
+        { timeoutMs: 8000, label: `${packName}-${themeName}-active-init` },
       )
-      const duoOffset = activeTui.getOutput().length
+      const duoSeq = activeTui.getUpdateSeq()
       activeTui.sendKeys('/mascot duo\r')
-      await activeTui.waitForFrame(
+      const activeFrame = await activeTui.waitForScreenFrame(
         frame => {
           const joined = frame.plainRows.join('\n')
           return joined.includes('Styled response:')
@@ -938,10 +961,9 @@ test('Scenario 6: Visual artPack Evaluation, Live Switching & Rollback Workflow 
             && joined.includes('看板娘')
             && joined.includes('双人互动')
         },
-        { fromOffset: duoOffset, timeoutMs: 8000 },
+        { fromSeq: duoSeq, timeoutMs: 8000, label: `${packName}-${themeName}-active` },
       )
-      const activeFrame = activeTui.getLatestFrame({ columns: 120, rows: 35, label: `${packName}-${themeName}-active` })
-      if (themeName === 'midnight') framesByPack.set(`${packName}:active`, activeFrame.raw)
+      if (themeName === 'midnight') framesByPack.set(`${packName}:active`, activeFrame.rows.join('\n'))
       assert.match(activeFrame.plainRows.join('\n'), /[\u2580\u2584\u2588]/)
       assertSymbolSafety(activeTui.getPlainOutput(), {
         mode: 'rendered',
@@ -950,17 +972,17 @@ test('Scenario 6: Visual artPack Evaluation, Live Switching & Rollback Workflow 
       })
 
       if (packName === 'engineering' && themeName === 'midnight') {
-        const swOff = activeTui.getOutput().length
+        const swSeq = activeTui.getUpdateSeq()
         activeTui.sendKeys('/artpack atelier\r')
-        await activeTui.waitForFrame(
+        await activeTui.waitForScreenFrame(
           f => f.plainRows.some(r => r.includes('已切换视觉风格：atelier')),
-          { fromOffset: swOff, timeoutMs: 8000 },
+          { fromSeq: swSeq, timeoutMs: 8000, label: 'scenario6-artpack-atelier' },
         )
-        const revOff = activeTui.getOutput().length
+        const revSeq = activeTui.getUpdateSeq()
         activeTui.sendKeys('/artpack default\r')
-        await activeTui.waitForFrame(
+        await activeTui.waitForScreenFrame(
           f => f.plainRows.some(r => r.includes('已切换视觉风格：default')),
-          { fromOffset: revOff, timeoutMs: 8000 },
+          { fromSeq: revSeq, timeoutMs: 8000, label: 'scenario6-artpack-default' },
         )
       }
 

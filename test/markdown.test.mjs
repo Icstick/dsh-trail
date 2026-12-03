@@ -245,3 +245,53 @@ test('a diff fence that is still streaming shows what arrived so far', () => {
   assert.equal(body.length, 2, 'an unterminated fence still renders its lines')
   assert.ok(body[1].line.includes(palette.success))
 })
+
+test('chromatic palettes enrich inline emphasis, inline code surface, and list markers while leaving stripAnsi intact', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const md = [
+    '`code` **bold** *ital* ***both***',
+    '- top',
+    '  - nested',
+    '1. first',
+    '  2) second',
+  ].join('\n')
+  const out = markdownLines(md, { palette: pal })
+  assert.deepEqual(out.map(entry => stripAnsi(entry.line)), [
+    'code bold ital both',
+    '\u2022 top',
+    '  \u25e6 nested',
+    '1. first',
+    '  2) second',
+  ])
+
+  const headingFg = '\x1b[38;2;103;232;249m'
+  assert.ok(out[0].line.includes(pal.codeSurface + pal.inlineCode + 'code' + pal.reset))
+  assert.ok(out[0].line.includes(headingFg + '\x1b[1mbold\x1b[22m' + pal.reset))
+  assert.ok(out[0].line.includes(pal.quoteText + '\x1b[3mital\x1b[23m' + pal.reset))
+  assert.ok(out[0].line.includes(headingFg + '\x1b[1;3mboth\x1b[22;23m' + pal.reset))
+
+  assert.ok(out[1].line.startsWith(pal.accent + '\u2022' + pal.reset + pal.assistantText + ' '))
+  assert.ok(out[2].line.startsWith('  ' + pal.info + '\u25e6' + pal.reset + pal.assistantText + ' '))
+  assert.ok(out[3].line.startsWith(pal.accent + '1.' + pal.reset + pal.assistantText + ' '))
+  assert.ok(out[4].line.startsWith('  ' + pal.info + '2)' + pal.reset + pal.assistantText + ' '))
+})
+
+test('mono, null, and NO_COLOR palettes leave prose enrichment untouched', () => {
+  const md = '`code` **bold** *ital* ***both***\n- item\n1. step'
+  const monoPal = paletteOf(createTheme('mono', { capability: 'truecolor' }), 'truecolor')
+  const monoOut = markdownLines(md, { palette: monoPal })
+  for (const entry of monoOut) {
+    assert.doesNotMatch(entry.line, /\x1b\[[0-9;]*(?:3[0-7]|9[0-7]|38;[25];)[0-9;]*m/)
+  }
+  assert.equal(monoOut[1].line, '\u2022 item')
+  assert.equal(monoOut[2].line, '1. step')
+
+  const nullOut = markdownLines(md)
+  assert.equal(nullOut[0].line, '`code` \x1b[1mbold\x1b[22m \x1b[3mital\x1b[23m \x1b[1;3mboth\x1b[22;23m')
+  assert.equal(nullOut[1].line, '\u2022 item')
+  assert.equal(nullOut[2].line, '1. step')
+
+  const noColor = paletteOf(createTheme('midnight', { env: { NO_COLOR: '1' }, stream: { isTTY: true } }))
+  const plainOut = markdownLines(md, { palette: noColor })
+  assert.deepEqual(plainOut.map(e => e.line), ['`code` bold ital both', '\u2022 item', '1. step'])
+})

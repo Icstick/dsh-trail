@@ -1,4 +1,4 @@
-// View/UI/appearance slash commands: /help, /model, /fold, /unfold, /copy, /details, /theme, /border.
+// View/UI/appearance slash commands: /help, /model, /fold, /unfold, /copy, /details, /theme, /artpack, /border, /layout, /style, /events.
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { eventText } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
@@ -6,7 +6,7 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { padTo, clipFlat } from './width.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
-import { lastVisibleUnitId } from './view.mjs'
+import { buildUnits, lastVisibleUnitId, toggleUnitFold } from './view.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
 import { PRESETS } from './theme.mjs'
@@ -242,15 +242,26 @@ export async function runViewCommand(text, ctx) {
       notifyNote(ctx, '已展开全部', { level: 'info' })
       redraw(); return true
     }
-    const id = ui.anchor ?? lastVisibleUnitId(state, { details: details.values })
-    if (!id) {
+    const processStyle = typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : undefined
+    const targetId = ui.anchor ?? lastVisibleUnitId(state, { details: details.values, processStyle, folded: ui.folded })
+    if (!targetId) {
       notifyNote(ctx, '这段会话还没有可折叠的内容', { level: 'info' })
     } else {
-      const turned = ui.folded.has(id)
-      if (turned) ui.folded.delete(id); else ui.folded.add(id)
+      const res = toggleUnitFold(ui.folded, state, targetId, { details: details.values, processStyle })
+      const postUnits = buildUnits(state, {
+        width: 120,
+        details: details.values,
+        theme: null,
+        processStyle,
+        folded: ui.folded,
+      })
+      const postUnit = postUnits.find(u => u.id === res.id)
+      const visuallyFolded = postUnit
+        ? (postUnit.kind === 'process' ? Boolean(postUnit.collapsed) : Boolean(postUnit.folded))
+        : Boolean(res.folded)
       notifyNote(
         ctx,
-        (turned ? '已展开' : '已折叠') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + cleanInline(id) + '）',
+        (visuallyFolded ? '已折叠' : '已展开') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + cleanInline(res.id) + '）',
         { level: 'info' },
       )
     }
@@ -276,7 +287,7 @@ export async function runViewCommand(text, ctx) {
       if (id === 'stream') {
         blocks = extractStreamingCodeBlocks(state)
       } else if (id && id.startsWith('e')) {
-        const anchored = events.find(event => 'e' + event?.seq === id)
+        const anchored = events.find((event, index) => 'e' + (event?.seq ?? index) === id)
         blocks = extractEventCodeBlocks(anchored)
       } else {
         const streamBlocks = extractStreamingCodeBlocks(state)
@@ -323,7 +334,9 @@ export async function runViewCommand(text, ctx) {
     if (id === 'stream') {
       value = streamingTextOf(state)
     } else {
-      const anchored = id && id.startsWith('e') ? events.find(event => 'e' + event?.seq === id) : null
+      const anchored = id && id.startsWith('e')
+        ? events.find((event, index) => 'e' + (event?.seq ?? index) === id)
+        : null
       const event = anchored ?? [...events].reverse().find(entry => eventText(entry).trim() !== '')
       value = eventText(event)
     }
@@ -493,6 +506,214 @@ export async function runViewCommand(text, ctx) {
       notifyNote(ctx, '外边框：' + (applied ? '开' : '关'), { level: 'info' })
     } else {
       notifyNote(ctx, '当前模式不支持切换外边框', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/layout' || text.startsWith('/layout ')) {
+    const args = cleanInline(text.slice(7)).toLowerCase()
+    if (!args) {
+      const curLayout = typeof ctx.getStatusBarLayout === 'function' ? ctx.getStatusBarLayout() : 'C'
+      const curId = typeof ctx.getShowSessionId === 'function' ? ctx.getShowSessionId() !== false : true
+      const curBranch = typeof ctx.getShowBranch === 'function' ? ctx.getShowBranch() !== false : true
+      const curSpark = typeof ctx.getShowSparkline === 'function' ? ctx.getShowSparkline() !== false : true
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '顶栏布局与附加项',
+        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        rows: [
+          {
+            label: (curLayout === 'C' ? '● ' : '○ ') + padTo('C · 单行静态顶栏', 20) + '上身份 + 下分割线瞬态（默认）',
+            onEnter: () => {
+              closeList(ui)
+              if (typeof ctx.setStatusBarLayout === 'function') {
+                const applied = ctx.setStatusBarLayout('C')
+                notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+              } else {
+                notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+              }
+              redraw()
+            },
+          },
+          {
+            label: (curLayout === 'B' ? '● ' : '○ ') + padTo('B · 双层工作台顶栏', 20) + '双行状态、任务计数与配额条',
+            onEnter: () => {
+              closeList(ui)
+              if (typeof ctx.setStatusBarLayout === 'function') {
+                const applied = ctx.setStatusBarLayout('B')
+                notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+              } else {
+                notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+              }
+              redraw()
+            },
+          },
+          {
+            label: (curId ? '\u2611\uFE0E ' : '☐ ') + padTo('id · 会话短 #ID', 20) + (curId ? '当前：开' : '当前：关'),
+            onEnter: () => {
+              closeList(ui)
+              if (typeof ctx.setShowSessionId === 'function') {
+                const applied = ctx.setShowSessionId()
+                notifyNote(ctx, '顶栏短 ID：' + (applied ? '开' : '关'), { level: 'info' })
+              } else {
+                notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+              }
+              redraw()
+            },
+          },
+          {
+            label: (curBranch ? '\u2611\uFE0E ' : '☐ ') + padTo('branch · 目录/分支', 20) + (curBranch ? '当前：开' : '当前：关'),
+            onEnter: () => {
+              closeList(ui)
+              if (typeof ctx.setShowBranch === 'function') {
+                const applied = ctx.setShowBranch()
+                notifyNote(ctx, '顶栏目录/分支：' + (applied ? '开' : '关'), { level: 'info' })
+              } else {
+                notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+              }
+              redraw()
+            },
+          },
+          {
+            label: (curSpark ? '\u2611\uFE0E ' : '☐ ') + padTo('spark · 速率微图', 20) + (curSpark ? '当前：开' : '当前：关'),
+            onEnter: () => {
+              closeList(ui)
+              if (typeof ctx.setShowSparkline === 'function') {
+                const applied = ctx.setShowSparkline()
+                notifyNote(ctx, '速率微图：' + (applied ? '开' : '关'), { level: 'info' })
+              } else {
+                notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+              }
+              redraw()
+            },
+          },
+        ],
+      })
+      redraw(); return true
+    }
+
+    const toks = args.split(/\s+/u)
+    const sub = toks[0]
+    if (toks.length === 1 && (sub === 'b' || sub === 'top-double' || sub === 'double')) {
+      if (typeof ctx.setStatusBarLayout === 'function') {
+        const applied = ctx.setStatusBarLayout('B')
+        notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+      } else {
+        notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    if (toks.length === 1 && (sub === 'c' || sub === 'split-anchor' || sub === 'split')) {
+      if (typeof ctx.setStatusBarLayout === 'function') {
+        const applied = ctx.setStatusBarLayout('C')
+        notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+      } else {
+        notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+
+    const parseToggle = rawFlag => {
+      if (rawFlag === undefined || rawFlag === 'toggle') return null
+      if (rawFlag === 'on' || rawFlag === 'true' || rawFlag === '1') return true
+      if (rawFlag === 'off' || rawFlag === 'false' || rawFlag === '0') return false
+      return undefined
+    }
+
+    if (toks.length <= 2 && (sub === 'id' || sub === 'sessionid')) {
+      const nextVal = parseToggle(toks[1])
+      if (nextVal === undefined) {
+        notifyNote(ctx, '用法：/layout id [on|off]', { level: 'warn' })
+        redraw(); return true
+      }
+      if (typeof ctx.setShowSessionId === 'function') {
+        const applied = ctx.setShowSessionId(nextVal)
+        notifyNote(ctx, '顶栏短 ID：' + (applied ? '开' : '关'), { level: 'info' })
+      } else {
+        notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    if (toks.length <= 2 && sub === 'branch') {
+      const nextVal = parseToggle(toks[1])
+      if (nextVal === undefined) {
+        notifyNote(ctx, '用法：/layout branch [on|off]', { level: 'warn' })
+        redraw(); return true
+      }
+      if (typeof ctx.setShowBranch === 'function') {
+        const applied = ctx.setShowBranch(nextVal)
+        notifyNote(ctx, '顶栏目录/分支：' + (applied ? '开' : '关'), { level: 'info' })
+      } else {
+        notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    if (toks.length <= 2 && (sub === 'spark' || sub === 'sparkline')) {
+      const nextVal = parseToggle(toks[1])
+      if (nextVal === undefined) {
+        notifyNote(ctx, '用法：/layout spark [on|off]', { level: 'warn' })
+        redraw(); return true
+      }
+      if (typeof ctx.setShowSparkline === 'function') {
+        const applied = ctx.setShowSparkline(nextVal)
+        notifyNote(ctx, '速率微图：' + (applied ? '开' : '关'), { level: 'info' })
+      } else {
+        notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+
+    notifyNote(ctx, '用法：/layout [B|C|id|branch|spark]', { level: 'warn' })
+    redraw(); return true
+  }
+
+  if (text === '/style' || text.startsWith('/style ') || text === '/events' || text.startsWith('/events ')) {
+    const rawArg = text.startsWith('/events')
+      ? cleanInline(text.slice(7)).toLowerCase()
+      : cleanInline(text.slice(6)).toLowerCase()
+    const styleOptions = [
+      { id: 1, label: '1 · 统一左轨状态槽', desc: '2 列状态槽 + 连续左轨' },
+      { id: 2, label: '2 · 聚合步骤树（默认）', desc: '可折叠分组 + 树形分支 + 内联 Diff' },
+      { id: 3, label: '3 · 语义微胶囊列', desc: '着色锚点（THINK/READ/EDIT/JOB/AGENT）' },
+    ]
+    if (!rawArg) {
+      const curStyle = typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : 2
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '过程事件风格 (' + styleOptions.length + ')',
+        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        rows: styleOptions.map(opt => ({
+          label: (opt.id === curStyle ? '● ' : '○ ') + padTo(opt.label, 22) + opt.desc,
+          onEnter: () => {
+            closeList(ui)
+            if (typeof ctx.setProcessStyle === 'function') {
+              const applied = ctx.setProcessStyle(opt.id)
+              notifyNote(ctx, '已切换过程风格：' + applied, { level: 'success' })
+            } else {
+              notifyNote(ctx, '当前模式不支持切换过程风格', { level: 'warn' })
+            }
+            redraw()
+          },
+        })),
+      })
+      redraw(); return true
+    }
+
+    let styleNum = null
+    if (rawArg === '1' || rawArg === 'rail') styleNum = 1
+    else if (rawArg === '2' || rawArg === 'tree') styleNum = 2
+    else if (rawArg === '3' || rawArg === 'pill') styleNum = 3
+    if (styleNum === null) {
+      notifyNote(ctx, '用法：/style [1|2|3]', { level: 'warn' })
+      redraw(); return true
+    }
+    if (typeof ctx.setProcessStyle === 'function') {
+      const applied = ctx.setProcessStyle(styleNum)
+      notifyNote(ctx, '已切换过程风格：' + applied, { level: 'success' })
+    } else {
+      notifyNote(ctx, '当前模式不支持切换过程风格', { level: 'warn' })
     }
     redraw(); return true
   }

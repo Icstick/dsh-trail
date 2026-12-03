@@ -1,7 +1,8 @@
 // Boundary conditions: nothing here should throw, hang, or produce undefined.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildLines, statusBar } from '../src/ui/view.mjs'
+import { buildLines } from '../src/ui/view.mjs'
+import { renderTopStatusBar, renderBottomDivider, resolveGitBranch, countActiveBackground } from '../src/ui/status-bar.mjs'
 import { wrap, clipTo, visibleWidth } from '../src/ui/width.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createSessionState } from '../src/session/store.mjs'
@@ -59,15 +60,27 @@ test('clipTo with a zero or negative width returns empty', () => {
   assert.equal(clipTo('anything', -5), '')
 })
 
-test('statusBar handles missing projections', () => {
-  const text = statusBar({ events: [], header: null, projections: null, hasMore: false }, { connected: false })
+test('renderTopStatusBar handles missing projections and absurdly narrow width', () => {
+  const [text] = renderTopStatusBar({ events: [], header: null, projections: null, hasMore: false }, { connected: false })
   assert.equal(typeof text, 'string')
   assert.ok(text.length > 0)
+
+  const [narrowText] = renderTopStatusBar({ events: [], header: null, projections: {}, hasMore: false }, {}, 5)
+  assert.equal(typeof narrowText, 'string')
+  assert.ok(visibleWidth(narrowText) <= 5)
 })
 
-test('statusBar with an absurdly narrow width still returns something', () => {
-  const text = statusBar({ events: [], header: null, projections: {}, hasMore: false }, {}, 5)
-  assert.equal(typeof text, 'string')
+test('new status-bar helpers handle null state, absurdly narrow width, missing cwd, and remote host safely', () => {
+  for (const layout of ['B', 'C']) {
+    const emptyRows = renderTopStatusBar(null, {}, 0, { layout })
+    assert.ok(Array.isArray(emptyRows) && emptyRows.length === (layout === 'B' ? 2 : 1))
+    const tinyRows = renderTopStatusBar({ events: [], header: null, projections: null }, {}, 5, { layout })
+    for (const r of tinyRows) assert.ok(visibleWidth(r) <= 5)
+    assert.doesNotThrow(() => renderBottomDivider(null, {}, 5, { layout }))
+  }
+  assert.equal(resolveGitBranch('/definitely/missing/path/xyz', { isLocal: true }), null)
+  assert.equal(resolveGitBranch(process.cwd(), { isLocal: false }), null)
+  assert.deepEqual(countActiveBackground(null), { jobs: 0, agents: 0 })
 })
 
 test('markdownLines handles empty and whitespace-only input', () => {

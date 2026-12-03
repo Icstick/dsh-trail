@@ -152,8 +152,8 @@ const DEFAULT_EXTENDED_BASIC16 = {
   selectionBg: '7',
   selectionFg: '',
   statusBg: '',
-  statusFg: '7',
-  statusPillBg: '7',
+  statusFg: '37',
+  statusPillBg: '',
   steerAccent: '33',
   success: '32',
   warning: '33',
@@ -318,6 +318,7 @@ const MIDNIGHT_TOKENS = {
     codeText: '97',
     codeHeader: '96',
     borderFocus: '96',
+    statusFg: '97',
     steerAccent: '93',
   },
 }
@@ -823,7 +824,20 @@ export function detectColorCapability(env = process.env, stream = process.stdout
   // 7. 256-colour terminal.
   if (term.includes('256color')) return 'ansi256'
 
-  // 8. Active TTY fallback.
+  // Explicit basic16 terminal signals (before probing stream.getColorDepth).
+  if (Object.hasOwn(e, 'WT_SESSION') && e.WT_SESSION === '') return 'basic16'
+  if (termProgram === 'apple_terminal') return 'basic16'
+
+  // 8. Native stream colour depth (e.g. Windows 10/11 ConPTY / PowerShell 7).
+  if (typeof stream?.getColorDepth === 'function') {
+    const depth = stream.getColorDepth(e)
+    if (depth >= 24) return 'truecolor'
+    if (depth >= 8) return 'ansi256'
+    if (depth >= 4) return 'basic16'
+    return 'none'
+  }
+
+  // 9. Active TTY fallback.
   return 'basic16'
 }
 

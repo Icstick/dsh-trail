@@ -16,7 +16,8 @@ test('a bare slash lists every command', () => {
 
 test('a prefix narrows the command list', () => {
   assert.deepEqual(texts(completionFor('/det')), ['/details'])
-  assert.deepEqual(texts(completionFor('/s')), ['/steer', '/sessions', '/split'])
+  assert.deepEqual(texts(completionFor('/s')), ['/steer', '/sessions', '/split', '/style'])
+  assert.deepEqual(texts(completionFor('/lay')), ['/layout'])
 })
 
 test('an unknown prefix completes to nothing', () => {
@@ -144,4 +145,20 @@ test('subcommand and argument completions work for /theme, /border, /split, /wor
   assert.deepEqual(texts(completionFor('/mascot s')), ['slacking'])
   assert.deepEqual(texts(completionFor('/find --')), ['--next', '--prev'])
   assert.deepEqual(texts(completionFor('/rec')), ['/recent'])
+
+  assert.deepEqual(texts(completionFor('/layout ')), ['C', 'B', 'id', 'branch', 'spark'])
+  assert.deepEqual(texts(completionFor('/layout b')), ['B', 'branch'])
+  assert.equal(applyCompletion('/layout ', completionFor('/layout ')[0]), '/layout C')
+  assert.equal(applyCompletion('/layout id', completionFor('/layout id')[0]), '/layout id ')
+  assert.deepEqual(texts(completionFor('/layout id ')), ['on', 'off'])
+  assert.deepEqual(texts(completionFor('/layout branch o')), ['on', 'off'])
+  assert.deepEqual(texts(completionFor('/layout spark off')), ['off'])
+  assert.equal(applyCompletion('/layout spark ', completionFor('/layout spark ')[1]), '/layout spark off')
+
+  assert.deepEqual(texts(completionFor('/style ')), ['2', '1', '3'])
+  assert.deepEqual(texts(completionFor('/style 1')), ['1'])
+  assert.deepEqual(texts(completionFor('/style p')), ['3'])
+  assert.equal(applyCompletion('/style ', completionFor('/style ')[1]), '/style 1')
+  assert.deepEqual(texts(completionFor('/events ')), ['2', '1', '3'])
+  assert.equal(applyCompletion('/events ', completionFor('/events ')[2]), '/events 3')
 })

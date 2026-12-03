@@ -30,6 +30,9 @@ export type ArtPackName =
   | 'engineering'
   | 'atelier'
 
+export type StatusBarLayout = 'B' | 'C'
+export type ProcessStyle = 1 | 2 | 3
+
 export interface ThemeOverride {
   preset?: ThemeName
   name?: ThemeName
@@ -76,6 +79,11 @@ export interface TrailConfig {
   orientation: SplitOrientation
   theme: ThemeInput
   artPack: ArtPackName
+  statusBarLayout: StatusBarLayout
+  processStyle: ProcessStyle
+  showSessionId: boolean
+  showBranch: boolean
+  showSparkline: boolean
   colorMode: 'auto' | ColorCapability
   syntaxHighlight: boolean
   codeBlockPrefix: boolean
@@ -92,6 +100,11 @@ export interface TrailConfig {
 export interface UserPreferences {
   theme?: ThemeInput
   artPack?: ArtPackName
+  statusBarLayout?: StatusBarLayout
+  processStyle?: ProcessStyle
+  showSessionId?: boolean
+  showBranch?: boolean
+  showSparkline?: boolean
   orientation?: SplitOrientation
   splitKeys?: SplitKeysMode
   syntaxHighlight?: boolean
@@ -748,6 +761,12 @@ export interface OpenSessionOptions {
   outerBorder?: boolean
   asciiArt?: boolean
   artPack?: ArtPackName
+  statusBarLayout?: StatusBarLayout
+  processStyle?: ProcessStyle
+  showSessionId?: boolean
+  showBranch?: boolean
+  showSparkline?: boolean
+  isLocalHost?: boolean
   bellOnPending?: boolean
   bellOnTurnEnd?: boolean
   colorMode?: ColorMode

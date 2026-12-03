@@ -54,6 +54,11 @@ export const home = async ({
     orientation: 'vertical',
     theme: theme ?? 'midnight',
     artPack: 'default',
+    statusBarLayout: 'C',
+    processStyle: 2,
+    showSessionId: true,
+    showBranch: true,
+    showSparkline: true,
     colorMode: colorMode ?? 'auto',
     syntaxHighlight: true,
     codeBlockPrefix: true,
@@ -168,6 +173,9 @@ export const home = async ({
       serve: '后台缓存',
       prefs: '偏好设置',
       'prefs-theme': '主题',
+      'prefs-art-pack': '视觉风格',
+      'prefs-layout': '顶栏布局',
+      'prefs-process-style': '过程风格',
       'prefs-system-detail': '后台消息',
     }
     const trail = stack.map(id => labelMap[id] ?? page?.title ?? id)
@@ -248,7 +256,7 @@ export const home = async ({
     screen.draw(rendered.lines, {
       input: '',
       prompt: '',
-      status: rendered.statusBarText,
+      footer: rendered.statusBarText,
       noRule: true,
       outerBorder: useOuterBorder,
       outerTitle: 'dsh-trail',

@@ -295,3 +295,39 @@ test('pending-layer and completion-layer handle kitty CSI u sequences directly',
   assert.equal(compLayer.handleKey('\u001b[9;2u'), true)
   assert.equal(compUi.completionIndex, 1)
 })
+
+test('Screen with topBarLines and createPendingLayer caps overlay rows cleanly at tight terminal heights with outerBorder on/off', () => {
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-tight',
+    agentId: 's1',
+    event: 'approval/request',
+    request: { toolName: 'run_command', reason: 'line1\nline2\nline3\nline4\nline5' },
+  })
+  const ui = { input: 'draft' }
+  const layers = createLayers()
+  layers.push(createPendingLayer({ pending, ui, settlePending: () => {} }))
+
+  for (const outerBorder of [false, true]) {
+    const chunks = []
+    const screen = new Screen({ columns: 70, rows: 14, write(t) { chunks.push(t); return true } })
+    const entries = layers.entries({ width: outerBorder ? 68 : 70, maxRows: 8, palette })
+    screen.draw(['body-1', 'body-2'], {
+      outerBorder,
+      topBarLines: ['TOP-1', 'TOP-2'],
+      ruleLabel: '运行中',
+      ruleRight: '^B 分屏',
+      input: ui.input,
+      layerEntries: entries,
+      palette,
+    })
+    const plainRows = stripAnsi(chunks.join('').replace(/\x1b\[\d+;\d+H\x1b\[\?25h$/u, '')).split('\r\n')
+    assert.equal(plainRows.length, 14)
+    const joined = plainRows.join('\n')
+    assert.ok(joined.includes('TOP-1'))
+    assert.ok(joined.includes('TOP-2'))
+    assert.ok(joined.includes('draft'))
+    for (const r of plainRows) assert.ok(visibleWidth(r) <= 70)
+  }
+})

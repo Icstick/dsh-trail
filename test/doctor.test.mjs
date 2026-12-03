@@ -359,3 +359,17 @@ test('doctor --all-hosts shares canonical auth readiness across hosts sharing .c
   assert.equal(parsed2.checks.find(c => c.id === 'host.rpc (c2)')?.status, 'ok')
   assert.equal(out2.text().includes(rawCookie), false, 'shared cookie must remain redacted')
 })
+
+test('doctor uses aligned DEFAULT_CONFIG cleanly when config file does not exist', async () => {
+  const dir = sandbox()
+  const { cfgFile, deps } = makeHealthyDeps(dir)
+  fs.rmSync(cfgFile)
+  const missingPortRes = await runDoctor(['--json'], {
+    ...deps,
+    fetch: async () => new Response('unauthorized', { status: 401 }),
+  })
+  assert.equal(missingPortRes.exitCode, 0)
+  const cfgCheck = missingPortRes.report.checks.find(c => c.id === 'config.file')
+  assert.equal(cfgCheck?.status, 'ok')
+  assert.match(cfgCheck?.message ?? '', /未创建（使用默认）/)
+})

@@ -13,6 +13,8 @@ import { createPending, isApproval } from '../session/pending.mjs'
 import { createDetails } from './detail.mjs'
 import { createTheme } from './theme.mjs'
 import { normalizeArtPack } from './art-pack.mjs'
+import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
+import { isLoopbackHost } from '../connect/rpc.mjs'
 import { paletteOf } from './palette.mjs'
 import { createLayers } from './layers.mjs'
 import { createKeymap, normalizeKey } from './keymap.mjs'
@@ -54,6 +56,13 @@ export async function openSession({
   sidepanelWorkState,
   outerBorder,
   asciiArt,
+  artPack,
+  statusBarLayout,
+  processStyle,
+  showSessionId,
+  showBranch,
+  showSparkline,
+  isLocalHost,
   bellOnPending,
   bellOnTurnEnd,
   colorMode,
@@ -65,6 +74,18 @@ export async function openSession({
   if (!stream?.isTTY) throw new Error('open needs a real terminal; use tail when piping')
 
   const safeConfig = config ?? {}
+  const setConfigField = (key, value) => {
+    if (!safeConfig || typeof safeConfig !== 'object' || Object.isFrozen(safeConfig)) return
+    const desc = Object.getOwnPropertyDescriptor(safeConfig, key)
+    if (desc) {
+      if (!desc.writable && typeof desc.set !== 'function') return
+    } else if (!Object.isExtensible(safeConfig)) {
+      return
+    }
+    try {
+      safeConfig[key] = value
+    } catch {}
+  }
   const useSyntaxHighlight = (syntaxHighlight ?? safeConfig.syntaxHighlight) !== false
   const useCodeBlockPrefix = (codeBlockPrefix ?? safeConfig.codeBlockPrefix) !== false
   const useSidepanelWorkState = (sidepanelWorkState ?? safeConfig.sidepanelWorkState) !== false
@@ -72,6 +93,21 @@ export async function openSession({
   const useBellOnTurnEnd = (bellOnTurnEnd ?? safeConfig.bellOnTurnEnd) === true
   let currentOuterBorder = Boolean(outerBorder ?? safeConfig.outerBorder ?? false)
   let currentAsciiArt = (asciiArt ?? safeConfig.asciiArt) !== false
+  let currentStatusBarLayout = normalizeStatusBarLayout(statusBarLayout ?? safeConfig.statusBarLayout)
+  let currentProcessStyle = normalizeProcessStyle(processStyle ?? safeConfig.processStyle)
+  setConfigField('processStyle', currentProcessStyle)
+  const resolvedIsLocalHost = typeof isLocalHost === 'boolean'
+    ? isLocalHost
+    : (() => {
+      if (!BASE) return true
+      try { return isLoopbackHost(new URL(BASE).hostname) } catch { return true }
+    })()
+  const rawShowSessionId = showSessionId ?? safeConfig.showSessionId
+  let currentShowSessionId = typeof rawShowSessionId === 'boolean' ? rawShowSessionId : true
+  const rawShowBranch = showBranch ?? safeConfig.showBranch
+  let currentShowBranch = typeof rawShowBranch === 'boolean' ? rawShowBranch : true
+  const rawShowSparkline = showSparkline ?? safeConfig.showSparkline
+  let currentShowSparkline = typeof rawShowSparkline === 'boolean' ? rawShowSparkline : true
   const resolvedColorMode = colorMode ?? safeConfig.colorMode ?? 'auto'
 
   const pending = createPending()
@@ -79,7 +115,7 @@ export async function openSession({
   let currentThemeName = typeof safeConfig.theme === 'string'
     ? safeConfig.theme
     : (safeConfig.theme?.preset ?? safeConfig.theme?.name ?? 'midnight')
-  let currentArtPack = normalizeArtPack(safeConfig.artPack)
+  let currentArtPack = normalizeArtPack(artPack ?? safeConfig.artPack)
   // `theme = "auto"` asks the terminal what colour its background is. Anything
   // typed while the answer is in flight is replayed once the keys are attached.
   let replayedInput = ''
@@ -132,7 +168,8 @@ export async function openSession({
           details: details.values,
           theme,
           capability: theme.capability,
-          folded: ui.folded,
+          folded: pane.folded,
+          processStyle: currentProcessStyle,
           syntaxHighlight: useSyntaxHighlight,
           codeBlockPrefix: useCodeBlockPrefix,
           codeBlockNumbers: true,
@@ -146,6 +183,7 @@ export async function openSession({
         return rows
       },
     })
+    pane.folded = new Set()
     paneCaches.set(pane, cache)
     return pane
   }
@@ -167,16 +205,33 @@ export async function openSession({
   let state = panes[0].state
   let extra = panes[0].extra
 
+  let fallbackFolded = new Set()
   const ui = {
     input: '', cursor: 0, steer: false, clientId: null, completions: [], completionIndex: 0,
     // editing: a queued item's id while the composer is borrowed to rewrite it.
-    // folded: ids of the units the reader folded away, for this view only.
-    popupOverride: null, editing: null, folded: new Set(),
+    // folded: ids of the units the reader folded away, scoped per pane.
+    popupOverride: null, editing: null,
     // anchor: the unit Ctrl+P/N is standing on; the transcript marks it.
     anchor: null,
     search: null,
     selectedCodeBlock: null,
   }
+  Object.defineProperty(ui, 'folded', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      const focusedPane = panes[focus]
+      if (!focusedPane) return fallbackFolded
+      if (!(focusedPane.folded instanceof Set)) focusedPane.folded = new Set()
+      return focusedPane.folded
+    },
+    set(value) {
+      const next = value instanceof Set ? value : new Set(value ?? [])
+      const focusedPane = panes[focus]
+      if (focusedPane) focusedPane.folded = next
+      else fallbackFolded = next
+    },
+  })
 
   let restored = false
   let redrawQueued = false
@@ -216,6 +271,7 @@ export async function openSession({
     const prevId = pane.sessionId
     if (nextSessionId) mruTimestamps.set(nextSessionId, Date.now())
     paneCaches.get(pane)?.clear()
+    pane.folded?.clear()
     const idx = panes.indexOf(pane)
     if (idx >= 0) toast.clearForPane(idx)
     pane.retarget(nextSessionId)
@@ -223,6 +279,7 @@ export async function openSession({
       ui.search = null
     }
     if (panes[focus] === pane) {
+      ui.anchor = null
       ui.selectedCodeBlock = null
       state = pane.state
       extra = pane.extra
@@ -237,6 +294,7 @@ export async function openSession({
     if (panes[focus]?.sessionId) mruTimestamps.set(panes[focus].sessionId, Date.now())
     ui.input = ''
     ui.cursor = 0
+    if (prevFocus !== index) ui.anchor = null
     ui.selectedCodeBlock = null
     if (ui.search && panes[index]?.sessionId !== ui.search.sessionId) {
       ui.search = null
@@ -267,11 +325,14 @@ export async function openSession({
     setOrientation: value => { orientation = value },
     setSplit: value => { split = value },
     syncFocusedRefs: () => {
-      const prevSessionId = panes.find(p => p.state === state)?.sessionId
+      const prevPane = panes.find(p => p.state === state)
+      const prevSessionId = prevPane?.sessionId
       state = panes[focus].state
       extra = panes[focus].extra
-      const nextSessionId = panes[focus]?.sessionId
-      if (prevSessionId !== nextSessionId) {
+      const nextPane = panes[focus]
+      const nextSessionId = nextPane?.sessionId
+      if (prevPane !== nextPane || prevSessionId !== nextSessionId) {
+        ui.anchor = null
         ui.selectedCodeBlock = null
       }
       if (ui.search && nextSessionId !== ui.search.sessionId) {
@@ -302,36 +363,74 @@ export async function openSession({
     return true
   }
 
+  const refreshAppearanceView = () => {
+    for (const p of panes) paneCaches.get(p)?.clear()
+    screen.memo.clear()
+    screen.invalidate()
+    requestRedraw()
+  }
+
   const setTheme = presetName => {
     currentThemeName = presetName
     theme = createTheme(presetName, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
-    if (safeConfig && typeof safeConfig === 'object') safeConfig.theme = presetName
-    for (const p of panes) paneCaches.get(p)?.clear()
-    screen.memo.clear()
-    requestRedraw()
+    setConfigField('theme', presetName)
+    refreshAppearanceView()
   }
 
   const setArtPack = packName => {
     currentArtPack = normalizeArtPack(packName)
     theme = createTheme(currentThemeName, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
-    if (safeConfig && typeof safeConfig === 'object') safeConfig.artPack = currentArtPack
-    for (const p of panes) paneCaches.get(p)?.clear()
-    screen.memo.clear()
-    requestRedraw()
+    setConfigField('artPack', currentArtPack)
+    refreshAppearanceView()
     return currentArtPack
   }
 
   const setOuterBorder = (nextVal = null) => {
     currentOuterBorder = typeof nextVal === 'boolean' ? nextVal : !currentOuterBorder
-    if (safeConfig && typeof safeConfig === 'object') safeConfig.outerBorder = currentOuterBorder
+    setConfigField('outerBorder', currentOuterBorder)
     requestRedraw()
     return currentOuterBorder
+  }
+
+  const setStatusBarLayout = nextLayout => {
+    currentStatusBarLayout = normalizeStatusBarLayout(nextLayout)
+    setConfigField('statusBarLayout', currentStatusBarLayout)
+    refreshAppearanceView()
+    return currentStatusBarLayout
+  }
+
+  const setProcessStyle = nextStyle => {
+    currentProcessStyle = normalizeProcessStyle(nextStyle)
+    setConfigField('processStyle', currentProcessStyle)
+    refreshAppearanceView()
+    return currentProcessStyle
+  }
+
+  const setShowSessionId = (nextVal = null) => {
+    currentShowSessionId = typeof nextVal === 'boolean' ? nextVal : !currentShowSessionId
+    setConfigField('showSessionId', currentShowSessionId)
+    refreshAppearanceView()
+    return currentShowSessionId
+  }
+
+  const setShowBranch = (nextVal = null) => {
+    currentShowBranch = typeof nextVal === 'boolean' ? nextVal : !currentShowBranch
+    setConfigField('showBranch', currentShowBranch)
+    refreshAppearanceView()
+    return currentShowBranch
+  }
+
+  const setShowSparkline = (nextVal = null) => {
+    currentShowSparkline = typeof nextVal === 'boolean' ? nextVal : !currentShowSparkline
+    setConfigField('showSparkline', currentShowSparkline)
+    refreshAppearanceView()
+    return currentShowSparkline
   }
 
   const setMascotMode = nextMode => {
     const norm = typeof nextMode === 'string' ? nextMode.trim().toLowerCase() : 'idle'
     mascotMode = MASCOT_MODES.includes(norm) ? norm : 'idle'
-    if (safeConfig && typeof safeConfig === 'object') safeConfig.mascotMode = mascotMode
+    setConfigField('mascotMode', mascotMode)
     requestRedraw()
     return mascotMode
   }
@@ -357,7 +456,7 @@ export async function openSession({
     }
     const next = clampSplitRatio(splitRatio + delta, avail, minBound)
     splitRatio = Math.round(next * 1000) / 1000
-    if (safeConfig && typeof safeConfig === 'object') safeConfig.splitRatio = splitRatio
+    setConfigField('splitRatio', splitRatio)
     screen.memo.clear()
     for (const p of panes) paneCaches.get(p)?.clear()
     const pct0 = Math.round(splitRatio * 100)
@@ -373,7 +472,7 @@ export async function openSession({
       return false
     }
     splitRatio = DEFAULT_SPLIT_RATIO
-    if (safeConfig && typeof safeConfig === 'object') safeConfig.splitRatio = splitRatio
+    setConfigField('splitRatio', splitRatio)
     screen.memo.clear()
     for (const p of panes) paneCaches.get(p)?.clear()
     toast.show('分屏比例已重置为 50% / 50%', { level: 'info', paneIndex: focus })
@@ -434,6 +533,18 @@ export async function openSession({
     getOuterBorder: () => currentOuterBorder,
     asciiArt: currentAsciiArt,
     getAsciiArt: () => currentAsciiArt,
+    statusBarLayout: currentStatusBarLayout,
+    getStatusBarLayout: () => currentStatusBarLayout,
+    processStyle: currentProcessStyle,
+    getProcessStyle: () => currentProcessStyle,
+    showSessionId: currentShowSessionId,
+    getShowSessionId: () => currentShowSessionId,
+    showBranch: currentShowBranch,
+    getShowBranch: () => currentShowBranch,
+    showSparkline: currentShowSparkline,
+    getShowSparkline: () => currentShowSparkline,
+    isLocalHost: resolvedIsLocalHost,
+    getIsLocalHost: () => resolvedIsLocalHost,
     getMascotMode: () => mascotMode,
     splitRatio: () => splitRatio,
     hasPendingFor: sid => {
@@ -560,6 +671,16 @@ export async function openSession({
     getCapability: () => theme.capability,
     getWidth: () => screen.size().columns,
     setOuterBorder,
+    getStatusBarLayout: () => currentStatusBarLayout,
+    setStatusBarLayout,
+    getProcessStyle: () => currentProcessStyle,
+    setProcessStyle,
+    getShowSessionId: () => currentShowSessionId,
+    setShowSessionId,
+    getShowBranch: () => currentShowBranch,
+    setShowBranch,
+    getShowSparkline: () => currentShowSparkline,
+    setShowSparkline,
     getMascotMode: () => mascotMode,
     setMascotMode,
     workspaces,
@@ -653,6 +774,7 @@ export async function openSession({
   // All key handling lives in its own module; it only needs the state below.
   const detachKeys = attachKeys({
     layout, ui, pending, layers, details, bottom, config: safeConfig, isApproval, keymap,
+    getProcessStyle: () => currentProcessStyle,
     answerApproval, answerPending, settlePending, toggleOption,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore, toast,
     onExit: requestExit,

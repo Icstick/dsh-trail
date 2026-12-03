@@ -50,6 +50,8 @@ test('types/index.d.ts maintains 100% export and TrailClient method parity with 
   for (const typeSym of [
     'McpPermission',
     'ArtPackName',
+    'StatusBarLayout',
+    'ProcessStyle',
     'TrailConfig',
     'CreateClientOptions',
     'TrailClient',
@@ -74,7 +76,7 @@ test('types/index.d.ts maintains 100% export and TrailClient method parity with 
   const trailConfigBody = trailConfigMatch[1]
   assert.match(trailConfigBody, /\bmcpPermission\??:\s*McpPermission\b/, 'TrailConfig missing mcpPermission?: McpPermission')
   const defaultConfigKeys = Object.keys(api.parseConfigText(''))
-  assert.equal(defaultConfigKeys.length, 17)
+  assert.equal(defaultConfigKeys.length, 22)
   for (const key of defaultConfigKeys) {
     assert.match(
       trailConfigBody,

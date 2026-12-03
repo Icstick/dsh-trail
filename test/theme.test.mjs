@@ -222,3 +222,30 @@ test('paletteOf passes through plain custom values and explicit overrides under 
   assert.equal(pal.accent, '')
   assert.equal(pal.border, '\u001b[38;5;99m')
 })
+
+test('detectColorCapability uses stream.getColorDepth fallback while honoring WT_SESSION="" and Apple_Terminal basic16 contracts', () => {
+  const depthStream = depth => ({ isTTY: true, getColorDepth: () => depth })
+  assert.equal(detectColorCapability({}, depthStream(24)), 'truecolor')
+  assert.equal(detectColorCapability({}, depthStream(8)), 'ansi256')
+  assert.equal(detectColorCapability({}, depthStream(4)), 'basic16')
+  assert.equal(detectColorCapability({}, depthStream(1)), 'none')
+
+  assert.equal(detectColorCapability({ WT_SESSION: '' }, depthStream(24)), 'basic16')
+  assert.equal(detectColorCapability({ TERM_PROGRAM: 'Apple_Terminal' }, depthStream(24)), 'basic16')
+  assert.equal(detectColorCapability({ WT_SESSION: '', TERM: 'xterm-256color' }, depthStream(24)), 'ansi256')
+  assert.equal(detectColorCapability({ WT_SESSION: '', TERM: 'xterm-direct' }, depthStream(4)), 'truecolor')
+})
+
+test('basic16 statusFg and statusPillBg avoid ugly reverse-video pills while keeping status and selectionBg intact', () => {
+  const def16 = paletteOf(createTheme('default', { capability: 'basic16' }))
+  assert.equal(def16.statusFg, '\u001b[37m')
+  assert.equal(def16.statusPillBg, '')
+  assert.equal(def16.status, '\u001b[7m')
+  assert.equal(def16.selectionBg, '\u001b[7m')
+
+  const mid16 = paletteOf(createTheme('midnight', { capability: 'basic16' }))
+  assert.equal(mid16.statusFg, '\u001b[97m')
+  assert.equal(mid16.statusPillBg, '')
+  assert.equal(mid16.status, '\u001b[7m')
+  assert.equal(mid16.selectionBg, '\u001b[7m')
+})

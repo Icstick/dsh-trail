@@ -23,7 +23,7 @@ import { paletteOf } from '../src/ui/palette.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createToast } from '../src/ui/toast.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
-import { statusBar, buildUnits } from '../src/ui/view.mjs'
+import { buildUnits, resolveContextPressure } from '../src/ui/view.mjs'
 import { renderEmptySessionArt, renderMascotPreview } from '../src/ui/ascii-art.mjs'
 import { buildMenuPage, renderHomeFrame } from '../src/cli/home-menu.mjs'
 import { createSessionState } from '../src/session/store.mjs'
@@ -237,7 +237,7 @@ function runMatrixForArtPack(artPack) {
         homeScreen.draw(homeRendered.lines, {
           input: '',
           prompt: '',
-          status: homeRendered.statusBarText,
+          footer: homeRendered.statusBarText,
           noRule: true,
           palette: pal,
           capability: cap,
@@ -346,9 +346,49 @@ function runMatrixForArtPack(artPack) {
       for (const r of qLines) assertCleanControlsAndSymbols(r, `${artPack}/${theme}/${cap}/question`, { theme, cap })
 
       const highState = buildActiveState(92)
-      const highBar = statusBar(highState, { connected: true, running: false, lastTurnDurationMs: 1200 }, 100, { palette: pal })
-      assert.ok(stripAnsi(highBar).includes('92%'), `${artPack}/${theme}/${cap} missing 92% statusBar`)
-      assert.ok(visibleWidth(highBar) <= 100)
+      assert.equal(resolveContextPressure(highState)?.percent, 92, `${artPack}/${theme}/${cap} resolveContextPressure 92%`)
+
+      const richProcessState = createSessionState()
+      richProcessState.ingest({
+        type: 'snapshot',
+        header: { id: 'session-proc' },
+        projections: {},
+        cursor: 6,
+        hasMore: false,
+        records: [
+          {
+            event: {
+              seq: 1,
+              type: 'assistant/message',
+              data: { message: { content: [{ type: 'reasoning', text: '分析上下文\n第二行' }, { type: 'text', text: '处理中' }] } },
+            },
+          },
+          { event: { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'ce', name: 'edit_file', arguments: { path: 'src/a.mjs', old_string: 'oldA', new_string: 'newA' } } } },
+          { event: { seq: 3, type: 'tool/result', time: 1120, data: { message: { toolCallId: 'ce', content: [{ type: 'text', text: 'ok' }] } } } },
+          { event: { seq: 4, type: 'job/registered', time: 1200, data: { kind: 'pwsh', label: 'npm test' } } },
+          { event: { seq: 5, type: 'subagent/start', time: 1300, data: { name: 'reviewer' } } },
+          { event: { seq: 6, type: 'approval/asked', time: 1400, data: { id: 'ap1', toolName: 'bash', reason: 'run check' } } },
+        ],
+      })
+      for (const pStyle of [1, 2, 3]) {
+        for (const pWidth of [80, 120]) {
+          const pUnits = buildUnits(richProcessState, {
+            width: pWidth,
+            details: createDetails({ reasoning: 'full', toolResult: 'summary' }).values,
+            theme: themeObj,
+            capability: cap,
+            processStyle: pStyle,
+            spin: 0,
+            now: 2000,
+          })
+          for (const u of pUnits) {
+            for (const row of u.lines) {
+              assert.ok(visibleWidth(row) <= pWidth, `${artPack}/${theme}/${cap}/style${pStyle}/w${pWidth} overflow: ${visibleWidth(row)}`)
+              assertCleanControlsAndSymbols(row, `${artPack}/${theme}/${cap}/style${pStyle}/w${pWidth}`, { theme, cap })
+            }
+          }
+        }
+      }
 
       const units = buildUnits(highState, { width: 80, theme: themeObj, capability: cap, codeBlockNumbers: true, selectedCodeBlock: { unitId: 'e5', blockIndex: 1 } })
       const e5PlainLines = units.find(u => u.id === 'e5').lines.map(stripAnsi)

@@ -11,8 +11,10 @@ import path from 'node:path'
 
 import { createLoopbackHost } from './loopback-host.mjs'
 import { spawnMcpClient } from './mcp-client.mjs'
-import { buildIsolatedEnv, runCli, spawnTui, createTempArtPackWorkspace, REPO_ROOT } from './tui-runner.mjs'
+import { buildIsolatedEnv, runCli, spawnTui, createTempArtPackWorkspace, VirtualScreen, REPO_ROOT } from './tui-runner.mjs'
 import {
+  visibleWidth,
+  graphemeWidth,
   stripAnsi,
   parseOsc52,
   assertSymbolSafety,
@@ -20,6 +22,9 @@ import {
   assertFrameBounds,
   validateJsonSchema,
   assertJsonSchema,
+  hasSgrTruecolor,
+  hasAnySgrColor,
+  hasDimSgrOrDarkenedRgb,
 } from './assertions.mjs'
 
 import { looksLikeHost } from '../../../src/connect/probe.mjs'
@@ -418,6 +423,14 @@ test('tui-runner: runCli env isolation, spawnTui alt-screen/resize, and createTe
     assert.ok(maxW1 > 60, `expected initial 90-col frame to exceed 60 cols (got ${maxW1})`)
 
     const offsetBeforeResize = tui.getOutput().length
+    const seqBeforeResize = tui.getUpdateSeq()
+    const screenFrame1 = tui.getScreenFrame({ columns: 90, rows: 26 })
+    assert.ok(screenFrame1.updateSeq >= 1)
+    assert.equal(screenFrame1.columns, 90)
+    assert.equal(screenFrame1.viewportRows, 26)
+    assert.ok(screenFrame1.cursor.row >= 1 && screenFrame1.cursor.row <= 26)
+    assert.ok(screenFrame1.plainRows.some(r => r.includes('REPLY_FROM_LOOPBACK')))
+
     tui.resize(60, 20)
     await tui.waitForFrame(
       frame => frame.plainRows.length <= 20 && frame.plainRows.every(r => r.length <= 60),
@@ -425,6 +438,15 @@ test('tui-runner: runCli env isolation, spawnTui alt-screen/resize, and createTe
     )
     const frame2 = tui.getLatestFrame({ columns: 60, rows: 20 })
     assert.ok(frame2.plainRows.length <= 20)
+    const screenFrame2 = await tui.waitForScreenFrame(
+      f => f.columns === 60
+        && f.viewportRows === 20
+        && f.plainRows.every(r => visibleWidth(r) <= 60)
+        && f.plainRows.some(r => r.includes('REPLY_FROM_LOOPBACK')),
+      { fromSeq: seqBeforeResize, columns: 60, rows: 20 },
+    )
+    assert.ok(screenFrame2.updateSeq > seqBeforeResize)
+    assert.ok(screenFrame2.plainRows.some(r => r.includes('REPLY_FROM_LOOPBACK')))
 
     await tui.close()
     tui = null
@@ -829,5 +851,275 @@ test('regression: buildIsolatedEnv strips NO_COLOR/FORCE_COLOR and run.mjs rejec
     })
     assert.equal(res.status, 2, `expected exit 2 for ${args.join(' ')} (got ${res.status}, stderr=${res.stderr})`)
     assert.match(res.stderr, /Invalid tier value/)
+  }
+})
+
+test('VirtualScreen: full frames, incremental row-diff, CUP/CHA/EL/ED/pendingWrap, wide CJK/VS15, chunk splits, and resize', () => {
+  // 1. Initial full frame & coordinated updateSeq (?2026l + CUP + ?25h => +1, ?2026l alone => +1)
+  const vs = new VirtualScreen(40, 6)
+  assert.equal(vs.getUpdateSeq(), 0)
+  vs.feed('\x1b[?2026h\x1b[H\x1b[1;1H\x1b[KTop\r\n\x1b[2;1H\x1b[KBody\x1b[?2026l\x1b[5;12H\x1b[?25h')
+  assert.equal(vs.getUpdateSeq(), 1)
+  let snap = vs.snapshot()
+  assert.deepEqual(snap.cursor, { row: 5, col: 12 })
+  assert.equal(snap.plainRows[0], 'Top')
+  assert.equal(snap.plainRows[1], 'Body')
+
+  // ?2026l without trailing ?25h also commits once
+  vs.feed('\x1b[?2026h\x1b[3;1H\x1b[KRow3\x1b[?2026l')
+  assert.equal(vs.getUpdateSeq(), 2)
+  assert.equal(vs.snapshot().plainRows[2], 'Row3')
+
+  // 2. Incremental row-diff preserves untouched rows
+  vs.feed('\x1b[?2026h\x1b[H\x1b[2;1H\x1b[KUpdated\x1b[?2026l\x1b[5;14H\x1b[?25h')
+  assert.equal(vs.getUpdateSeq(), 3)
+  snap = vs.snapshot()
+  assert.equal(snap.plainRows[0], 'Top')
+  assert.equal(snap.plainRows[1], 'Updated')
+  assert.equal(snap.plainRows[2], 'Row3')
+  assert.deepEqual(snap.cursor, { row: 5, col: 14 })
+
+  // 3. Chunk-split escape sequence does not corrupt cells
+  vs.feed('\x1b[4;1H\x1b[38;2;10;')
+  vs.feed('20;30mHi\x1b[0m')
+  snap = vs.snapshot()
+  assert.equal(snap.plainRows[3], 'Hi')
+  assert.equal(hasSgrTruecolor(snap.rows[3]), true)
+
+  // 4. pendingWrap on exact full-width bordered line + CHA + EL (0K/1K/2K) + ED (2J)
+  const wrapVs = new VirtualScreen(10, 4)
+  wrapVs.feed('\x1b[1;1H│12345678│\r\nNext')
+  snap = wrapVs.snapshot()
+  assert.equal(snap.plainRows[0], '│12345678│')
+  assert.equal(snap.plainRows[1], 'Next')
+  assert.equal(snap.plainRows[2], '')
+
+  const chaVs = new VirtualScreen(30, 3)
+  chaVs.feed('\x1b[1;1Hleft\x1b[20G│ side')
+  assert.equal(chaVs.snapshot().plainRows[0].indexOf('│'), 19)
+
+  const elVs = new VirtualScreen(10, 2)
+  elVs.feed('\x1b[1;1Habcdefghij\x1b[1;4H\x1b[0K')
+  assert.equal(elVs.snapshot().plainRows[0], 'abc')
+  elVs.feed('\x1b[2;1H0123456789\x1b[2;3H\x1b[1K')
+  assert.equal(elVs.snapshot().plainRows[1], '   3456789')
+  elVs.feed('\x1b[2;1H\x1b[2K')
+  assert.equal(elVs.snapshot().plainRows[1], '')
+  elVs.feed('\x1b[2J')
+  assert.equal(elVs.snapshot().plainRows[0], '')
+
+  // 5. Wide CJK chars, VS15 symbols, partial overwrite, and per-row SGR preservation
+  const wideVs = new VirtualScreen(20, 3)
+  wideVs.feed('\x1b[1;1H\x1b[38;2;120;200;255m中文\x1b[0m \u2699\uFE0E')
+  snap = wideVs.snapshot()
+  assert.equal(snap.plainRows[0], '中文 \u2699\uFE0E')
+  assert.equal(visibleWidth(snap.plainRows[0]), 6)
+  assert.equal(graphemeWidth('\u2699\uFE0E'), 1)
+  assert.equal(hasSgrTruecolor(snap.rows[0]), true)
+  assertSymbolSafety(snap.plainRows[0], { mode: 'rendered', label: 'vs-vs15' })
+
+  // Overwrite 2nd column of '中' cleanly blanks the leading half
+  wideVs.feed('\x1b[1;2HX')
+  snap = wideVs.snapshot()
+  assert.equal(snap.plainRows[0], ' X文 \u2699\uFE0E')
+  assert.equal(visibleWidth(snap.plainRows[0]), 6)
+
+  // 6. resize() clips split wide char cleanly without incrementing updateSeq
+  const seqBefore = wideVs.getUpdateSeq()
+  wideVs.feed('\x1b[2;7H汉')
+  wideVs.resize(7, 2)
+  assert.equal(wideVs.getUpdateSeq(), seqBefore)
+  snap = wideVs.snapshot()
+  assert.equal(snap.columns, 7)
+  assert.equal(snap.viewportRows, 2)
+  assert.equal(snap.plainRows[1], '')
+  assert.ok(snap.plainRows.every(r => visibleWidth(r) <= 7))
+})
+
+test('assertions SGR helpers: hasSgrTruecolor, hasAnySgrColor, hasDimSgrOrDarkenedRgb', () => {
+  // hasSgrTruecolor
+  assert.equal(hasSgrTruecolor('\x1b[38;2;10;20;30mX\x1b[0m'), true)
+  assert.equal(hasSgrTruecolor('\x1b[48;2;10;20;30mX\x1b[0m'), true)
+  assert.equal(hasSgrTruecolor('\x1b[0;38;2;2;38;40mX\x1b[0m'), true)
+  assert.equal(hasSgrTruecolor('\x1b[38:2:10:20:30mX\x1b[0m'), true)
+  assert.equal(hasSgrTruecolor('\x1b[38;5;196mX\x1b[0m'), false)
+  assert.equal(hasSgrTruecolor('\x1b[31mX\x1b[0m'), false)
+  assert.equal(hasSgrTruecolor('\x1b[2mX\x1b[0m'), false)
+  assert.equal(hasSgrTruecolor('plain text'), false)
+
+  // hasAnySgrColor
+  assert.equal(hasAnySgrColor('\x1b[38;2;2;38;40mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[48;2;1;2;3mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[38;5;42mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[48;5;236mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[31mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[44mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[92mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[100mX\x1b[0m'), true)
+  assert.equal(hasAnySgrColor('\x1b[0;1;2;7mX\x1b[0m'), false)
+  assert.equal(hasAnySgrColor('plain'), false)
+
+  // hasDimSgrOrDarkenedRgb
+  assert.equal(hasDimSgrOrDarkenedRgb('\x1b[2mtext\x1b[0m'), true)
+  assert.equal(hasDimSgrOrDarkenedRgb('\x1b[33;2mtext\x1b[0m'), true)
+  assert.equal(hasDimSgrOrDarkenedRgb('\x1b[38;5;39;2mtext\x1b[0m'), true)
+  assert.equal(
+    hasDimSgrOrDarkenedRgb('\x1b[38;2;120;125;146mtext\x1b[0m', '\x1b[38;2;205;214;244mtext\x1b[0m'),
+    true,
+  )
+  // Pure blue dimming edge case: max channel & sum drop significantly even though luminance delta is tiny
+  assert.equal(
+    hasDimSgrOrDarkenedRgb('\x1b[38;2;8;8;152mtext\x1b[0m', '\x1b[38;2;0;0;255mtext\x1b[0m'),
+    true,
+  )
+  // Critical edge case: RGB component R=2 inside 38;2;2;38;40 must NOT be misread as SGR dim 2
+  assert.equal(
+    hasDimSgrOrDarkenedRgb('\x1b[38;2;2;38;40mtext\x1b[0m', '\x1b[38;2;2;38;40mtext\x1b[0m'),
+    false,
+  )
+  // Equal or brighter RGB / non-dim basic color must return false
+  assert.equal(
+    hasDimSgrOrDarkenedRgb('\x1b[38;2;220;220;230mtext\x1b[0m', '\x1b[38;2;180;180;190mtext\x1b[0m'),
+    false,
+  )
+  assert.equal(hasDimSgrOrDarkenedRgb('\x1b[36mtext\x1b[0m', '\x1b[36mtext\x1b[0m'), false)
+})
+
+test('VirtualScreen regression: chunk-split VS15/VS16 width transitions and 1-column wide-char bounds', () => {
+  // 1. Chunk-split VS15 (width 2 -> 1) in 10-col and 2-col screens
+  const vs15Wide = new VirtualScreen(10, 2)
+  vs15Wide.feed('\u26A1')
+  vs15Wide.feed('\uFE0E')
+  vs15Wide.feed('X')
+  let snap = vs15Wide.snapshot()
+  assert.equal(snap.plainRows[0], '\u26A1\uFE0EX')
+  assertFrameBounds(snap.rows.join('\r\n'), 10, 2, 'vs15-10col')
+
+  const vs15Narrow = new VirtualScreen(2, 2)
+  vs15Narrow.feed('\u26A1')
+  vs15Narrow.feed('\uFE0E')
+  vs15Narrow.feed('X')
+  snap = vs15Narrow.snapshot()
+  assert.equal(snap.plainRows[0], '\u26A1\uFE0EX')
+  assertFrameBounds(snap.rows.join('\r\n'), 2, 2, 'vs15-2col')
+
+  // 2. Chunk-split VS16 (width 1 -> 2) in 2-col screen (allocates continuation cell & wraps next char)
+  const vs16TwoCol = new VirtualScreen(2, 2)
+  vs16TwoCol.feed('\u2764')
+  vs16TwoCol.feed('\uFE0F')
+  vs16TwoCol.feed('X')
+  snap = vs16TwoCol.snapshot()
+  assertFrameBounds(snap.rows.join('\r\n'), 2, 2, 'vs16-2col')
+  assert.equal(snap.plainRows[0], '\u2764\uFE0F')
+  assert.equal(snap.plainRows[1], 'X')
+
+  // Chunk-split VS16 when width-1 base char sits in final column (wraps base+VS16 cleanly onto next row)
+  const vs16EdgeWrap = new VirtualScreen(2, 3)
+  vs16EdgeWrap.feed('A\u2764')
+  vs16EdgeWrap.feed('\uFE0F')
+  vs16EdgeWrap.feed('X')
+  snap = vs16EdgeWrap.snapshot()
+  assertFrameBounds(snap.rows.join('\r\n'), 2, 3, 'vs16-edge-wrap')
+  assert.equal(snap.plainRows[0], 'A')
+  assert.equal(snap.plainRows[1], '\u2764\uFE0F')
+  assert.equal(snap.plainRows[2], 'X')
+
+  // Same wrap when already on bottom row of 2x2 screen scrolls cleanly without corruption
+  const vs16EdgeScroll = new VirtualScreen(2, 2)
+  vs16EdgeScroll.feed('A\u2764')
+  vs16EdgeScroll.feed('\uFE0F')
+  vs16EdgeScroll.feed('X')
+  snap = vs16EdgeScroll.snapshot()
+  assertFrameBounds(snap.rows.join('\r\n'), 2, 2, 'vs16-edge-scroll')
+  assert.equal(snap.plainRows[0], '\u2764\uFE0F')
+  assert.equal(snap.plainRows[1], 'X')
+
+  // Chunk-split VS16 overwriting left half of existing wide char in 4-col screen clears orphaned partner
+  const vs16Overwrite = new VirtualScreen(4, 2)
+  vs16Overwrite.feed('A\u4E2DD\x1b[1;1H\u2764')
+  vs16Overwrite.feed('\uFE0F')
+  snap = vs16Overwrite.snapshot()
+  assertFrameBounds(snap.rows.join('\r\n'), 4, 2, 'vs16-overwrite-wide')
+  assert.equal(snap.plainRows[0], '\u2764\uFE0F D')
+
+  // 3. 1-column screen wide char & chunk-split VS16 normalize safely within 1 column
+  const vsOneColWide = new VirtualScreen(1, 2)
+  vsOneColWide.feed('中')
+  snap = vsOneColWide.snapshot()
+  assertFrameBounds(snap.rows.join('\r\n'), 1, 2, '1col-wide')
+  assert.ok(visibleWidth(snap.plainRows[0]) <= 1)
+
+  const vsOneColVs16 = new VirtualScreen(1, 2)
+  vsOneColVs16.feed('\u2764')
+  vsOneColVs16.feed('\uFE0F')
+  snap = vsOneColVs16.snapshot()
+  assertFrameBounds(snap.rows.join('\r\n'), 1, 2, '1col-vs16')
+  assert.ok(visibleWidth(snap.plainRows[0]) <= 1)
+})
+
+test('loopback host approval events emit canonical data.id and data.outcome matching view.mjs', async () => {
+  const host = await createLoopbackHost()
+  try {
+    host.seedSession({ sessionId: 's-app', title: 'ApprovalTest' })
+    host.setBehavior({
+      pendingOnPrompt: { event: 'approval/confirm', request: { toolName: 'Bash', reason: 'test' } },
+      chunks: ['done'],
+    })
+
+    const rpc = createRpc({ base: host.url, cookie: host.cookie })
+    const evAc = new AbortController()
+    let clientId = null
+    const evLoop = (async () => {
+      for await (const item of openStream({
+        base: host.url,
+        cookie: host.cookie,
+        endpoint: '$events',
+        args: {},
+        signal: evAc.signal,
+      })) {
+        if (item.type === 'ready') clientId = item.clientId
+        if (item.type === 'waterfall') {
+          await rpc('$events/result', {
+            clientId,
+            eventId: item.eventId,
+            outcome: { kind: 'result', value: 'allowed-once' },
+          })
+        }
+        if (item.type === 'cancel') evAc.abort()
+      }
+    })()
+
+    for (let i = 0; i < 40 && !clientId; i += 1) {
+      await new Promise(r => setTimeout(r, 10))
+    }
+    assert.ok(clientId)
+
+    await rpc('session/prompt', {
+      request: {
+        sessionId: 's-app',
+        requestId: 'req-app-1',
+        content: [{ type: 'text', text: 'run' }],
+      },
+    })
+
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      const sess = host.state.sessions.get('s-app')
+      if (sess?.events.some(e => e.type === 'approval/decided')) break
+      await new Promise(r => setTimeout(r, 20))
+    }
+    evAc.abort()
+    await evLoop.catch(() => {})
+
+    const sess = host.state.sessions.get('s-app')
+    const asked = sess?.events.find(e => e.type === 'approval/asked')
+    const decided = sess?.events.find(e => e.type === 'approval/decided')
+    assert.ok(asked, 'Expected approval/asked event to be emitted')
+    assert.ok(typeof asked.data?.id === 'string' && asked.data.id.length > 0, 'approval/asked must populate data.id')
+    assert.ok(decided, 'Expected approval/decided event to be emitted')
+    assert.equal(decided.data?.id, asked.data.id, 'approval/decided data.id must match approval/asked data.id')
+    assert.equal(decided.data?.outcome, 'allowed-once', 'approval/decided must populate data.outcome')
+  } finally {
+    await host.close()
   }
 })

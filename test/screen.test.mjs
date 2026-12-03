@@ -10,10 +10,12 @@ import {
   clampSplitRatio,
   computeVerticalPaneWidths,
   computeHorizontalPaneHeights,
+  formatPaneHeaderText,
 } from '../src/ui/screen.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
+import { SPIN_FRAMES } from '../src/ui/spin.mjs'
 
 const fakeStream = (columns, rows) => {
   const chunks = []
@@ -121,14 +123,21 @@ test('single-pane draw keeps every row within the terminal width', () => {
   }
 })
 
-test('two panes draw a separator and a status row', () => {
+test('two panes draw a separator and ignore legacy status while rendering explicit footer', () => {
   const { screen, stream } = screenOf(60, 10)
   screen.drawPanes({
     panes: [{ lines: ['left'], status: 'L' }, { lines: ['right'], status: 'R' }],
-    input: '', status: 'BOTTOM',
+    input: '', status: 'LEGACY_BOTTOM',
   })
   assert.ok(stream.text.includes('\u2502'), 'vertical separator between panes')
-  assert.ok(stream.text.includes('BOTTOM'), 'the assembled status wins over the per-pane one')
+  assert.equal(stream.text.includes('LEGACY_BOTTOM'), false, 'legacy frame.status is ignored')
+
+  const withFooter = screenOf(60, 10)
+  withFooter.screen.drawPanes({
+    panes: [{ lines: ['left'] }, { lines: ['right'] }],
+    input: '', footer: 'FOOTER_TEXT',
+  })
+  assert.ok(withFooter.stream.text.includes('FOOTER_TEXT'), 'explicit frame.footer renders on bottom row')
 })
 
 test('an empty pane list still draws something', () => {
@@ -151,7 +160,7 @@ test('a side panel is spliced beside the visible rows, not the line list', () =>
   assert.ok(rows[0].includes('HEAD'), JSON.stringify(rows[0]))
   assert.ok(rows[0].includes('\u2502'), 'a rule separates body and panel')
   // The panel is pinned to the top of the viewport while the body shows the tail.
-  const bodyRows = 10 - 3
+  const bodyRows = 10 - 2
   const firstVisible = rows[0].match(/row(\d+)/)
   assert.ok(firstVisible, 'a transcript row is visible: ' + JSON.stringify(rows[0]))
   assert.equal(Number(firstVisible[1]), 100 - bodyRows, 'the window is anchored at the bottom')
@@ -490,7 +499,16 @@ test('outerBorder draws full-viewport rounded frame across draw, drawPanes, draw
     }
     const cursorMatch = /\x1b\[(\d+);(\d+)H\x1b\[\?25h$/u.exec(stream.text)
     assert.ok(cursorMatch)
-    // Cursor shifted inside border (+1 row, +1 col): row 14 (status=15, bottomBorder=16), col = 4 ('❯ ' + 'a' + 1 + 1 border)
+    // Cursor shifted inside border (+1 row, +1 col): row 15 (no bottom status row, bottomBorder=16), col = 5 ('❯ ' + 'a' + 1 + 1 border)
+    assert.equal(Number(cursorMatch[1]), 15)
+    assert.equal(Number(cursorMatch[2]), 5)
+  }
+
+  // With explicit footer, cursor moves up 1 row to row 14
+  {
+    const { screen, stream } = screenOf(60, 16)
+    screen.draw(['hello'], { outerBorder: true, input: 'abc', cursor: 1, footer: 'FOOTER', palette: fullPal })
+    const cursorMatch = /\x1b\[(\d+);(\d+)H\x1b\[\?25h$/u.exec(stream.text)
     assert.equal(Number(cursorMatch[1]), 14)
     assert.equal(Number(cursorMatch[2]), 5)
   }
@@ -618,4 +636,87 @@ test('entering pushes the kitty keyboard protocol and leaving pops it', () => {
   stream.clear()
   screen.exit()
   assert.ok(stream.text.includes('\u001b[<u'), 'pop on exit')
+})
+
+test('topBarLines decouple from outerBorder, offset layoutMetrics.bodyStartRow, and clamp on short terminals', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  for (const outerBorder of [false, true]) {
+    for (const mode of ['draw', 'drawPanes', 'drawStacked']) {
+      const { screen, stream } = screenOf(70, 14)
+      const frame = {
+        outerBorder,
+        outerTitle: 'dsh-trail',
+        outerBadge: 'static-badge',
+        topBarLines: ['TOP-ROW-1', 'TOP-ROW-2'],
+        ruleLabel: '运行中 · 1.0s',
+        ruleLabelRole: 'warning',
+        ruleRight: '^B 分屏',
+        input: 'line1\nline2',
+        cursor: 2, // row 0 of multiline input
+        palette: pal,
+      }
+      if (mode === 'draw') screen.draw(['body-msg'], frame)
+      else if (mode === 'drawPanes') screen.drawPanes({ ...frame, panes: [{ sessionId: 's1', title: 'P1', lines: ['L'] }, { sessionId: 's2', title: 'P2', lines: ['R'] }] })
+      else screen.drawPanes({ ...frame, orientation: 'horizontal', panes: [{ sessionId: 's1', title: 'P1', lines: ['T'] }, { sessionId: 's2', title: 'P2', lines: ['B'] }] })
+
+      const rowOff = outerBorder ? 1 : 0
+      assert.equal(screen.layoutMetrics.topBarRows, 2)
+      assert.equal(screen.layoutMetrics.bodyStartRow, rowOff + 3)
+
+      const plainRows = stripAnsi(stream.text.replace(/\x1b\[\d+;\d+H\x1b\[\?25h$/u, '')).split('\r\n')
+      assert.equal(plainRows.length, 14, `${mode} outer=${outerBorder} fills 14 rows`)
+      assert.ok(plainRows[rowOff].includes('TOP-ROW-1'))
+      assert.ok(plainRows[rowOff + 1].includes('TOP-ROW-2'))
+      assert.ok(stream.text.includes('运行中 · 1.0s'))
+      assert.ok(stream.text.includes('^B 分屏'))
+
+      const cursorMatch = /\x1b\[(\d+);(\d+)H\x1b\[\?25h$/u.exec(stream.text)
+      // Multiline input (2 lines): firstInputRow = rowOff + innerRows - 0 - 1 = (14 - rowOff*2) + rowOff - 1 = 13 - rowOff
+      assert.equal(Number(cursorMatch[1]), outerBorder ? 12 : 13)
+    }
+  }
+
+  // Short 6-row terminal with 2 topBarLines + toast + multiline input never overflows 6 rows
+  const short = screenOf(40, 6)
+  short.screen.draw(['msg'], {
+    topBarLines: ['T1', 'T2'],
+    toast: 'saved',
+    input: 'a\nb',
+  })
+  const shortRows = short.stream.text.replace(/\x1b\[\d+;\d+H\x1b\[\?25h$/u, '').split('\r\n')
+  assert.ok(shortRows.length <= 6)
+})
+
+test('formatPaneHeaderText renders #shortSid, [焦点], running spinner, and right-aligned 空闲 · <elapsed>', () => {
+  const running = formatPaneHeaderText({ sessionId: 'session-alpha1111', title: '主任务', running: true, spin: 0 }, true, 40)
+  assert.ok(running.includes('#alpha111 · 主任务 [焦点]'))
+  assert.ok(running.endsWith(SPIN_FRAMES[0]))
+  assert.equal(visibleWidth(running), 40)
+
+  const idle = formatPaneHeaderText({ sessionId: 'session-beta2222', title: '副任务', running: false, elapsedMs: 3100 }, false, 40)
+  assert.ok(idle.includes('#beta2222 · 副任务'))
+  assert.ok(idle.endsWith('空闲 · 3.1s'))
+  assert.equal(visibleWidth(idle), 40)
+
+  // Narrow header clips title gracefully while keeping focus and status
+  const tight = formatPaneHeaderText({ sessionId: 'session-12345678', title: '非常长的中文窗格名称', running: false, elapsedMs: 1200 }, true, 22)
+  assert.ok(visibleWidth(tight) <= 22)
+  assert.ok(tight.includes('[焦点]'))
+})
+
+test('renderComposer preserves pre-styled SGR in ruleLabel and caps width with outerBorder', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const { screen, stream } = screenOf(50, 10)
+  screen.draw(['msg'], {
+    outerBorder: true,
+    ruleLabel: `\x1b[33m${SPIN_FRAMES[0]} 运行中\x1b[0m`,
+    ruleRight: '⇧⏎ 换行 · ^B 分屏',
+    input: '',
+    palette: pal,
+  })
+  assert.ok(stream.text.includes(`\x1b[33m${SPIN_FRAMES[0]} 运行中`))
+  const plainRows = stripAnsi(stream.text.replace(/\x1b\[\d+;\d+H\x1b\[\?25h$/u, '')).split('\r\n')
+  for (const r of plainRows) {
+    assert.ok(visibleWidth(r) <= 50)
+  }
 })

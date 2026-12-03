@@ -514,6 +514,6 @@ export const MASCOT_POSES = Object.freeze({
     cat: GEMINI_CAT_DUO_SPRITE,
     compact: COMPACT_CAT_SPRITE,
     combined: MASCOT_DUO_SCENE_SPRITE,
-    caption: '鲸鱼娘 ♥ 哈基米 贴贴互动中',
+    caption: '鲸鱼娘 \u2665\uFE0E 哈基米 贴贴互动中',
   }),
 })

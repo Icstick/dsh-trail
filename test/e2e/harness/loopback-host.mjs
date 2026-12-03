@@ -384,7 +384,7 @@ export async function createLoopbackHost(options = {}) {
             event: {
               type: 'approval/asked',
               data: {
-                eventId: queued.eventId,
+                id: queued.eventId,
                 toolName: queued.request?.toolName ?? 'tool',
                 reason: queued.request?.reason ?? '',
               },
@@ -408,11 +408,14 @@ export async function createLoopbackHost(options = {}) {
           return
         }
         if (queued.event.startsWith('approval/')) {
+          const outcome = (pendingDecision && typeof pendingDecision === 'object' && typeof pendingDecision.outcome === 'string')
+            ? pendingDecision.outcome
+            : (typeof pendingDecision === 'string' ? pendingDecision : (pendingDecision?.decision ?? pendingDecision))
           emitSessionFrame(session.sessionId, {
             type: 'event',
             event: {
               type: 'approval/decided',
-              data: { eventId: queued.eventId, decision: pendingDecision },
+              data: { id: queued.eventId, outcome },
             },
           })
         }

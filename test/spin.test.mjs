@@ -4,6 +4,8 @@ import { SPIN_FRAMES, SPIN_PERIOD_MS, spinPhase, spinGlyph } from '../src/ui/spi
 import { visibleWidth } from '../src/ui/width.mjs'
 
 test('every spinner frame is one cell wide', () => {
+  assert.equal(SPIN_FRAMES.length, 10)
+  assert.equal(SPIN_PERIOD_MS, 800)
   for (const frame of SPIN_FRAMES) assert.equal(visibleWidth(frame), 1, frame)
 })
 

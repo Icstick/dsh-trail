@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runCommand, formatNoteError, notifyNote, extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks } from '../src/ui/commands-run.mjs'
+import { buildUnits } from '../src/ui/view.mjs'
 import { createDetails, CATEGORIES } from '../src/ui/detail.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 
@@ -1225,4 +1226,211 @@ test('regression F8-4: extractStreamingCodeBlocks and /copy align with multi-ent
   ctx.ui.selectedCodeBlock = { unitId: 'stream', blockIndex: 2 }
   await runCommand('/copy', ctx)
   assert.deepEqual(copied, ['print(2)', 'print(2)', 'print(2)'])
+})
+
+test('/layout, /style, /events, and /help live appearance commands validate args, open pickers, and update state', async () => {
+  const { ctx } = setup()
+  const toasts = []
+  ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
+
+  let curLayout = 'C'
+  let curStyle = 2
+  let curId = true
+  let curBranch = true
+  let curSpark = true
+
+  ctx.getStatusBarLayout = () => curLayout
+  ctx.setStatusBarLayout = val => {
+    curLayout = val === 'B' ? 'B' : 'C'
+    return curLayout
+  }
+  ctx.getProcessStyle = () => curStyle
+  ctx.setProcessStyle = val => {
+    curStyle = [1, 2, 3].includes(val) ? val : 2
+    return curStyle
+  }
+  ctx.getShowSessionId = () => curId
+  ctx.setShowSessionId = v => {
+    curId = typeof v === 'boolean' ? v : !curId
+    return curId
+  }
+  ctx.getShowBranch = () => curBranch
+  ctx.setShowBranch = v => {
+    curBranch = typeof v === 'boolean' ? v : !curBranch
+    return curBranch
+  }
+  ctx.getShowSparkline = () => curSpark
+  ctx.setShowSparkline = v => {
+    curSpark = typeof v === 'boolean' ? v : !curSpark
+    return curSpark
+  }
+
+  // /help documents /layout and /style
+  assert.equal(await runCommand('/help', ctx), true)
+  const helpLabels = ctx.ui.list.rows.map(r => r.label).join('\n')
+  assert.match(helpLabels, /\/layout/)
+  assert.match(helpLabels, /\/style/)
+  ctx.ui.list = null
+
+  // Direct /layout variants and aliases
+  assert.equal(await runCommand('/layout B', ctx), true)
+  assert.equal(curLayout, 'B')
+  assert.equal(toasts.at(-1).opts.level, 'success')
+
+  assert.equal(await runCommand('/layout split-anchor', ctx), true)
+  assert.equal(curLayout, 'C')
+
+  assert.equal(await runCommand('/layout top-double', ctx), true)
+  assert.equal(curLayout, 'B')
+
+  assert.equal(await runCommand('/layout id off', ctx), true)
+  assert.equal(curId, false)
+  assert.equal(await runCommand('/layout id', ctx), true)
+  assert.equal(curId, true)
+  assert.equal(await runCommand('/layout branch off', ctx), true)
+  assert.equal(curBranch, false)
+  assert.equal(await runCommand('/layout spark off', ctx), true)
+  assert.equal(curSpark, false)
+  assert.equal(await runCommand('/layout spark on', ctx), true)
+  assert.equal(curSpark, true)
+
+  // Invalid /layout args warn without mutating state
+  assert.equal(await runCommand('/layout bogus', ctx), true)
+  assert.equal(curLayout, 'B')
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+  assert.equal(await runCommand('/layout id maybe', ctx), true)
+  assert.equal(curId, true)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+
+  // Bare /layout opens interactive picker
+  assert.equal(await runCommand('/layout', ctx), true)
+  assert.ok(ctx.ui.list)
+  assert.equal(ctx.ui.list.rows.length, 5)
+  ctx.ui.list.rows[0].onEnter() // switch back to C
+  assert.equal(curLayout, 'C')
+  assert.equal(ctx.ui.list, null)
+
+  // Direct /style and /events variants + aliases
+  assert.equal(await runCommand('/style 1', ctx), true)
+  assert.equal(curStyle, 1)
+  assert.equal(toasts.at(-1).opts.level, 'success')
+
+  assert.equal(await runCommand('/events 3', ctx), true)
+  assert.equal(curStyle, 3)
+
+  assert.equal(await runCommand('/style rail', ctx), true)
+  assert.equal(curStyle, 1)
+  assert.equal(await runCommand('/style tree', ctx), true)
+  assert.equal(curStyle, 2)
+  assert.equal(await runCommand('/events pill', ctx), true)
+  assert.equal(curStyle, 3)
+
+  // Invalid /style / /events args warn without mutating state
+  assert.equal(await runCommand('/style bogus', ctx), true)
+  assert.equal(curStyle, 3)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+  assert.equal(await runCommand('/events 9', ctx), true)
+  assert.equal(curStyle, 3)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+
+  // Bare /style opens interactive picker
+  assert.equal(await runCommand('/style', ctx), true)
+  assert.ok(ctx.ui.list)
+  assert.equal(ctx.ui.list.rows.length, 3)
+  ctx.ui.list.rows[1].onEnter() // select style 2
+  assert.equal(curStyle, 2)
+  assert.equal(ctx.ui.list, null)
+})
+
+test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles Style 2 member IDs', async () => {
+  const { ctx } = setup()
+  let curStyle = 1
+  ctx.getProcessStyle = () => curStyle
+  ctx.ui.folded = new Set()
+  ctx.state.events = [
+    { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
+    { seq: 2, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },
+    { seq: 3, type: 'tool/call', time: 1200, data: { callId: 'c2', name: 'read_file', arguments: { path: 'b.mjs' } } },
+    { seq: 4, type: 'tool/result', time: 1300, data: { message: { toolCallId: 'c2', content: [{ type: 'text', text: 'ok2' }] } } },
+  ]
+
+  // Style 1: /fold targets the last Style 1 unit ('e3')
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(ctx.ui.folded.has('e3'), true)
+  assert.match(ctx.extra.note, /已折叠最后一条（e3）/)
+
+  // Switch to Style 2: group 'e1' stays collapsed; /fold clears 'e3' fold override and expands canonical group 'e1', then collapses it back
+  curStyle = 2
+  assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, true)
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(ctx.ui.folded.has('e3'), false)
+  assert.equal(ctx.ui.folded.has('e1'), true)
+  assert.match(ctx.extra.note, /已展开最后一条（e1）/)
+
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(ctx.ui.folded.size, 0)
+  assert.match(ctx.extra.note, /已折叠最后一条（e1）/)
+
+  // Style 3: /fold targets the last Style 3 unit ('e3')
+  curStyle = 3
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(ctx.ui.folded.has('e3'), true)
+  assert.match(ctx.extra.note, /已折叠最后一条（e3）/)
+})
+
+test('/fold toast polarity matches visual collapsed/expanded state on settled Style 2 process groups', async () => {
+  const { ctx } = setup()
+  ctx.getProcessStyle = () => 2
+  ctx.ui.folded = new Set()
+  ctx.state.events = [
+    { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
+    { seq: 2, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },
+    { seq: 3, type: 'tool/call', time: 1200, data: { callId: 'c2', name: 'read_file', arguments: { path: 'b.mjs' } } },
+    { seq: 4, type: 'tool/result', time: 1300, data: { message: { toolCallId: 'c2', content: [{ type: 'text', text: 'ok2' }] } } },
+  ]
+
+  // Initially settled Style 2 group is auto-collapsed
+  assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, true)
+
+  // First /fold expands the settled Style 2 group -> toast must report 已展开
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(ctx.ui.folded.has('e1'), true)
+  assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, false)
+  assert.match(ctx.extra.note, /已展开最后一条（e1）/)
+
+  // Second /fold collapses it back -> toast must report 已折叠
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(ctx.ui.folded.size, 0)
+  assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, true)
+  assert.match(ctx.extra.note, /已折叠最后一条（e1）/)
+
+  // Anchored member ID 'e3' expands canonical group 'e1' -> toast reports 已展开选中的那条（e1）
+  ctx.ui.anchor = 'e3'
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, false)
+  assert.match(ctx.extra.note, /已展开选中的那条（e1）/)
+
+  assert.equal(await runCommand('/fold', ctx), true)
+  assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, true)
+  assert.match(ctx.extra.note, /已折叠选中的那条（e1）/)
+})
+
+test('regression BUG-T3-5: /copy and /copy code match anchored events lacking numeric seq (e0, e1)', async () => {
+  const { ctx } = setup()
+  const copied = []
+  ctx.copy = value => {
+    copied.push(value)
+    return { ok: true, channel: 'osc52', bytes: Buffer.byteLength(value) }
+  }
+  ctx.state.events = [
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'First no-seq\n```js\nconst first = 1\n```' }] } } },
+    { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Second seq=2\n```js\nconst second = 2\n```' }] } } },
+  ]
+  ctx.ui.anchor = 'e0'
+
+  assert.equal(await runCommand('/copy', ctx), true)
+  assert.equal(copied[0], 'First no-seq\n```js\nconst first = 1\n```')
+
+  assert.equal(await runCommand('/copy code', ctx), true)
+  assert.equal(copied[1], 'const first = 1')
 })

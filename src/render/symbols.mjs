@@ -18,3 +18,10 @@ export const S = {
 
 // Exported separately from S so every entry in S keeps its U+FE0E text selector.
 export const HOURGLASS = '\u29D7'
+export const CHECK = '\u2713'
+export const RAIL = '\u258f'
+export const THIN_RAIL = '\u2502'
+export const CARET_OPEN = '\u25be'
+export const CARET_CLOSED = '\u25b8'
+export const TREE_BRANCH = '\u251c\u2500'
+export const TREE_LAST = '\u2570\u2500'

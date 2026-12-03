@@ -7,6 +7,8 @@ import process from 'node:process'
 import { LEVELS } from './detail.mjs'
 import { tokenizeKeys, normalizeKey } from './keymap.mjs'
 import { applyCompletion, longestCommonPrefix } from './commands.mjs'
+import { findToggleTarget, toggleThinkingFold, toggleUnitFold } from './view.mjs'
+import { normalizeProcessStyle } from '../config.mjs'
 
 const INCOMPLETE_CSI_OR_SS3_RE = /(?:\x1b\[[0-9:;<=>?]*[ -/]*|\x1bO)$/u
 const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
@@ -145,6 +147,7 @@ export function attachKeys(ctx, input = process.stdin) {
             layout.extra = layout.panes[layout.focus].extra
             ui.input = ''
             ui.cursor = 0
+            ui.anchor = null
             ui.selectedCodeBlock = null
             if (ui.search && layout.panes[layout.focus]?.sessionId !== ui.search.sessionId) {
               ui.search = null
@@ -157,6 +160,34 @@ export function attachKeys(ctx, input = process.stdin) {
         continue
       }
       if (global?.action === 'tools:cycle-level') {
+        const activeProcessStyle = normalizeProcessStyle(
+          typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : config?.processStyle,
+        )
+        const target = findToggleTarget(layout.state, {
+          anchor: ui.anchor,
+          details: details.values,
+          processStyle: activeProcessStyle,
+        })
+        if (target?.kind === 'process') {
+          if (!ui.folded) ui.folded = new Set()
+          const res = toggleUnitFold(ui.folded, layout.state, target.id, {
+            details: details.values,
+            processStyle: activeProcessStyle,
+          })
+          showNote('已切换步骤组折叠（' + res.id + '）', 'info')
+          scheduleRedraw()
+          continue
+        }
+        if (target?.kind === 'thinking') {
+          if (!ui.folded) ui.folded = new Set()
+          toggleThinkingFold(ui.folded, layout.state, target.id, {
+            details: details.values,
+            processStyle: activeProcessStyle,
+          })
+          showNote('已切换思考块展开/收起', 'info')
+          scheduleRedraw()
+          continue
+        }
         const levels = LEVELS.toolCall
         const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
         details.set('toolCall', next)

@@ -5,6 +5,7 @@ import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
 import { renderHomeBanner } from '../ui/ascii-art.mjs'
 import { ART_PACK_OPTIONS, artPackOf, normalizeArtPack } from '../ui/art-pack.mjs'
+import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
 
 export const THEME_OPTIONS = [
   { id: 'midnight', label: 'midnight', desc: '深蓝（默认）' },
@@ -19,6 +20,17 @@ export const SYSTEM_DETAIL_OPTIONS = [
   { id: 'collapsed', label: 'collapsed', desc: '折叠为单行' },
   { id: 'hidden', label: 'hidden', desc: '隐藏后台注入消息' },
   { id: 'full', label: 'full', desc: '完整展开' },
+]
+
+export const STATUS_BAR_LAYOUT_OPTIONS = [
+  { id: 'C', label: 'C · 单行静态顶栏', desc: '上身份 + 下分割线瞬态（默认）' },
+  { id: 'B', label: 'B · 双层工作台顶栏', desc: '双行状态、任务计数与配额条' },
+]
+
+export const PROCESS_STYLE_OPTIONS = [
+  { id: 1, label: '1 · 统一左轨状态槽', desc: '2 列状态槽 + 连续左轨' },
+  { id: 2, label: '2 · 聚合步骤树', desc: '可折叠分组 + 内联 Diff（默认）' },
+  { id: 3, label: '3 · 语义微胶囊列', desc: '着色锚点（basic16/NO_COLOR 降级为 [TAG]）' },
 ]
 
 const activeThemeName = config => {
@@ -43,6 +55,8 @@ export function buildMenuPage(menuId, ctx) {
   const workspaces = Array.isArray(connStatus?.workspaces) ? connStatus.workspaces : []
   const themeNow = activeThemeName(config)
   const artPackNow = normalizeArtPack(config?.artPack)
+  const layoutNow = normalizeStatusBarLayout(config?.statusBarLayout)
+  const processStyleNow = normalizeProcessStyle(config?.processStyle)
   const systemDetailNow = config?.details?.system ?? 'collapsed'
 
   if (menuId === 'root') {
@@ -495,6 +509,20 @@ export function buildMenuPage(menuId, ctx) {
           description: 'default / engineering / atelier',
         },
         {
+          id: 'pref-status-bar-layout',
+          label: '顶栏布局',
+          submenu: 'prefs-layout',
+          badge: layoutNow + ' ▸',
+          description: 'C 单行静态身份 / B 双层工作台',
+        },
+        {
+          id: 'pref-process-style',
+          label: '过程事件风格',
+          submenu: 'prefs-process-style',
+          badge: processStyleNow + ' ▸',
+          description: '1 左轨 / 2 聚合树（默认）/ 3 微胶囊',
+        },
+        {
           id: 'pref-system-detail',
           label: '后台消息显示',
           submenu: 'prefs-system-detail',
@@ -542,6 +570,27 @@ export function buildMenuPage(menuId, ctx) {
           badge: config?.outerBorder === false ? '关' : '开',
           description: '终端外围圆角边框',
           action: { type: 'toggle-pref', key: 'outerBorder' },
+        },
+        {
+          id: 'pref-show-session-id',
+          label: '顶栏显示会话短 #ID',
+          badge: config?.showSessionId === false ? '关' : '开',
+          description: '控制顶栏是否显示短会话 ID',
+          action: { type: 'toggle-pref', key: 'showSessionId' },
+        },
+        {
+          id: 'pref-show-branch',
+          label: '顶栏显示目录与分支',
+          badge: config?.showBranch === false ? '关' : '开',
+          description: '控制顶栏是否显示工作目录与 Git 分支',
+          action: { type: 'toggle-pref', key: 'showBranch' },
+        },
+        {
+          id: 'pref-show-sparkline',
+          label: '显示速率盲文微图',
+          badge: config?.showSparkline === false ? '关' : '开',
+          description: '在运行遥测旁显示输出速率走势',
+          action: { type: 'toggle-pref', key: 'showSparkline' },
         },
         {
           id: 'pref-ascii-art',
@@ -619,6 +668,48 @@ export function buildMenuPage(menuId, ctx) {
           badge: artPackNow === opt.id ? '当前' : '',
           description: opt.desc,
           action: { type: 'set-art-pack', value: opt.id },
+        })),
+        {
+          id: 'back',
+          label: '◂ 返回',
+          action: { type: 'back' },
+        },
+      ],
+    }
+  }
+
+  if (menuId === 'prefs-layout') {
+    return {
+      id: 'prefs-layout',
+      title: '顶栏布局',
+      items: [
+        ...STATUS_BAR_LAYOUT_OPTIONS.map(opt => ({
+          id: 'layout-' + opt.id,
+          label: (layoutNow === opt.id ? '✓ ' : '  ') + opt.label,
+          badge: layoutNow === opt.id ? '当前' : '',
+          description: opt.desc,
+          action: { type: 'set-status-bar-layout', value: opt.id },
+        })),
+        {
+          id: 'back',
+          label: '◂ 返回',
+          action: { type: 'back' },
+        },
+      ],
+    }
+  }
+
+  if (menuId === 'prefs-process-style') {
+    return {
+      id: 'prefs-process-style',
+      title: '过程事件风格',
+      items: [
+        ...PROCESS_STYLE_OPTIONS.map(opt => ({
+          id: 'process-style-' + opt.id,
+          label: (processStyleNow === opt.id ? '✓ ' : '  ') + opt.label,
+          badge: processStyleNow === opt.id ? '当前' : '',
+          description: opt.desc,
+          action: { type: 'set-process-style', value: opt.id },
         })),
         {
           id: 'back',

@@ -1,6 +1,6 @@
 // Golden-frame verification across the 4 Doc 3 §8.2 target resolutions:
-//   1. 145x40 (wide: single pane + sidepanel + CJK table + borderless code block + collapsed obs + statusBar)
-//   2. 100x30 (normal split: 2 vertical panes + headers + │ padding + list-layer card + Toast pill)
+//   1. 145x40 (wide: single pane + sidepanel + CJK table + borderless code block + collapsed obs + Layout C top statusBar)
+//   2. 100x30 (normal split: global top statusBar + 2 vertical panes + headers + │ padding + list-layer card + Toast pill)
 //   3. 50x24  (narrow: CJK/ZWJ composer + compact completion + pending rounded card stacked above)
 //   4. 80x24  (empty-session centered CJK wordmark w/ bg exclusion + CJK/ZWJ cursor + list-layer alignment)
 // Note: home.mjs and picker.mjs 80x24 screens belong to M-TUI-5A (home.test.mjs / picker.test.mjs) and M-FINAL.
@@ -56,7 +56,7 @@ const assertFrameBounds = (rawText, columns, rows, label) => {
   return { frameRows, plainRows: frameRows.map(stripAnsi) }
 }
 
-test('Golden Frame 1 (145x40 wide): sidepanel + CJK table + borderless code block + collapsed obs + segmented statusBar', () => {
+test('Golden Frame 1 (145x40 wide): sidepanel + CJK table + borderless code block + collapsed obs + Layout C top statusBar', () => {
   const state = createSessionState()
   state.ingest({
     type: 'snapshot',
@@ -159,15 +159,21 @@ test('Golden Frame 1 (145x40 wide): sidepanel + CJK table + borderless code bloc
   assert.ok(joined.includes('#987654'))
   assert.equal(joined.includes('\u258e \u276f [acp:observation'), false)
 
-  // Segmented statusBar (omits 已连接 & 更多历史). Identity is the preset, not the
-  // session id — the id is a row in a database, and it only shows when no preset
-  // is set (see the narrow-bar case in responsive.test.mjs).
-  const statusPlain = plainRows[plainRows.length - 1]
-  assert.ok(statusPlain.includes('engineer'))
-  assert.equal(statusPlain.includes('wide1450'), false)
-  assert.ok(statusPlain.includes('ctx 33%'))
-  assert.equal(statusPlain.includes('已连接'), false)
-  assert.equal(statusPlain.includes('更多历史'), false)
+  // Layout C top statusBar at row 0 (omits 已连接 & 更多历史) + bottom divider & composer input (0 bottom status row).
+  const topPlain = plainRows[0]
+  assert.ok(topPlain.includes('\u25cf'))
+  assert.ok(topPlain.includes('架构评审'))
+  assert.ok(topPlain.includes('#wide1450'))
+  assert.ok(topPlain.includes('engineer'))
+  assert.ok(topPlain.includes('gpt-5'))
+  assert.ok(topPlain.includes('ctx 33%'))
+  assert.equal(topPlain.includes('已连接'), false)
+  assert.equal(topPlain.includes('更多历史'), false)
+
+  const dividerPlain = plainRows[plainRows.length - 2]
+  assert.ok(dividerPlain.startsWith('\u2500'), 'composer divider sits on second-to-last row')
+  assert.ok(dividerPlain.includes('^O 折叠'), 'bottom divider carries compact keyhints')
+  assert.ok(plainRows[plainRows.length - 1].startsWith('\u276f '), 'last row is composer input (no bottom status bar)')
 })
 
 test('Golden Frame 2 (100x30 split): dual panes + per-pane headers + │ padding + list-layer card + single-line Toast pill', () => {
@@ -221,20 +227,23 @@ test('Golden Frame 2 (100x30 split): dual panes + per-pane headers + │ padding
   const { plainRows } = assertFrameBounds(stream.text, 100, 30, '100x30')
   const joined = plainRows.join('\n')
 
-  // Per-pane headers + 1-col padding on divider
-  assert.ok(plainRows[0].includes('\u25cf alpha111 \u00b7 前端样式 [焦点]'))
-  assert.ok(plainRows[0].includes('\u25cb beta2222 \u00b7 后端连接'))
-  assert.ok(plainRows[0].includes(' \u2502 '))
+  // Global Layout C top status bar + per-pane headers with #ID & 1-col padding on divider
+  assert.ok(plainRows[0].includes('\u25cf 前端样式'))
+  assert.ok(plainRows[0].includes('#alpha111'))
+  assert.ok(plainRows[1].includes('\u25cf #alpha111 \u00b7 前端样式 [焦点]'))
+  assert.ok(plainRows[1].includes('\u25cb #beta2222 \u00b7 后端连接'))
+  assert.ok(plainRows[1].includes(' \u2502 '))
 
   // Modal list-layer uses rounded box
   assert.ok(joined.includes('\u256d\u2500 会话列表'))
   assert.ok(joined.includes('\u2570\u2500 ↑↓ 选'))
 
-  // Single-line toast pill appears above composer rule, statusBar stays intact at bottom
+  // Single-line toast pill appears above composer divider (with 队列 2), followed by composer input
   const toastRowIdx = plainRows.findIndex(r => r.includes('\u2713 已复制 64B'))
   assert.ok(toastRowIdx >= 0, 'single-line toast rendered')
   assert.ok(plainRows[toastRowIdx + 1].startsWith('\u2500'), 'composer rule follows single-line toast')
-  assert.ok(plainRows[plainRows.length - 1].includes('队列 2'))
+  assert.ok(plainRows[toastRowIdx + 1].includes('队列 2'), 'composer divider displays queue size')
+  assert.ok(plainRows[plainRows.length - 1].startsWith('\u276f '), 'composer input occupies bottom row')
 
   toast.dispose()
 })

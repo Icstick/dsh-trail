@@ -3,6 +3,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPane } from '../src/ui/pane.mjs'
+import { runSessionCommand } from '../src/ui/cmd-session.mjs'
+import { createSessionState } from '../src/session/store.mjs'
+import { Screen } from '../src/ui/screen.mjs'
+import { createScreenView } from '../src/ui/session-screen.mjs'
+import { createKeymap } from '../src/ui/keymap.mjs'
+import { createDetails } from '../src/ui/detail.mjs'
+import { createTheme } from '../src/ui/theme.mjs'
+import { createLayers } from '../src/ui/layers.mjs'
 
 const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve)) }
 
@@ -220,4 +228,191 @@ test('createPane tracks turn/stream timing with clock-skew guard and resets on r
   assert.equal(pane.extra.lastStreamRateCps, null)
   assert.equal(pane.extra.streamChars, 0)
   pane.stop()
+})
+
+test('refreshProjections triggers on incomplete snapshot and lifecycle events, throttles step/end, and guards against stop/retarget', async () => {
+  let tick = 10_000
+  const projCalls = []
+  let updates = 0
+  let resolveSlow = null
+  const pane = createPane({
+    sessionId: 's-proj',
+    follow: async function* (opts) {
+      await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+    },
+    wait: async () => {},
+    now: () => tick,
+    onUpdate: () => { updates += 1 },
+    rpc: async (method, args) => {
+      if (method === 'session/state') return { queue: [] }
+      if (method === 'session/projections') {
+        projCalls.push({ sessionId: args?.request?.sessionId, at: tick })
+        if (projCalls.length === 4) {
+          return new Promise(resolve => { resolveSlow = resolve })
+        }
+        return {
+          values: {
+            title: 'Proj #' + projCalls.length,
+            contextPressure: { projectedTokens: 1000, contextWindow: 100_000 },
+            modelSelection: { lastUsed: { model: 'deepseek-chat' } },
+          },
+        }
+      }
+      return {}
+    },
+  })
+  try {
+
+  // Snapshot with events and missing projections fires immediately
+  pane.ingest(snapshot())
+  await flush()
+  assert.equal(projCalls.length, 1)
+  assert.equal(pane.state.projections.title, 'Proj #1')
+
+  // Snapshot with both contextPressure and modelSelection present does NOT fire
+  pane.ingest({
+    type: 'snapshot',
+    header: { id: 's-proj' },
+    projections: {
+      values: {
+        title: 'Complete',
+        contextPressure: { projectedTokens: 10, contextWindow: 1000 },
+        modelSelection: { lastUsed: { model: 'm' } },
+      },
+    },
+    cursor: 5,
+    hasMore: false,
+    records: [{ event: { seq: 5, type: 'user/message', data: {} } }],
+  })
+  await flush()
+  assert.equal(projCalls.length, 1)
+
+  // step/end throttles within 1500ms and coalesces trailing timer
+  tick = 10_200
+  pane.ingest({ type: 'event', event: { seq: 6, type: 'step/end', data: {} } })
+  pane.ingest({ type: 'event', event: { seq: 7, type: 'step/end', data: {} } })
+  await flush()
+  assert.equal(projCalls.length, 1, 'step/end within 1500ms is throttled')
+
+  // turn/end fires immediately and cancels pending trailing step/end timer
+  tick = 10_400
+  pane.ingest({ type: 'event', event: { seq: 8, type: 'turn/end', data: {} } })
+  await flush()
+  assert.equal(projCalls.length, 2)
+
+  // step/end after >= 1500ms fires immediately
+  tick = 12_000
+  pane.ingest({ type: 'event', event: { seq: 9, type: 'step/end', data: {} } })
+  await flush()
+  assert.equal(projCalls.length, 3)
+
+  // In-flight RPC that resolves after retarget/stop must not mutate new state
+  const updatesBeforeSlow = updates
+  pane.refreshProjections({ immediate: true })
+  assert.equal(projCalls.length, 4)
+  pane.retarget('s-proj-2')
+  const newState = pane.state
+  const updatesAtRetarget = updates
+  resolveSlow?.({ values: { title: 'Stale Old Session' } })
+  await flush()
+  assert.equal(newState.projections, null)
+  assert.equal(updates, updatesAtRetarget)
+  assert.ok(updatesAtRetarget >= updatesBeforeSlow)
+
+  // Stopped pane ignores refreshProjections and RPC errors are swallowed silently
+  pane.stop()
+  const countAfterStop = projCalls.length
+  pane.refreshProjections({ immediate: true })
+  await flush()
+  assert.equal(projCalls.length, countAfterStop)
+  } finally {
+    pane.stop()
+  }
+})
+
+test('refreshProjections swallows RPC errors silently without setting error notes', async () => {
+  const pane = createPane({
+    sessionId: 's-proj-err',
+    follow: async function* () {},
+    rpc: async () => { throw new Error('network down') },
+  })
+  pane.ingest(snapshot())
+  await flush()
+  assert.equal(pane.extra.note, '')
+  assert.equal(pane.state.projections, null)
+  pane.stop()
+})
+
+test('/rename updates state.projections.title immediately before redraw', async () => {
+  const state = createSessionState()
+  state.ingest({ type: 'snapshot', header: { id: 's-ren' }, projections: { values: { title: 'Old' } }, cursor: 1, records: [] })
+  let titleAtRedraw = null
+  const handled = await runSessionCommand('/rename New Title', {
+    state,
+    sessionId: 's-ren',
+    rpc: async (method, args) => {
+      assert.equal(method, 'session/rename')
+      assert.equal(args.request.title, 'New Title')
+      return { title: 'New Title' }
+    },
+    ui: { input: '' },
+    notifyNote: () => {},
+    formatNoteError: p => p,
+    redraw: () => { titleAtRedraw = state.projections?.title },
+  })
+  assert.equal(handled, true)
+  assert.equal(titleAtRedraw, 'New Title')
+})
+
+test('createScreenView paneTitle reads unwrapped projections.title and currentCap tracks live theme capability', () => {
+  const titles = []
+  const chunks = []
+  const screen = new Screen({
+    columns: 100,
+    rows: 24,
+    write(t) { chunks.push(t); return true },
+  })
+  screen.setTitle = t => titles.push(t)
+
+  const state = createSessionState()
+  state.ingest({
+    type: 'snapshot',
+    header: { id: 's-view', title: '' },
+    projections: { values: { title: 'Initial Unwrapped' } },
+    cursor: 1,
+    records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }] } } }],
+  })
+  const pane = { sessionId: 's-view', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }
+  let activeTheme = createTheme('midnight', { capability: 'none' })
+
+  const view = createScreenView({
+    screen,
+    keymap: createKeymap(),
+    details: createDetails({}),
+    theme: activeTheme,
+    getTheme: () => activeTheme,
+    panes: [pane],
+    layers: createLayers(),
+    ui: { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: new Set(), anchor: null },
+    focus: () => 0,
+    split: () => false,
+    orientation: () => 'vertical',
+    prefix: () => false,
+    state: () => pane.state,
+    extra: () => pane.extra,
+  })
+
+  view.draw()
+  assert.equal(titles.at(-1), 'dsh-trail · Initial Unwrapped')
+  const monoOut = chunks.join('')
+  assert.equal(/\x1b\[38;2;/.test(monoOut), false, 'none capability emits no truecolor SGR')
+
+  // Live title update via mergeProjections + theme capability switch via getTheme
+  chunks.length = 0
+  state.mergeProjections({ title: 'Renamed Live' })
+  activeTheme = createTheme('catppuccin-mocha', { capability: 'truecolor' })
+  view.draw()
+  assert.equal(titles.at(-1), 'dsh-trail · Renamed Live')
+  const trueOut = chunks.join('')
+  assert.equal(/\x1b\[38;2;/.test(trueOut), true, 'currentCap picks up truecolor from updated getTheme()')
 })

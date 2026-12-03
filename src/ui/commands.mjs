@@ -13,6 +13,8 @@ export const COMMANDS = [
   { name: '/theme', description: '切换主题 [名称]' },
   { name: '/artpack', description: '视觉风格 [default|engineering|atelier]' },
   { name: '/border', description: '外边框 [on|off]' },
+  { name: '/layout', description: '顶栏布局 [B|C|id|branch|spark]' },
+  { name: '/style', description: '过程事件风格 [1|2|3]（/events）' },
   { name: '/model', description: '切换模型 [序号 | global <序号>]' },
   { name: '/rename', description: '重命名 <标题>' },
   { name: '/new', description: '新建会话 [工作区序号|目录]' },
@@ -154,6 +156,43 @@ export function completionFor(input, opts = {}) {
       .map(([name, description]) => ({ text: name, description, replace: '/border ' + name }))
   }
 
+  if (head === '/layout') {
+    if (parts.length === 2) {
+      const q = parts[1].toLowerCase()
+      return [
+        ['C', '上身份 + 下瞬态分流（默认）', '/layout C'],
+        ['B', '双层工作台顶栏', '/layout B'],
+        ['id', '显示会话短 #ID [on|off]', '/layout id '],
+        ['branch', '显示目录与 Git 分支 [on|off]', '/layout branch '],
+        ['spark', '显示盲文速率微图 [on|off]', '/layout spark '],
+      ]
+        .filter(([name]) => name.toLowerCase().startsWith(q))
+        .map(([name, description, replace]) => ({ text: name, description, replace }))
+    }
+    if (parts.length === 3 && ['id', 'sessionid', 'branch', 'spark', 'sparkline'].includes(parts[1].toLowerCase())) {
+      const sub = parts[1].toLowerCase()
+      const q = parts[2].toLowerCase()
+      return [
+        ['on', '开启'],
+        ['off', '关闭'],
+      ]
+        .filter(([name]) => name.startsWith(q))
+        .map(([name, description]) => ({ text: name, description, replace: '/layout ' + sub + ' ' + name }))
+    }
+    return []
+  }
+
+  if ((head === '/style' || head === '/events') && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    return [
+      ['2', '聚合步骤树（默认 · 折叠分组 + 内联 Diff）', 'tree'],
+      ['1', '统一左轨状态槽（2 列图标 + 连续左轨）', 'rail'],
+      ['3', '语义微胶囊列（THINK/READ/EDIT/JOB/AGENT）', 'pill'],
+    ]
+      .filter(([name, , alias]) => name.startsWith(q) || alias.startsWith(q))
+      .map(([name, description]) => ({ text: name, description, replace: head + ' ' + name }))
+  }
+
   if (head === '/split' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return SPLIT_SUBS
@@ -279,7 +318,7 @@ export function completionFor(input, opts = {}) {
       ['idle', '日常待机（默认）'],
       ['slacking', '摸鱼打盹 · Zzz'],
       ['working', '认真干活 · 星星能量'],
-      ['duo', '鲸鱼娘 ♥ 哈基米贴贴互动'],
+      ['duo', '鲸鱼娘 \u2665\uFE0E 哈基米贴贴互动'],
       ['list', '打开姿态选择列表'],
       ['preview', '弹窗预览当前/指定姿态'],
     ]

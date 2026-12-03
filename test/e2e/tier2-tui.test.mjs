@@ -9,6 +9,7 @@ import path from 'node:path'
 import { createLoopbackHost } from './harness/loopback-host.mjs'
 import { spawnTui } from './harness/tui-runner.mjs'
 import {
+  visibleWidth,
   stripAnsi,
   parseOsc52,
   assertSymbolSafety,
@@ -16,6 +17,9 @@ import {
   assertFrameBounds,
   assertJsonSchema,
 } from './harness/assertions.mjs'
+
+const RUNNING_TELEMETRY_RE = /[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f\u27f3]\s*(?:运行中|工具执行中)/
+const SIDEPANEL_LAST_RE = /last\s+(?:\d+(?:\.\d+)?s|\d+ms)/
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -109,26 +113,24 @@ test('F6-T1: missing or zero contextWindow falls back safely without NaN/Infinit
   // Force null contextPressure on second session snapshot
   host.state.sessions.get('s-f6-null').projections.contextPressure = null
 
-  const frameZero = await tui.waitForFrame(f => {
+  const frameZero = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('F6_ZERO_WINDOW') && joined.includes('tokens') && joined.includes('?')
-  })
-  assertFrameBounds(frameZero.raw, 130, 35, 'F6-T1-zero')
+  }, { label: 'F6-T1-zero' })
   const plainZero = frameZero.plainRows.join('\n')
   assert.equal(/\bNaN\b|Infinity/i.test(plainZero), false, 'must not render NaN/Infinity')
-  assert.equal(/\bctx\b/.test(plainZero), false, 'statusBar must omit ctx when contextWindow is 0')
+  assert.equal(/\bctx\b/.test(plainZero), false, 'top bar must omit ctx when contextWindow is 0')
   assert.match(plainZero, /tokens\s+\?/)
 
   // Switch to null-pressure session and verify identical safe fallback
   const off = await runSlash(tui, '/sessions Null Pressure')
   await tui.waitForText('会话 1 个', { fromOffset: off })
-  const offSwitch = tui.getOutput().length
+  const seqSwitch = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  const frameNull = await tui.waitForFrame(f => {
+  const frameNull = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('F6_NULL_PRESSURE') && joined.includes('tokens')
-  }, { fromOffset: offSwitch })
-  assertFrameBounds(frameNull.raw, 130, 35, 'F6-T1-null')
+  }, { fromSeq: seqSwitch, label: 'F6-T1-null' })
   const plainNull = frameNull.plainRows.join('\n')
   assert.equal(/\bNaN\b|Infinity/i.test(plainNull), false)
   assert.equal(/\bctx\b/.test(plainNull), false)
@@ -153,15 +155,15 @@ test('F6-T2: context overflow (>100%) shows critical high-watermark alert within
     ],
   })
 
-  const frame = await tui.waitForFrame(f => {
+  const frame = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('F6_OVERFLOW_BODY') && joined.includes('125%') && joined.includes('高水位')
-  })
-  assertFrameBounds(frame.raw, 130, 35, 'F6-T2-overflow')
+  }, { label: 'F6-T2-overflow' })
   const plain = frame.plainRows.join('\n')
-  assert.match(plain, /ctx 125%\s+[\u2593]+!/)
+  assert.match(frame.plainRows.slice(0, 3).join('\n'), /ctx\s*125%(?:\s*[\u2588\u2593\u2592\u2591]+)?!?/)
+  assert.match(plain, /[\u2593\u2591]+/)
   assert.match(plain, /125% !/)
-  assert.ok(plain.includes('160000 / 128000'))
+  assert.match(plain, /(?:160k|160000)\s*\/\s*(?:128k|128000)/)
   assert.ok(plain.includes('高水位'))
 })
 
@@ -195,33 +197,36 @@ test('F6-T3: narrow (52x24) and compact (40x24) breakpoints degrade context disp
     ],
   })
 
-  // At 52x24 (innerCols=50 -> narrow 44..59): keeps ctx 75% without bar glyphs
-  const frameNarrow = await tui.waitForFrame(f => f.plainRows.join('\n').includes('ctx 75%'))
-  assertFrameBounds(frameNarrow.raw, 52, 24, 'F6-T3-narrow-52')
-  const statusNarrow = frameNarrow.plainRows.find(r => r.includes('ctx 75%'))
+  // At 52x24 (innerCols=50 -> narrow): keeps 75% without bar glyphs
+  const frameNarrow = await tui.waitForScreenFrame(f => {
+    const joined = f.plainRows.join('\n')
+    return joined.includes('F6_BREAKPOINT_75') && /(?:ctx\s*)?75%/.test(joined)
+  }, { label: 'F6-T3-narrow-52' })
+  const statusNarrow = frameNarrow.plainRows.slice(0, 3).find(r => /(?:ctx\s*)?75%/.test(r))
   assert.ok(statusNarrow)
-  assert.equal(/[\u2593\u2591]/.test(statusNarrow), false, 'narrow statusBar must drop bar glyphs')
+  assert.equal(/[\u2588\u2593\u2591]/.test(statusNarrow), false, 'narrow top bar must drop bar glyphs')
 
-  // Resize to 40x24 (innerCols=38 -> compact <44): drops non-critical ctx 75%
-  const offCompact = tui.getOutput().length
+  // Resize to 40x24 (innerCols=38 -> compact <44): drops non-critical ctx label
+  const seqCompact = tui.getUpdateSeq()
   tui.resize(40, 24)
-  const frameCompact75 = await tui.waitForFrame(
-    f => f.plainRows.length <= 24 && !f.plainRows.join('\n').includes('ctx 75%'),
-    { fromOffset: offCompact },
+  const frameCompact75 = await tui.waitForScreenFrame(
+    f => f.plainRows.length <= 24
+      && f.plainRows.every(r => visibleWidth(r) <= 40)
+      && f.plainRows.join('\n').includes('F6_BREAKPOINT_75'),
+    { fromSeq: seqCompact, label: 'F6-T3-compact-40-75' },
   )
-  assertFrameBounds(frameCompact75.raw, 40, 24, 'F6-T3-compact-40-75')
-  assert.equal(frameCompact75.plainRows.join('\n').includes('ctx '), false)
+  assert.equal(/\bctx\s+\d+%/.test(frameCompact75.plainRows.join('\n')), false)
+  assert.equal(/[\u2588\u2593\u2591]{2,}/.test(frameCompact75.plainRows.slice(0, 3).join('\n')), false)
 
-  // Switch to 95% critical session at 40x24 -> retains ctx 95%!
+  // Switch to 95% critical session at 40x24 -> retains 95%!
   const offList = await runSlash(tui, '/sessions Ninety Five')
   await tui.waitForText('会话 1 个', { fromOffset: offList })
-  const off95 = tui.getOutput().length
+  const seq95 = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  const frameCompact95 = await tui.waitForFrame(
-    f => f.plainRows.join('\n').includes('ctx 95%!'),
-    { fromOffset: off95 },
+  await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('F6_BREAKPOINT_95') && /(?:ctx\s*)?95%!/.test(f.plainRows.join('\n')),
+    { fromSeq: seq95, label: 'F6-T3-compact-40-95' },
   )
-  assertFrameBounds(frameCompact95.raw, 40, 24, 'F6-T3-compact-40-95')
 })
 
 test('F6-T4: zero and stalled streaming omits 0c/s and NaN while liveTick updates elapsed time', async t => {
@@ -247,6 +252,7 @@ test('F6-T4: zero and stalled streaming omits 0c/s and NaN while liveTick update
   await tui.waitForText('trigger stall', { fromOffset: offPrompt })
 
   // Emit turn/start and assistant-stream start with zero text-delta chunks
+  const seqStream = tui.getUpdateSeq()
   host.emitSessionFrame('s-f6-stall', {
     type: 'event',
     event: { type: 'turn/start', data: { requestId: 'req-stall', prompt: 'trigger stall' } },
@@ -257,26 +263,24 @@ test('F6-T4: zero and stalled streaming omits 0c/s and NaN while liveTick update
   })
 
   // Wait >1s for liveTick redraw to display elapsed time while streamChars === 0
-  const frameZeroChunk = await tui.waitForFrame(f => {
+  const frameZeroChunk = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
-    return joined.includes('\u27f3 运行中') && /\d+\.\ds/.test(joined)
-  }, { timeoutMs: 5000 })
-  assertFrameBounds(frameZeroChunk.raw, 120, 35, 'F6-T4-zero-chunk')
+    return RUNNING_TELEMETRY_RE.test(joined) && /\d+\.\ds/.test(joined)
+  }, { fromSeq: seqStream, timeoutMs: 5000, label: 'F6-T4-zero-chunk' })
   const plainZero = frameZeroChunk.plainRows.join('\n')
   assert.equal(/\b0\s*c\/s\b/i.test(plainZero), false, 'must not show 0c/s before any delta')
   assert.equal(/\bNaN\b|Infinity/i.test(plainZero), false)
 
   // Now emit an initial delta and verify rate appears cleanly on subsequent tick
-  const offChunk = tui.getOutput().length
+  const seqChunk = tui.getUpdateSeq()
   host.emitSessionFrame('s-f6-stall', {
     type: 'assistant-stream',
     frame: { type: 'chunk', attemptId: 'att-stall', chunk: { type: 'text-delta', text: 'Streaming chunk payload for rate calculation.' } },
   })
-  const frameRate = await tui.waitForFrame(f => {
+  const frameRate = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
-    return joined.includes('Streaming chunk payload') && /\d+c\/s/.test(joined)
-  }, { fromOffset: offChunk, timeoutMs: 5000 })
-  assertFrameBounds(frameRate.raw, 120, 35, 'F6-T4-with-chunk')
+    return joined.includes('Streaming chunk payload') && /\d+\s*c\/s/.test(joined)
+  }, { fromSeq: seqChunk, timeoutMs: 5000, label: 'F6-T4-with-chunk' })
   assert.equal(/\bNaN\b|Infinity/i.test(frameRate.plainRows.join('\n')), false)
 })
 
@@ -303,28 +307,31 @@ test('F6-T5: post-turn duration is retained on wide screen and suppressed on nar
   })
 
   await tui.waitForText('F6_READY')
-  const offSend = tui.getOutput().length
+  const seqSend = tui.getUpdateSeq()
   tui.sendKeys('measure turn\r')
 
-  const frameWide = await tui.waitForFrame(f => {
+  const frameWide = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
-    return joined.includes('Stream completed cleanly.') && joined.includes('耗时 ')
-  }, { fromOffset: offSend })
-  assertFrameBounds(frameWide.raw, 130, 35, 'F6-T5-wide')
+    return joined.includes('Stream completed cleanly.')
+      && SIDEPANEL_LAST_RE.test(joined)
+      && !RUNNING_TELEMETRY_RE.test(joined)
+  }, { fromSeq: seqSend, label: 'F6-T5-wide' })
   const plainWide = frameWide.plainRows.join('\n')
-  assert.match(plainWide, /耗时 \d+/)
-  assert.match(plainWide, /last\s+\d+/)
+  assert.match(plainWide, SIDEPANEL_LAST_RE)
   assert.match(plainWide, /rate\s+\d+\s+c\/s/)
 
-  // Resize to narrow (52x24 -> innerCols=50): 耗时 is suppressed gracefully
-  const offResize = tui.getOutput().length
+  // Resize to narrow (52x24 -> innerCols=50): sidepanel last duration is suppressed gracefully
+  const seqResize = tui.getUpdateSeq()
   tui.resize(52, 24)
-  const frameNarrow = await tui.waitForFrame(
-    f => f.plainRows.length <= 24 && f.plainRows.join('\n').includes('ctx ') && !f.plainRows.join('\n').includes('耗时 '),
-    { fromOffset: offResize },
+  const frameNarrow = await tui.waitForScreenFrame(
+    f => f.plainRows.length <= 24
+      && f.plainRows.every(r => visibleWidth(r) <= 52)
+      && f.plainRows.join('\n').includes('Stream completed cleanly.')
+      && !f.plainRows.join('\n').includes('上下文'),
+    { fromSeq: seqResize, label: 'F6-T5-narrow' },
   )
-  assertFrameBounds(frameNarrow.raw, 52, 24, 'F6-T5-narrow')
   assert.equal(frameNarrow.plainRows.join('\n').includes('耗时 '), false)
+  assert.equal(frameNarrow.plainRows.join('\n').includes('last '), false)
 })
 
 test('F6-T6: negative projectedTokens is rejected safely without negative percentages', async t => {
@@ -345,19 +352,20 @@ test('F6-T6: negative projectedTokens is rejected safely without negative percen
     ],
   })
 
-  const frame100 = await tui.waitForFrame(f => f.plainRows.join('\n').includes('F6_NEGATIVE_TOKENS'))
-  assertFrameBounds(frame100.raw, 100, 30, 'F6-T6-100')
+  const frame100 = await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('F6_NEGATIVE_TOKENS'),
+    { label: 'F6-T6-100' },
+  )
   const plain100 = frame100.plainRows.join('\n')
   assert.equal(/\bctx\b/.test(plain100), false)
   assert.equal(/-\d+%/.test(plain100), false)
 
-  const offResize = tui.getOutput().length
+  const seqResize = tui.getUpdateSeq()
   tui.resize(130, 35)
-  const frame130 = await tui.waitForFrame(
+  const frame130 = await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('tokens') && f.plainRows.join('\n').includes('?'),
-    { fromOffset: offResize },
+    { fromSeq: seqResize, label: 'F6-T6-130' },
   )
-  assertFrameBounds(frame130.raw, 130, 35, 'F6-T6-130')
   const plain130 = frame130.plainRows.join('\n')
   assert.match(plain130, /tokens\s+\?/)
   assert.equal(/-\d+%/.test(plain130), false)
@@ -386,16 +394,15 @@ test('F7-T1: /find treats regex metacharacters literally without crashing', asyn
   const offFind = await runSlash(tui, '/find [0] + fn(a.*b)')
   await tui.waitForText('1 条命中', { fromOffset: offFind })
 
-  const offEsc = tui.getOutput().length
+  const seqEsc = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  const frame = await tui.waitForFrame(
+  const frame = await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
       return !joined.includes('1 条命中') && joined.includes('搜索 "[0] + fn(a.*b)" 1/1')
     },
-    { fromOffset: offEsc },
+    { fromSeq: seqEsc, label: 'F7-T1' },
   )
-  assertFrameBounds(frame.raw, 110, 30, 'F7-T1')
   assert.ok(frame.plainRows.join('\n').includes('arr[0] + fn(a.*b)'))
 })
 
@@ -423,21 +430,23 @@ test('F7-T2: bare /find shows usage when inactive and clears search when active'
   // Start active search, close popup with 1st Esc
   const offSearch = await runSlash(tui, '/find needle')
   await tui.waitForText('1 条命中', { fromOffset: offSearch })
-  const offEsc1 = tui.getOutput().length
+  const seqEsc1 = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return !joined.includes('1 条命中') && joined.includes('搜索 "needle" 1/1')
-  }, { fromOffset: offEsc1 })
+  }, { fromSeq: seqEsc1, label: 'F7-T2-esc1' })
 
   // Bare /find now clears active search highlight
-  const offClear = await runSlash(tui, '/find')
-  await tui.waitForText('已清除搜索高亮', { fromOffset: offClear })
-  const clearedFrame = await tui.waitForFrame(
-    f => !f.plainRows.join('\n').includes('搜索 "needle"'),
-    { fromOffset: offClear },
+  const seqClear = tui.getUpdateSeq()
+  await runSlash(tui, '/find')
+  await tui.waitForScreenFrame(
+    f => {
+      const joined = f.plainRows.join('\n')
+      return joined.includes('已清除搜索高亮') && !joined.includes('搜索 "needle"')
+    },
+    { fromSeq: seqClear, label: 'F7-T2-cleared' },
   )
-  assertFrameBounds(clearedFrame.raw, 100, 30, 'F7-T2-cleared')
 })
 
 test('F7-T3: /find miss clears prior active search state', async t => {
@@ -458,20 +467,22 @@ test('F7-T3: /find miss clears prior active search state', async t => {
   await tui.waitForText('alpha line content')
   const offHit = await runSlash(tui, '/find alpha')
   await tui.waitForText('1 条命中', { fromOffset: offHit })
-  const offEsc = tui.getOutput().length
+  const seqEsc = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return !joined.includes('1 条命中') && joined.includes('搜索 "alpha" 1/1')
-  }, { fromOffset: offEsc })
+  }, { fromSeq: seqEsc, label: 'F7-T3-esc' })
 
-  const offMiss = await runSlash(tui, '/find ZZZ_NO_MATCH_999')
-  await tui.waitForText('已加载记录里没找到 "ZZZ_NO_MATCH_999"', { fromOffset: offMiss })
-  const frameCleared = await tui.waitForFrame(
-    f => !f.plainRows.join('\n').includes('搜索 "'),
-    { fromOffset: offMiss },
+  const seqMiss = tui.getUpdateSeq()
+  await runSlash(tui, '/find ZZZ_NO_MATCH_999')
+  await tui.waitForScreenFrame(
+    f => {
+      const joined = f.plainRows.join('\n')
+      return joined.includes('已加载记录里没找到 "ZZZ_NO_MATCH_999"') && !joined.includes('搜索 "')
+    },
+    { fromSeq: seqMiss, label: 'F7-T3' },
   )
-  assertFrameBounds(frameCleared.raw, 100, 30, 'F7-T3')
 })
 
 test('F7-T4: two-step Esc dismissal, F3/--next/--prev navigation, and empty jump guard', async t => {
@@ -501,36 +512,45 @@ test('F7-T4: two-step Esc dismissal, F3/--next/--prev navigation, and empty jump
   await tui.waitForText('2 条命中', { fromOffset: offFind })
 
   // 1st Esc closes list card while keeping active search highlight (starts at 2/2)
-  const offEsc1 = tui.getOutput().length
+  const seqEsc1 = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  const frameAfterEsc1 = await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
       return !joined.includes('2 条命中') && joined.includes('搜索 "target" 2/2')
     },
-    { fromOffset: offEsc1 },
+    { fromSeq: seqEsc1, label: 'F7-T4-esc1' },
   )
-  assertFrameBounds(frameAfterEsc1.raw, 110, 30, 'F7-T4-esc1')
 
   // F3 jumps to next hit (wraps 2/2 -> 1/2)
-  const offF3 = tui.getOutput().length
+  const seqF3 = tui.getUpdateSeq()
   tui.sendKeys('\x1bOR')
-  await tui.waitForText('命中 1/2', { fromOffset: offF3 })
-  await tui.waitForFrame(f => f.plainRows.join('\n').includes('搜索 "target" 1/2'), { fromOffset: offF3 })
+  await tui.waitForScreenFrame(
+    f => {
+      const joined = f.plainRows.join('\n')
+      return joined.includes('命中 1/2') && joined.includes('搜索 "target" 1/2')
+    },
+    { fromSeq: seqF3, label: 'F7-T4-f3' },
+  )
 
   // /find --prev jumps back (1/2 -> 2/2)
-  const offPrev = await runSlash(tui, '/find --prev')
-  await tui.waitForText('命中 2/2', { fromOffset: offPrev })
-  await tui.waitForFrame(f => f.plainRows.join('\n').includes('搜索 "target" 2/2'), { fromOffset: offPrev })
+  const seqPrev = tui.getUpdateSeq()
+  await runSlash(tui, '/find --prev')
+  await tui.waitForScreenFrame(
+    f => {
+      const joined = f.plainRows.join('\n')
+      return joined.includes('命中 2/2') && joined.includes('搜索 "target" 2/2')
+    },
+    { fromSeq: seqPrev, label: 'F7-T4-prev' },
+  )
 
   // 2nd Esc clears active search completely
-  const offEsc2 = tui.getOutput().length
+  const seqEsc2 = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  const frameAfterEsc2 = await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => !f.plainRows.join('\n').includes('搜索 "target"'),
-    { fromOffset: offEsc2 },
+    { fromSeq: seqEsc2, label: 'F7-T4-esc2' },
   )
-  assertFrameBounds(frameAfterEsc2.raw, 110, 30, 'F7-T4-esc2')
 })
 
 test('F7-T5: switching sessions automatically resets active search state', async t => {
@@ -560,22 +580,21 @@ test('F7-T5: switching sessions automatically resets active search state', async
   await tui.waitForText('s1 uniqueTerm message')
   const offFind = await runSlash(tui, '/find uniqueTerm')
   await tui.waitForText('1 条命中', { fromOffset: offFind })
-  const offEsc1 = tui.getOutput().length
+  const seqEsc1 = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return !joined.includes('1 条命中') && joined.includes('搜索 "uniqueTerm" 1/1')
-  }, { fromOffset: offEsc1 })
+  }, { fromSeq: seqEsc1, label: 'F7-T5-esc1' })
 
   const offSessions = await runSlash(tui, '/sessions Search Two')
   await tui.waitForText('会话 1 个', { fromOffset: offSessions })
-  const offSwitch = tui.getOutput().length
+  const seqSwitch = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  const frameSwitched = await tui.waitForFrame(
+  const frameSwitched = await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('s2 clean message'),
-    { fromOffset: offSwitch },
+    { fromSeq: seqSwitch, label: 'F7-T5' },
   )
-  assertFrameBounds(frameSwitched.raw, 100, 30, 'F7-T5')
   assert.equal(frameSwitched.plainRows.join('\n').includes('搜索 "uniqueTerm"'), false)
 })
 
@@ -647,11 +666,19 @@ test('F8-T1: /copy code out-of-range index and invalid syntax emit warnings with
   const off99 = await runSlash(tui, '/copy code 99')
   await tui.waitForText('没有第 99 个代码块（共 2 个）', { fromOffset: off99 })
 
-  const off0 = await runSlash(tui, '/copy code 0')
-  await tui.waitForText('用法：/copy code [序号]', { fromOffset: off0 })
+  const seq0 = tui.getUpdateSeq()
+  await runSlash(tui, '/copy code 0')
+  await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('用法：/copy code [序号]'),
+    { fromSeq: seq0, label: 'F8-T1-zero' },
+  )
 
-  const offAbc = await runSlash(tui, '/copy code abc')
-  await tui.waitForText('用法：/copy code [序号]', { fromOffset: offAbc })
+  const seqAbc = tui.getUpdateSeq()
+  await runSlash(tui, '/copy code abc')
+  await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('用法：/copy code [序号]'),
+    { fromSeq: seqAbc, label: 'F8-T1-abc' },
+  )
 
   assert.equal(tui.getOsc52().length, 0)
 })
@@ -882,16 +909,15 @@ test('F9-T1: extreme Ctrl+B < and Ctrl+B > clamp split ratio within MIN_VERTICAL
   await tui.waitForText('F9_PANE_B')
 
   // Shrink left pane 10 times; innerCols=58, avail=55, min=20 -> min ratio 20/55 ≈ 36% / 64%
-  let off = tui.getOutput().length
+  let seq = tui.getUpdateSeq()
   for (let i = 0; i < 10; i += 1) {
     tui.sendKeys('\x02<')
     await delay(15)
   }
-  const frameMin = await tui.waitForFrame(
+  const frameMin = await tui.waitForScreenFrame(
     f => /分屏比例 \d+% \/ \d+%/.test(f.plainRows.join('\n')),
-    { fromOffset: off },
+    { fromSeq: seq, label: 'F9-T1-min' },
   )
-  assertFrameBounds(frameMin.raw, 60, 24, 'F9-T1-min')
   const minMatch = /分屏比例 (\d+)% \/ (\d+)%/.exec(frameMin.plainRows.join('\n'))
   assert.ok(minMatch)
   const minLeftPct = Number(minMatch[1])
@@ -899,19 +925,18 @@ test('F9-T1: extreme Ctrl+B < and Ctrl+B > clamp split ratio within MIN_VERTICAL
   assert.equal(minLeftPct + Number(minMatch[2]), 100)
 
   // Grow left pane 15 times -> symmetric clamp ≈ 64% / 36%
-  off = tui.getOutput().length
+  seq = tui.getUpdateSeq()
   for (let i = 0; i < 15; i += 1) {
     tui.sendKeys('\x02>')
     await delay(15)
   }
-  const frameMax = await tui.waitForFrame(
+  const frameMax = await tui.waitForScreenFrame(
     f => {
       const m = /分屏比例 (\d+)% \/ (\d+)%/.exec(f.plainRows.join('\n'))
       return Boolean(m && Number(m[1]) >= 60)
     },
-    { fromOffset: off },
+    { fromSeq: seq, label: 'F9-T1-max' },
   )
-  assertFrameBounds(frameMax.raw, 60, 24, 'F9-T1-max')
   const maxMatch = /分屏比例 (\d+)% \/ (\d+)%/.exec(frameMax.plainRows.join('\n'))
   assert.ok(maxMatch)
   const maxLeftPct = Number(maxMatch[1])
@@ -974,12 +999,15 @@ test('F9-T4: split ratio shortcuts warn cleanly when not in split mode', async t
   await tui.waitForText('SINGLE_ONLY')
 
   for (const ch of ['<', '>', '=']) {
-    const off = tui.getOutput().length
+    const seq = tui.getUpdateSeq()
     tui.sendKeys(`\x02${ch}`)
-    await tui.waitForText('当前未开启分屏', { fromOffset: off })
+    await tui.waitForScreenFrame(
+      f => f.plainRows.join('\n').includes('当前未开启分屏'),
+      { fromSeq: seq, label: `F9-T4-${ch}` },
+    )
   }
 
-  const frame = tui.getLatestFrame({ columns: 100, rows: 30 })
+  const frame = tui.getScreenFrame({ columns: 100, rows: 30 })
   const plain = frame.plainRows.join('\n')
   assert.equal(plain.includes('左右分屏'), false)
   assert.equal(plain.includes('上下分屏'), false)
@@ -1052,14 +1080,15 @@ test('F9-T6: /help card and Ctrl+B prefix status hint advertise split ratio and 
   tui.sendKeys('\x1b')
   await tui.waitForFrame(f => !f.plainRows.join('\n').includes('Ctrl+B 子键'), { fromOffset: offEsc })
 
-  const offPrefix = tui.getOutput().length
+  const seqPrefix = tui.getUpdateSeq()
   tui.sendKeys('\x02')
-  const prefixFrame = await tui.waitForFrame(f => {
+  const prefixFrame = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
-    return joined.includes('w 焦点') && joined.includes('</>|= 比例') && joined.includes('r 最近')
-  }, { fromOffset: offPrefix })
-  assertFrameBounds(prefixFrame.raw, 120, 35, 'F9-T6-prefix')
-  assert.match(prefixFrame.plainRows.join('\n'), /\[(?:ctrl\+B|\u2303B)\s+w 焦点/)
+    return /(?:ctrl\+B|\u2303B|\^B)/i.test(joined)
+      && joined.includes('w 焦点')
+      && joined.includes('r 最近')
+  }, { fromSeq: seqPrefix, label: 'F9-T6-prefix' })
+  assert.match(prefixFrame.plainRows.join('\n'), /(?:ctrl\+B|\u2303B|\^B)/i)
 })
 
 // ============================================================================
@@ -1106,7 +1135,7 @@ test('F10-T1: HTML export escapes XSS payloads across title, messages, code bloc
     ],
   })
 
-  await tui.waitForText('eval_tool')
+  await tui.waitForText('<script>alert(1)</script>')
   const off = await runSlash(tui, '/export xss.html --tools')
   await tui.waitForText(/已导出 \[HTML\]：xss\.html/, { fromOffset: off })
 
@@ -1199,10 +1228,10 @@ test('F10-T4: empty session (0 messages) exports valid JSON schema and HTML empt
     ],
   })
 
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('\u25cf') && joined.includes('直接输入开始新会话')
-  })
+  }, { label: 'F10-T4-empty' })
 
   const offJson = await runSlash(tui, '/export empty.json')
   await tui.waitForText(/已导出 \[JSON\]：empty\.json/, { fromOffset: offJson })
@@ -1345,10 +1374,10 @@ test('F11-T1: invalid /mascot pose and preview error feedback preserve active id
     ],
   })
 
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('\u25cf') && joined.includes('直接输入开始新会话')
-  })
+  }, { label: 'F11-T1-init' })
 
   const offPose = await runSlash(tui, '/mascot dragon')
   await tui.waitForText('用法：/mascot [auto|idle|slacking|working|duo|list|preview]', { fromOffset: offPose })
@@ -1356,7 +1385,7 @@ test('F11-T1: invalid /mascot pose and preview error feedback preserve active id
   const offPreview = await runSlash(tui, '/mascot preview dragon')
   await tui.waitForText('未知看板娘姿态：dragon', { fromOffset: offPreview })
 
-  const frame = tui.getLatestFrame({ columns: 100, rows: 30 })
+  const frame = tui.getScreenFrame({ columns: 100, rows: 30 })
   assert.ok(frame.plainRows.join('\n').includes('直接输入开始新会话'))
 })
 
@@ -1369,51 +1398,52 @@ test('F11-T2: narrow 36x20 and 50x24 terminals render mascot poses and previews 
     ],
   })
 
-  const frame36Idle = await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('\u25cf') && joined.includes('直接输入开始新会话')
-  })
-  assertFrameBounds(frame36Idle.raw, 36, 20, 'F11-T2-36-idle')
+  }, { label: 'F11-T2-36-idle' })
 
-  const offWork36 = await runSlash(tui, '/mascot working')
-  const frame36Work = await tui.waitForFrame(
+  const seqWork36 = tui.getUpdateSeq()
+  await runSlash(tui, '/mascot working')
+  await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('全力推进中'),
-    { fromOffset: offWork36 },
+    { fromSeq: seqWork36, label: 'F11-T2-36-working' },
   )
-  assertFrameBounds(frame36Work.raw, 36, 20, 'F11-T2-36-working')
 
-  const offDuo36 = await runSlash(tui, '/mascot duo')
-  const frame36Duo = await tui.waitForFrame(
+  const seqDuo36 = tui.getUpdateSeq()
+  await runSlash(tui, '/mascot duo')
+  await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('贴贴互动中'),
-    { fromOffset: offDuo36 },
+    { fromSeq: seqDuo36, label: 'F11-T2-36-duo' },
   )
-  assertFrameBounds(frame36Duo.raw, 36, 20, 'F11-T2-36-duo')
 
-  const offPrev36 = await runSlash(tui, '/mascot preview duo')
-  const frame36Prev = await tui.waitForFrame(
+  const seqPrev36 = tui.getUpdateSeq()
+  await runSlash(tui, '/mascot preview duo')
+  await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('看板娘预览'),
-    { fromOffset: offPrev36 },
+    { fromSeq: seqPrev36, label: 'F11-T2-36-preview' },
   )
-  assertFrameBounds(frame36Prev.raw, 36, 20, 'F11-T2-36-preview')
-  const offEsc36 = tui.getOutput().length
+  const seqEsc36 = tui.getUpdateSeq()
   tui.sendKeys('\x1b')
-  await tui.waitForFrame(f => !f.plainRows.join('\n').includes('看板娘预览'), { fromOffset: offEsc36 })
+  await tui.waitForScreenFrame(
+    f => !f.plainRows.join('\n').includes('看板娘预览'),
+    { fromSeq: seqEsc36, label: 'F11-T2-36-esc' },
+  )
 
   // Resize to 50x24 and repeat pose + preview checks
-  const offResize = tui.getOutput().length
+  const seqResize = tui.getUpdateSeq()
   tui.resize(50, 24)
-  const frame50Duo = await tui.waitForFrame(
-    f => f.plainRows.length <= 24 && f.plainRows.join('\n').includes('贴贴互动中'),
-    { fromOffset: offResize },
+  await tui.waitForScreenFrame(
+    f => f.plainRows.length <= 24 && f.plainRows.every(r => visibleWidth(r) <= 50) && f.plainRows.join('\n').includes('贴贴互动中'),
+    { fromSeq: seqResize, columns: 50, rows: 24, label: 'F11-T2-50-duo' },
   )
-  assertFrameBounds(frame50Duo.raw, 50, 24, 'F11-T2-50-duo')
 
-  const offPrev50 = await runSlash(tui, '/mascot preview duo')
-  const frame50Prev = await tui.waitForFrame(
+  const seqPrev50 = tui.getUpdateSeq()
+  await runSlash(tui, '/mascot preview duo')
+  await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('看板娘预览'),
-    { fromOffset: offPrev50 },
+    { fromSeq: seqPrev50, columns: 50, rows: 24, label: 'F11-T2-50-preview' },
   )
-  assertFrameBounds(frame50Prev.raw, 50, 24, 'F11-T2-50-preview')
 })
 
 test('F11-T3: U+FE0E and 1-cell symbol safety holds across all 4 mascot poses and previews', async t => {
@@ -1425,48 +1455,48 @@ test('F11-T3: U+FE0E and 1-cell symbol safety holds across all 4 mascot poses an
     ],
   })
 
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('\u25cf') && joined.includes('直接输入开始新会话')
-  })
+  }, { label: 'F11-T3-init' })
 
   const expectedCaptions = {
-    idle: '直接输入开始新会话',
-    slacking: '摸鱼打盹中',
-    working: '全力推进中',
-    duo: '鲸鱼娘 \u2665 哈基米 贴贴互动中',
+    idle: /直接输入开始新会话/,
+    slacking: /摸鱼打盹中/,
+    working: /全力推进中/,
+    duo: /鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/,
   }
 
   for (const pose of ['idle', 'slacking', 'working', 'duo']) {
-    const offPose = await runSlash(tui, `/mascot ${pose}`)
-    const emptyFrame = await tui.waitForFrame(
-      f => f.plainRows.join('\n').includes(expectedCaptions[pose]),
-      { fromOffset: offPose },
+    const seqPose = tui.getUpdateSeq()
+    await runSlash(tui, `/mascot ${pose}`)
+    const emptyFrame = await tui.waitForScreenFrame(
+      f => expectedCaptions[pose].test(f.plainRows.join('\n')),
+      { fromSeq: seqPose, label: `F11-T3-empty-${pose}` },
     )
-    assertFrameBounds(emptyFrame.raw, 120, 35, `F11-T3-empty-${pose}`)
-    assertSymbolSafety(emptyFrame.raw, {
+    assertSymbolSafety(emptyFrame.rows.join('\n'), {
       mode: 'rendered',
       forbidBareEmoji: true,
       label: `F11-T3-empty-${pose}`,
     })
 
-    const offPrev = await runSlash(tui, `/mascot preview ${pose}`)
-    const prevFrame = await tui.waitForFrame(
+    const seqPrev = tui.getUpdateSeq()
+    await runSlash(tui, `/mascot preview ${pose}`)
+    const prevFrame = await tui.waitForScreenFrame(
       f => f.plainRows.join('\n').includes(`(${pose})`),
-      { fromOffset: offPrev },
+      { fromSeq: seqPrev, label: `F11-T3-preview-${pose}` },
     )
-    assertFrameBounds(prevFrame.raw, 120, 35, `F11-T3-preview-${pose}`)
-    assertSymbolSafety(prevFrame.raw, {
+    assertSymbolSafety(prevFrame.rows.join('\n'), {
       mode: 'rendered',
       forbidBareEmoji: true,
       label: `F11-T3-preview-${pose}`,
     })
 
-    const offEsc = tui.getOutput().length
+    const seqEsc = tui.getUpdateSeq()
     tui.sendKeys('\x1b')
-    await tui.waitForFrame(
+    await tui.waitForScreenFrame(
       f => !f.plainRows.join('\n').includes('看板娘预览'),
-      { fromOffset: offEsc },
+      { fromSeq: seqEsc, label: `F11-T3-esc-${pose}` },
     )
   }
 })
@@ -1494,24 +1524,25 @@ test('F11-T4: /mascot auto dynamically switches sidepanel mood to 认真干活 d
   })
 
   await tui.waitForText('F11_AUTO_READY')
-  const offAuto = await runSlash(tui, '/mascot auto')
-  await tui.waitForText('看板娘：auto (自动联动)', { fromOffset: offAuto })
-  await tui.waitForFrame(f => f.plainRows.join('\n').includes('看板娘'), { fromOffset: offAuto })
+  const seqAuto = tui.getUpdateSeq()
+  tui.sendKeys('/mascot auto\r')
+  await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('看板娘：auto (自动联动)') && f.plainRows.join('\n').includes('看板娘'),
+    { fromSeq: seqAuto, label: 'F11-T4-auto' },
+  )
 
-  const offPrompt = tui.getOutput().length
+  const seqPrompt = tui.getUpdateSeq()
   tui.sendKeys('go work\r')
-  const runningFrame = await tui.waitForFrame(f => {
+  const runningFrame = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
-    return joined.includes('\u27f3 运行中') && joined.includes('认真干活')
-  }, { fromOffset: offPrompt })
-  assertFrameBounds(runningFrame.raw, 130, 35, 'F11-T4-running')
+    return RUNNING_TELEMETRY_RE.test(joined) && joined.includes('认真干活')
+  }, { fromSeq: seqPrompt, label: 'F11-T4-running' })
   assert.match(runningFrame.plainRows.join('\n'), /mood\s+认真干活/)
 
-  const doneFrame = await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('Working hard now!'),
-    { fromOffset: offPrompt },
+    { fromSeq: seqPrompt, label: 'F11-T4-done' },
   )
-  assertFrameBounds(doneFrame.raw, 130, 35, 'F11-T4-done')
 })
 
 test('F11-T5: default idle mode preserves Golden Frame 4 empty baseline (31 leading spaces) and omits sidepanel mascot', async t => {
@@ -1524,24 +1555,22 @@ test('F11-T5: default idle mode preserves Golden Frame 4 empty baseline (31 lead
     ],
   })
 
-  const frame80 = await tui.waitForFrame(f => {
+  const frame80 = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('\u25cf') && joined.includes('直接输入开始新会话')
-  })
-  assertFrameBounds(frame80.raw, 80, 24, 'F11-T5-80x24')
+  }, { label: 'F11-T5-80x24' })
   const hintRow = frame80.plainRows.find(r => r.includes('直接输入开始新会话'))
   assert.ok(hintRow)
   const leadingSpaces = hintRow.indexOf('直接输入开始新会话')
   assert.equal(leadingSpaces, 31, `expected 31 leading spaces on Golden Frame 4 row, got ${leadingSpaces}`)
 
   // Resize to wide 120x35 -> sidepanel renders without 看板娘 section in default idle mode
-  const offWide = tui.getOutput().length
+  const seqWide = tui.getUpdateSeq()
   tui.resize(120, 35)
-  const frame120 = await tui.waitForFrame(
-    f => f.plainRows.join('\n').includes('上下文') && f.plainRows.join('\n').includes('模型'),
-    { fromOffset: offWide },
+  const frame120 = await tui.waitForScreenFrame(
+    f => f.columns === 120 && f.plainRows.join('\n').includes('上下文') && f.plainRows.join('\n').includes('模型'),
+    { fromSeq: seqWide, columns: 120, rows: 35, label: 'F11-T5-120x35' },
   )
-  assertFrameBounds(frame120.raw, 120, 35, 'F11-T5-120x35')
   assert.equal(frame120.plainRows.join('\n').includes('看板娘'), false)
 })
 
@@ -1555,19 +1584,20 @@ test('F11-T6: NO_COLOR=1 and TERM=dumb degrade mascot sprites to colorless half-
     ],
   })
 
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('\u25cf') && joined.includes('直接输入开始新会话')
-  })
-  const offPrev = await runSlash(tui, '/mascot preview duo')
-  const frame = await tui.waitForFrame(f => {
+  }, { label: 'F11-T6-init' })
+  const seqPrev = tui.getUpdateSeq()
+  await runSlash(tui, '/mascot preview duo')
+  const frame = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('看板娘预览') && joined.includes('双人互动')
-  }, { fromOffset: offPrev })
-  assertFrameBounds(frame.raw, 100, 30, 'F11-T6')
+  }, { fromSeq: seqPrev, label: 'F11-T6' })
+  const rawJoined = frame.rows.join('\n')
 
   // Must emit zero foreground/background SGR color codes (only match 'm'-terminated SGR sequences)
-  assert.equal(/\x1b\[(?:[0-9;]*;)?(?:38|48);[25];[0-9;]*m|\x1b\[(?:[0-9;]*;)?(?:3[0-7]|4[0-7]|9[0-7]|10[0-7])(?:;[0-9;]*)*m/.test(frame.raw), false)
+  assert.equal(/\x1b\[(?:[0-9;]*;)?(?:38|48);[25];[0-9;]*m|\x1b\[(?:[0-9;]*;)?(?:3[0-7]|4[0-7]|9[0-7]|10[0-7])(?:;[0-9;]*)*m/.test(rawJoined), false)
   // Must retain half-block pixel geometry
   assert.match(frame.plainRows.join('\n'), /[\u2580\u2584\u2588]/)
 })

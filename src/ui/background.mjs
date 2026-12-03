@@ -8,10 +8,10 @@ const WORK_STATE_TAG_RE = /^\[work-state(?:\s[^\]]*|\s*\|[^\]]*)?\]/i
 const WORK_STATE_HARNESS_RE = /^运行状态[（(]harness/i
 const WORK_STATE_KEY_RE = /^(?:goal|next|decided|open|handoff)\s*:/gim
 const OBS_TAG_RE = /^\[acp:observation(?:\s[^\]]*|\s*\|[^\]]*)?\]/i
-const SYS_TAG_RE = /^\[(?:system|harness|hook|context|memory|auto-inject|acp:[a-z0-9_-]+)(?:\s+[^\]]*|\s*\|[^\]]*)?\]/i
-// Harness blocks that arrive as XML-ish tags rather than [brackets]:
-// <system-reminder>, <deja-recall>, <goal_round>, ... — no metadata, no bracket.
-const ANGLE_TAG_RE = /^<[a-z][a-z0-9:_-]*\b/i
+const SYS_TAG_RE = /^\[(?:system|harness|hook|context|memory|auto-inject|acp:[a-z0-9_-]+)(?:\s[^\]]*|\s*\|[^\]]*)?\]/i
+// Harness blocks that arrive as explicit XML-ish protocol tags rather than [brackets]:
+// <system-reminder>, <deja-recall>, <goal_round>, ... — never match raw HTML/XSS like <img> or <script>.
+const ANGLE_TAG_RE = /^<(?:system(?:-reminder|_reminder|-instruction|_instruction|-message|_message|-prompt|_prompt)?|deja[-_]recall|goal[-_]round|runtime[-_]context|harness|hook|context|memory|auto-inject|work[-_]state|observation|acp:[a-z0-9_-]+)(?:\s[^>]*)?>/i
 
 const WORK_STATE_META = new Set(['work-state', 'work_state'])
 const OBS_META = new Set(['observation', 'acp:observation'])
@@ -189,6 +189,22 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
   const muted = palette?.systemMuted || palette?.dim || ''
   const reset = palette?.reset || ''
   const paint = line => (muted && reset ? muted + line + reset : line)
+  const hasRichMuted = Boolean(reset && (palette?.systemMuted || palette?.reasoning))
+  const paintCollapsed = (tag, line) => {
+    if (!hasRichMuted) return paint(line)
+    const prefix = '  \u2514 ' + tag + ' \u00b7 '
+    if (!line.startsWith(prefix)) return paint(line)
+    const rest = line.slice(prefix.length)
+    const borderCol = palette.border || muted
+    const tagCol = palette.reasoning || muted
+    const wrapSeg = (col, seg) => (seg && col ? col + seg + reset : seg)
+    return (
+      wrapSeg(borderCol, '  \u2514 ') +
+      wrapSeg(tagCol, tag) +
+      wrapSeg(borderCol, ' \u00b7 ') +
+      wrapSeg(muted, rest)
+    )
+  }
 
   const kind = classifyInboxOrUserEvent(event)
   const text = extractRawText(event)
@@ -221,11 +237,11 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
     const summary = budget > 0 ? clipFlat(summaryRaw, budget) : ''
     const raw = prefix + summary + suffix
     const line = safeWidth > 0 ? clipTo(raw, safeWidth) : raw
-    return [paint(line)]
+    return [paintCollapsed('状态快照', line)]
   }
 
   if (kind === 'observation') {
-    const idMatch = text.match(/\[acp:observation[^\]]*\bid=([^\s|\]]+)/i)
+    const idMatch = text.match(/^\s*\[acp:observation[^\]]*\bid=([^\s|\]]+)/i)
     const tail = idMatch ? ' \u00b7 #' + idMatch[1].slice(-6) : ''
     const body = text.replace(/^\s*\[acp:observation[^\]]*\]\s*/i, '').trim()
     if (mode === 'full') {
@@ -244,7 +260,7 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
     const core = budget > 0 ? clipFlat(body || '观测记录', budget) : ''
     const raw = prefix + core + effectiveTail
     const line = safeWidth > 0 ? clipTo(raw, safeWidth) : raw
-    return [paint(line)]
+    return [paintCollapsed('观测', line)]
   }
 
   const label = sourceLabelOf(event) || '系统注入'
@@ -263,5 +279,5 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
   const summary = budget > 0 ? clipFlat(body || '系统消息', budget) : ''
   const raw = prefix + summary
   const line = safeWidth > 0 ? clipTo(raw, safeWidth) : raw
-  return [paint(line)]
+  return [paintCollapsed(label, line)]
 }

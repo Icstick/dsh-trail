@@ -9,6 +9,16 @@ export const DEFAULT_MAX_STREAM_CHARS = 512 * 1024
 
 const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+const PROJECTION_KEYS = [
+  'title',
+  'modelSelection',
+  'contextPressure',
+  'tokenUsage',
+  'sessionStats',
+  'turnOutline',
+  'todos',
+  'goal',
+]
 
 export function createSessionState({
   maxEvents: defaultMaxEvents = DEFAULT_MAX_EVENTS,
@@ -80,6 +90,89 @@ export function createSessionState({
     return current + (delta.length <= room ? delta : delta.slice(0, room))
   }
 
+  /** Shallow-merge a live projection patch into state, ignoring pure session/state shapes. */
+  const mergeProjections = patch => {
+    const next = isPlainObject(patch?.values) ? patch.values : patch
+    if (!isPlainObject(next)) return false
+    if (Object.hasOwn(next, 'queue') && !PROJECTION_KEYS.some(key => Object.hasOwn(next, key))) {
+      return false
+    }
+    projections = { ...(isPlainObject(projections) ? projections : {}), ...next }
+    return true
+  }
+
+  const closeOpenStreaming = (predicate = () => true) => {
+    for (const entry of streaming.values()) {
+      if (!entry || entry.done) continue
+      if (!predicate(entry)) continue
+      entry.done = true
+      entry.endedAt = entry.endedAt ?? clock()
+    }
+  }
+
+  const applyEventToState = ev => {
+    if (!isPlainObject(ev)) return
+    const type = ev.type
+    const data = isPlainObject(ev.data) ? ev.data : {}
+    if (type === 'session/title') {
+      if (typeof data.title === 'string' && data.title.trim()) {
+        mergeProjections({ title: data.title })
+      }
+    } else if (type === 'request/header') {
+      const cfg = data.header?.config
+      if (cfg?.model) {
+        const curSel = isPlainObject(projections?.modelSelection) ? projections.modelSelection : {}
+        const curLast = isPlainObject(curSel.lastUsed) ? curSel.lastUsed : {}
+        mergeProjections({
+          modelSelection: {
+            ...curSel,
+            lastUsed: {
+              ...curLast,
+              ...(cfg.provider ? { provider: cfg.provider } : {}),
+              model: cfg.model,
+              ...(cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
+            },
+          },
+        })
+      }
+    } else if (type === 'request/context') {
+      if (isFiniteNumber(data.contextWindow) && data.contextWindow > 0 && isPlainObject(projections?.contextPressure)) {
+        mergeProjections({
+          contextPressure: {
+            ...projections.contextPressure,
+            contextWindow: data.contextWindow,
+          },
+        })
+      }
+    } else if (type === 'todo/write') {
+      if (Array.isArray(data.todos)) {
+        mergeProjections({ todos: data.todos })
+      }
+    } else if (type === 'goal/change') {
+      mergeProjections({
+        goal: (data.operation === 'delete' || data.operation === 'clear') ? null : (data.goal ?? null),
+      })
+    } else if (type === 'permission/preset') {
+      if (typeof data.preset === 'string') {
+        const curPerm = isPlainObject(projections?.permissions) ? projections.permissions : {}
+        mergeProjections({
+          permissions: {
+            ...curPerm,
+            currentValue: data.preset,
+          },
+        })
+      }
+    } else if (type === 'assistant/message' || type === 'step/end') {
+      closeOpenStreaming(entry =>
+        (entry.turn !== undefined && data.turn !== undefined)
+          ? (entry.turn === data.turn && (entry.step === undefined || data.step === undefined || entry.step === data.step))
+          : true,
+      )
+    } else if (type === 'turn/end' || type === 'turn/completed' || type === 'turn/error') {
+      closeOpenStreaming()
+    }
+  }
+
   return {
     get events() { return events },
     get openCursor() { return openCursor },
@@ -102,6 +195,7 @@ export function createSessionState({
     },
     get header() { return header },
     get projections() { return projections },
+    mergeProjections,
     get cursor() { return cursor },
     get hasMore() { return hasMore },
     get streaming() { return streaming },
@@ -135,6 +229,7 @@ export function createSessionState({
           return { kind: 'duplicate', ...(canTrim ? { trimmed } : {}) }
         }
         const added = push(frame.event)
+        if (added) applyEventToState(frame.event)
         const trimmed = canTrim ? trimIfNeeded({ scroll: 0, maxEvents }) : []
         return added
           ? { kind: 'event', event: frame.event, ...(canTrim ? { trimmed } : {}) }

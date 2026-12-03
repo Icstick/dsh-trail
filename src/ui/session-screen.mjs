@@ -1,11 +1,15 @@
 // Painting the session view: split panes, status bars and the layer stack.
-import { buildUnits, statusBar, createUnitCache } from './view.mjs'
-import { visibleWidth, clipFlat } from './width.mjs'
+import { buildUnits, createUnitCache, resolveTimingStats } from './view.mjs'
+import { visibleWidth, clipFlat, clipTo } from './width.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
+import { stripTerminalControls } from '../render/sanitize.mjs'
 import { sidePanel } from './sidepanel.mjs'
-import { spinGlyph } from './spin.mjs'
+import { renderTopStatusBar, renderBottomDivider } from './status-bar.mjs'
 import { paletteOf } from './palette.mjs'
 import { dimPalette } from './dim.mjs'
 import { artPackOf } from './art-pack.mjs'
+import { DEFAULTS as DETAIL_DEFAULTS } from './detail.mjs'
+import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
 import { titleOf, eventText } from '../render/text.mjs'
 import { renderEmptySessionArt, resolveMascotPose } from './ascii-art.mjs'
@@ -32,18 +36,31 @@ export function createScreenView(ctx) {
     sidepanelWorkState = true,
     outerBorder = false,
     asciiArt = true,
+    statusBarLayout = 'C',
+    processStyle = 2,
+    showSessionId = true,
+    showBranch = true,
+    showSparkline = true,
     mascotMode = 'idle',
     splitRatio = DEFAULT_SPLIT_RATIO,
     getTheme = null,
     getOuterBorder = null,
     getAsciiArt = null,
+    getStatusBarLayout = null,
+    getProcessStyle = null,
+    getShowSessionId = null,
+    getShowBranch = null,
+    getShowSparkline = null,
     getMascotMode = null,
+    isLocalHost = true,
+    getIsLocalHost = null,
+    version = '0.3.1',
     hasPendingFor = null,
   } = ctx
 
-  const cap = capability ?? theme?.capability
   const currentTheme = () => (typeof getTheme === 'function' ? getTheme() : theme)
-  const currentPalette = () => paletteOf(currentTheme(), cap)
+  const currentCap = () => capability ?? currentTheme()?.capability
+  const currentPalette = () => paletteOf(currentTheme(), currentCap())
   const curRatio = () => (typeof splitRatio === 'function' ? splitRatio() : (Number.isFinite(splitRatio) ? splitRatio : DEFAULT_SPLIT_RATIO))
   const curMascotMode = () => (typeof getMascotMode === 'function' ? getMascotMode() : (mascotMode ?? 'idle'))
   const showCodeNumbers = codeBlockNumbers !== false
@@ -54,8 +71,27 @@ export function createScreenView(ctx) {
     return columns >= 30 && rows >= 8
   }
   const isAsciiArtOn = () => (typeof getAsciiArt === 'function' ? getAsciiArt() !== false : asciiArt !== false)
+  const curStatusBarLayout = () => normalizeStatusBarLayout(typeof getStatusBarLayout === 'function' ? getStatusBarLayout() : statusBarLayout)
+  const curProcessStyle = () => normalizeProcessStyle(typeof getProcessStyle === 'function' ? getProcessStyle() : processStyle)
+  const isShowSessionIdOn = () => (typeof getShowSessionId === 'function' ? getShowSessionId() !== false : showSessionId !== false)
+  const isShowBranchOn = () => (typeof getShowBranch === 'function' ? getShowBranch() !== false : showBranch !== false)
+  const isShowSparklineOn = () => (typeof getShowSparkline === 'function' ? getShowSparkline() !== false : showSparkline !== false)
+  const isLocalHostOn = () => (typeof getIsLocalHost === 'function' ? getIsLocalHost() !== false : isLocalHost !== false)
   const fallbackCaches = new WeakMap()
+  const fallbackFolded = new WeakMap()
   let lastTitle = null
+
+  const foldedFor = (pane, isFocused = false) => {
+    if (pane?.folded instanceof Set) return pane.folded
+    if (isFocused) return ui?.folded ?? null
+    if (!pane || typeof pane !== 'object') return null
+    let set = fallbackFolded.get(pane)
+    if (!set) {
+      set = new Set()
+      fallbackFolded.set(pane, set)
+    }
+    return set
+  }
 
   const cacheFor = pane => {
     if (typeof getUnitCache === 'function') {
@@ -73,12 +109,8 @@ export function createScreenView(ctx) {
   }
 
   const paneTitle = pane => {
-    const pTitle = pane?.state?.projections?.values?.title
-    if (pTitle) {
-      const t = titleOf(pane.state)
-      if (t && t !== '(untitled)') return t
-    }
-    return String(pane?.state?.header?.title ?? '')
+    const t = titleOf(pane?.state)
+    return t && t !== '(untitled)' ? t : String(pane?.state?.header?.title ?? '')
   }
 
   /** The width one pane's transcript gets, given the current layout. */
@@ -95,47 +127,70 @@ export function createScreenView(ctx) {
       : null
     // The side panel only earns its space when there is one pane and a wide
     // terminal; splitting already spends the width on a second transcript.
+    const topBarRows = curStatusBarLayout() === 'B' ? 2 : 1
     const panel = visible.length === 1
       ? sidePanel(ctx.state(), ctx.extra(), width, {
         palette: pal,
         sidepanelWorkState,
-        maxRows: Math.max(6, rows - 4),
-        ...(mascotPose ? { mascotPose, capability: cap } : {}),
+        maxRows: Math.max(4, rows - topBarRows - 2),
+        ...(mascotPose ? { mascotPose, capability: currentCap() } : {}),
       })
       : null
     let each
     let widths
     if (visible.length <= 1) {
       const overhead = panel ? panel.width + 2 : 0
-      each = Math.max(20, width - overhead)
+      each = Math.max(1, width - overhead)
       widths = [each]
     } else if (ctx.orientation() === 'horizontal') {
-      each = Math.max(20, width)
+      each = Math.max(1, width)
       widths = visible.map(() => each)
     } else {
       widths = computeVerticalPaneWidths(width, visible.length, curRatio())
       const focusedIdx = Math.min(visible.length - 1, Math.max(0, ctx.focus()))
-      each = Math.max(20, widths[focusedIdx] ?? widths[0] ?? 20)
+      each = Math.max(1, widths[focusedIdx] ?? widths[0] ?? 1)
     }
     return { each, widths, panel, visible }
   }
 
   const wrapWidthFor = (paneIdx, widths, visible, each) => {
     if (visible.length > 1 && ctx.orientation() !== 'horizontal') {
-      const w = widths?.[paneIdx] ?? widths?.[0] ?? 20
-      return paneIdx === visible.length - 1 ? Math.max(20, w - 1) : Math.max(20, w)
+      const w = widths?.[paneIdx] ?? widths?.[0] ?? 1
+      return paneIdx === visible.length - 1 ? Math.max(1, w - 1) : Math.max(1, w)
     }
     return each
   }
 
+  const hasVisibleText = value =>
+    typeof value === 'string' && stripTerminalControls(value, { preserveNewlines: true }).trim().length > 0
+
+  const CONTENT_EVENT_TYPES = new Set([
+    'assistant/message',
+    'turn/error',
+    'agent/error',
+    'tool/call',
+    'tool/result',
+    'tool/ptc-dispatch',
+    'job/registered',
+    'job/settled',
+    'subagent/start',
+    'subagent/end',
+    'approval/asked',
+    'approval/decided',
+    'approval/policy',
+  ])
+
   const hasContent = pane => {
     const events = pane?.state?.events ?? []
     if (events.some(event =>
-      event?.type === 'assistant/message' ||
+      CONTENT_EVENT_TYPES.has(event?.type) ||
       ((event?.type === 'user/message' || event?.type === 'agent/inbox/spliced') && classifyInboxOrUserEvent(event) === 'user')
     )) return true
+    const reasoningHidden = (details?.values?.reasoning ?? DETAIL_DEFAULTS.reasoning) === 'hidden'
     for (const entry of pane?.state?.streaming?.values?.() ?? []) {
-      if (entry && !entry.done && (entry.text || entry.reasoning)) return true
+      if (!entry || entry.done) continue
+      if (hasVisibleText(entry.text)) return true
+      if (!reasoningHidden && hasVisibleText(entry.reasoning)) return true
     }
     return false
   }
@@ -151,16 +206,35 @@ export function createScreenView(ctx) {
     const rows = borderOn ? rawRows - 2 : rawRows
     const ratio = curRatio()
     const rawMascot = curMascotMode()
+    const layoutMode = curStatusBarLayout()
+    const topBarRows = layoutMode === 'B' ? 2 : 1
+    const now = Date.now()
 
     // Layers are resolved before the transcript so a modal can dim it in the same
     // pass — painting the body twice per frame would cost more than the depth is
     // worth. The card itself keeps the bright palette.
     const toastLine = toast?.render?.(columns, pal) ?? null
+    const prefixLabel = keymap.label('app:prefix')
+    const prefixHintText = ctx.prefix()
+      ? ('[' + prefixLabel + '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc]')
+      : ''
+    const extraNote = cleanInline(ctx.extra()?.note ?? '')
+    const notePill = !toastLine && !prefixHintText && extraNote
+      ? ((pal.reset ? ((pal.statusPillBg || pal.surfacePopup || '') + (pal.info || pal.accent || '')) : '')
+        + clipTo(' \u2022 ' + extraNote + ' ', columns, { ellipsis: '\u2026' })
+        + (pal.reset || ''))
+      : null
+    const effectiveToast = toastLine ?? (prefixHintText
+      ? ((pal.reset ? ((pal.statusBg || '') + (pal.accent || pal.statusFg || '')) : '')
+        + clipTo(prefixHintText, columns)
+        + (pal.reset || ''))
+      : notePill)
     const inputLines = String(ui.input ?? '').split('\n').length
-    const baseChrome = 3 + (toastLine ? 1 : 0)
-    const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(rows * 0.35), rows - baseChrome)))
+    const contentRows = Math.max(1, rows - topBarRows)
+    const baseChrome = 2 + (effectiveToast ? 1 : 0)
+    const maxInputRows = Math.min(8, Math.max(1, Math.min(Math.floor(contentRows * 0.35), contentRows - baseChrome)))
     const inputExtra = Math.max(0, Math.min(inputLines, maxInputRows) - 1)
-    const maxRows = Math.max(1, rows - baseChrome - 2 - inputExtra)
+    const maxRows = Math.max(1, contentRows - baseChrome - 2 - inputExtra)
     const layerEntries = layers.entries
       ? layers.entries({ width: columns, maxRows, palette: pal, panes, split: ctx.split() })
       : undefined
@@ -170,7 +244,7 @@ export function createScreenView(ctx) {
       const paneWidth = wrapWidthFor(idx, widths, visible, each)
       const isFocused = pane === panes[focus]
       const content = hasContent(pane)
-      let lines
+      let lines = []
       let transientTail = 0
       const turnLines = []
       if (content) {
@@ -178,10 +252,13 @@ export function createScreenView(ctx) {
           width: paneWidth,
           details: details.values,
           theme: activeTheme,
-          capability: cap,
+          capability: currentCap(),
           palette: bodyPal ?? undefined,
-          folded: ui.folded,
-          anchor: ui.anchor,
+          folded: foldedFor(pane, isFocused),
+          anchor: isFocused ? ui.anchor : null,
+          processStyle: curProcessStyle(),
+          spin: pane.extra?.spin,
+          now,
           syntaxHighlight,
           codeBlockPrefix,
           codeBlockNumbers: showCodeNumbers,
@@ -203,51 +280,50 @@ export function createScreenView(ctx) {
           }
           offset += unit.lines.length
         }
-      } else {
-        const pose = resolveMascotPose({ mode: rawMascot, running: Boolean(pane.extra?.running) })
-        lines = renderEmptySessionArt(paneWidth, bodyPal ?? pal, { asciiArt: isAsciiArtOn(), capability: cap, pose })
       }
-      const paneStatusBudget = Math.max(1, paneWidth - (isFocused ? 2 : 0))
-      const paneStatusBase = statusBar(pane.state, pane.extra, paneStatusBudget, { palette: pal })
-      const statusReset = pal.reset ? ((pal.statusBg || '') + (pal.statusFg || '')) : ''
-      const focusMark = isFocused
-        ? (pal.reset ? statusReset + ' \u25c0' + pal.reset : ' \u25c0')
-        : ''
+      if (!content || lines.length === 0) {
+        transientTail = 0
+        turnLines.length = 0
+        const pose = resolveMascotPose({ mode: rawMascot, running: Boolean(pane.extra?.running) })
+        lines = renderEmptySessionArt(paneWidth, bodyPal ?? pal, { asciiArt: isAsciiArtOn(), capability: currentCap(), pose })
+      }
+      const paneTiming = resolveTimingStats(pane.state, pane.extra, now)
       return {
         sessionId: pane.sessionId,
         title: paneTitle(pane),
         running: Boolean(pane.extra?.running),
         spin: pane.extra?.spin,
+        elapsedMs: paneTiming.running ? paneTiming.elapsedMs : paneTiming.lastTurnDurationMs,
         hasPending: Boolean(hasPendingFor?.(pane.sessionId)),
         lines,
         turnLines,
-        status: paneStatusBase + focusMark,
         scroll: pane.scroll ?? 0,
         transientTail,
       }
     })
 
-    const prefixLabel = keymap.label('app:prefix')
-    const hint = ctx.prefix()
-      ? '  [' + prefixLabel + '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc]'
-      : (panes.length > 1 ? '  [' + prefixLabel + ']' : '')
-    const suffix = (panes.length > 1 ? ' \u25c0' : '') + hint
-    const budget = Math.max(20, columns - visibleWidth(suffix) - 1)
-    const baseStatus = statusBar(ctx.state(), ctx.extra(), budget, { palette: pal })
-    const statusLine = pal.reset
-      ? baseStatus + (pal.statusBg || '') + (pal.statusFg || '') + suffix + pal.reset
-      : baseStatus + suffix
-
+    const focusedPane = panes[focus]
+    const topBarLines = renderTopStatusBar(ctx.state(), ctx.extra(), columns, {
+      layout: layoutMode,
+      palette: pal,
+      sessionId: focusedPane?.sessionId,
+      showSessionId: isShowSessionIdOn(),
+      showBranch: isShowBranchOn(),
+      showSparkline: isShowSparklineOn(),
+      isLocalHost: isLocalHostOn(),
+      now,
+    })
+    const divider = renderBottomDivider(ctx.state(), ctx.extra(), columns, {
+      layout: layoutMode,
+      palette: pal,
+      showSparkline: isShowSparklineOn(),
+      ui,
+      keymap,
+      now,
+    })
+    const ruleRight = (toastLine && prefixHintText) ? prefixHintText : divider.ruleRight
 
     const cursorVal = typeof cursor === 'function' ? cursor() : (cursor ?? ui.cursor)
-    const searchLabel = ui.search?.query
-      ? '搜索 "' + clipFlat(ui.search.query, 14) + '" '
-        + (ui.search.matches?.length ? ((ui.search.index + 1) + '/' + ui.search.matches.length) : '0')
-        + ' · F3/Alt+G 跳转 · Esc 清除'
-      : ''
-    const ruleLabel = ui.editing ? '\u270e 编辑排队项' : ui.steer ? '\u21e2 插话模式' : searchLabel
-
-    const focusedPane = panes[focus]
     const fTitle = paneTitle(focusedPane)
     const running = Boolean(focusedPane?.extra?.running)
     const anyRunning = running || panes.some(pane => Boolean(pane?.extra?.running))
@@ -260,13 +336,11 @@ export function createScreenView(ctx) {
       screen.setTitle?.(nextTitle)
     }
 
-    // Title bar right side: the split mode, or the session title with a running
-    // mark — window chrome rather than a second status bar.
-    const spinValue = typeof ctx.extra === 'function' ? ctx.extra()?.spin : undefined
-    const runGlyph = spinValue === undefined || spinValue === null ? '\u27f3' : spinGlyph(spinValue)
+    // Title bar right side: strictly static window chrome decoupled from live
+    // status/title/spinner so outer border rows stay cache-stable across ticks.
     const outerBadge = panes.length > 1
-      ? (ctx.orientation() === 'horizontal' ? '上下分屏' : '左右分屏')
-      : ((running ? runGlyph + ' ' : '') + (fTitle || ''))
+      ? ((ctx.orientation() === 'horizontal' ? '上下分屏' : '左右分屏') + ' \u00b7 ' + prefixLabel)
+      : ('dsh-trail v' + version)
 
     screen.drawPanes({
       panes: rendered,
@@ -277,19 +351,21 @@ export function createScreenView(ctx) {
       outerBorder: borderOn,
       outerTitle: 'dsh-trail',
       outerBadge,
+      topBarLines,
       input: ui.input,
       cursor: cursorVal,
       prompt: ui.editing ? '\u270e ' : ui.steer ? '\u21e2 ' : '\u276f ',
       placeholder: (!ui.editing && !ui.steer) ? '输入消息 · @ 文件 · / 命令 · Tab 补全' : '',
-      ruleLabel,
+      ruleLabel: divider.ruleLabel,
+      ruleRight,
+      ruleLabelRole: divider.ruleLabelRole,
       composing: ui.steer,
-      toast: toastLine,
+      toast: effectiveToast,
       palette: pal,
       theme: activeTheme,
-      capability: cap,
+      capability: currentCap(),
       transientTail: visible.length === 1 ? (rendered[0]?.transientTail ?? 0) : 0,
       ...(layerEntries ? { layerEntries } : { layerLines: layers.lines() }),
-      status: statusLine,
     })
   }
 
@@ -312,8 +388,9 @@ export function createScreenView(ctx) {
       width: wrapW,
       details: details.values,
       theme: currentTheme(),
-      capability: cap,
-      folded: ui.folded,
+      capability: currentCap(),
+      folded: foldedFor(pane, true),
+      processStyle: curProcessStyle(),
       syntaxHighlight,
       codeBlockPrefix,
       codeBlockNumbers: showCodeNumbers,
@@ -339,6 +416,9 @@ export function createScreenView(ctx) {
     return true
   }
 
+  const unitMatchesId = (unit, id) =>
+    Boolean(unit && id && (unit.id === id || (Array.isArray(unit.memberIds) && unit.memberIds.includes(id))))
+
   /**
    * Move the anchor by `delta` units (-1 older, +1 newer) and follow it with the
    * viewport. With no anchor yet, start from the newest unit, so the first
@@ -347,7 +427,7 @@ export function createScreenView(ctx) {
   const moveAnchor = delta => {
     const { each, units } = visibleUnits()
     if (units.length === 0) return null
-    const current = ui.anchor ? units.findIndex(unit => unit.id === ui.anchor) : units.length
+    const current = ui.anchor ? units.findIndex(unit => unitMatchesId(unit, ui.anchor)) : units.length
     const next = Math.min(units.length - 1, Math.max(0, current + delta))
     ui.anchor = units[next].id
     if (ui.selectedCodeBlock && ui.selectedCodeBlock.unitId !== ui.anchor) ui.selectedCodeBlock = null
@@ -357,9 +437,9 @@ export function createScreenView(ctx) {
 
   const jumpToUnit = id => {
     const { each, units } = visibleUnits()
-    const index = units.findIndex(unit => unit.id === id)
+    const index = units.findIndex(unit => unitMatchesId(unit, id))
     if (index < 0) return false
-    ui.anchor = id
+    ui.anchor = units[index].id
     if (ui.selectedCodeBlock && ui.selectedCodeBlock.unitId !== ui.anchor) ui.selectedCodeBlock = null
     return scrollToUnit(units, index, each)
   }
@@ -374,8 +454,9 @@ export function createScreenView(ctx) {
       width: wrapW,
       details: details.values,
       theme: currentTheme(),
-      capability: cap,
-      folded: ui.folded,
+      capability: currentCap(),
+      folded: foldedFor(pane, true),
+      processStyle: curProcessStyle(),
       syntaxHighlight,
       codeBlockPrefix,
       codeBlockNumbers: showCodeNumbers,
@@ -429,7 +510,7 @@ export function createScreenView(ctx) {
       toast?.show?.('当前没有可选代码块', { level: 'info', paneIndex: ctx.focus() })
       return null
     }
-    let targetUnitIdx = ui.anchor ? units.findIndex(u => u.id === ui.anchor) : -1
+    let targetUnitIdx = ui.anchor ? units.findIndex(u => unitMatchesId(u, ui.anchor)) : -1
     let blocks = targetUnitIdx >= 0 ? blocksForUnit(pane, units[targetUnitIdx]) : []
     if (blocks.length === 0) {
       for (let i = units.length - 1; i >= 0; i -= 1) {
@@ -459,5 +540,18 @@ export function createScreenView(ctx) {
     return ui.selectedCodeBlock
   }
 
-  return { draw, jumpToSeq, moveAnchor, jumpToUnit, bodyWidth, jumpSearch, cycleCodeBlock }
+  return {
+    draw,
+    jumpToSeq,
+    moveAnchor,
+    jumpToUnit,
+    bodyWidth,
+    jumpSearch,
+    cycleCodeBlock,
+    getStatusBarLayout: curStatusBarLayout,
+    getProcessStyle: curProcessStyle,
+    getShowSessionId: isShowSessionIdOn,
+    getShowBranch: isShowBranchOn,
+    getShowSparkline: isShowSparklineOn,
+  }
 }

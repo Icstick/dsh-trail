@@ -629,7 +629,16 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
       return { chosen: { id: 's1' }, action: 'home' }
     },
     saveConfig: async c => {
-      saved.push({ artPack: c.artPack, outerBorder: c.outerBorder, asciiArt: c.asciiArt })
+      saved.push({
+        artPack: c.artPack,
+        statusBarLayout: c.statusBarLayout,
+        processStyle: c.processStyle,
+        outerBorder: c.outerBorder,
+        showSessionId: c.showSessionId,
+        showBranch: c.showBranch,
+        showSparkline: c.showSparkline,
+        asciiArt: c.asciiArt,
+      })
       return 'C:\\tmp\\config.toml'
     },
     config: cfg,
@@ -661,16 +670,42 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   assert.equal(frames[frames.length - 1].frame.palette.artPack, 'atelier')
   stdin.emit('data', '\u001b') // back to prefs (cursor stays at index 1 = artPack)
 
-  // Prefs menu: 0=theme, 1=artPack, ..., 8=outerBorder, 9=asciiArt, ..., 12=save-prefs
+  // Switch statusBarLayout (index 2) to B, processStyle (index 3) to 1, and toggle showSparkline (index 13)
+  stdin.emit('data', '\u001b[B') // index 2 = pref-status-bar-layout
+  stdin.emit('data', '\r') // open prefs-layout
+  stdin.emit('data', '2') // B
+  assert.equal(cfg.statusBarLayout, 'B')
+  stdin.emit('data', '\u001b') // back to prefs (index 2)
+
+  stdin.emit('data', '\u001b[B') // index 3 = pref-process-style
+  stdin.emit('data', '\r') // open prefs-process-style
+  stdin.emit('data', '1') // 1
+  assert.equal(cfg.processStyle, 1)
+  stdin.emit('data', '\u001b') // back to prefs (index 3)
+
+  // Prefs menu: 3=processStyle, 10=outerBorder, 11=showSessionId, 12=showBranch, 13=showSparkline, ..., 17=save-prefs
   for (let i = 0; i < 7; i += 1) stdin.emit('data', '\u001b[B')
   stdin.emit('data', '\r') // toggle outerBorder -> false
   assert.equal(cfg.outerBorder, false)
   assert.equal(frames[frames.length - 1].frame.outerBorder, false)
 
+  for (let i = 0; i < 3; i += 1) stdin.emit('data', '\u001b[B')
+  stdin.emit('data', '\r') // toggle showSparkline -> false
+  assert.equal(cfg.showSparkline, false)
+
   for (let i = 0; i < 4; i += 1) stdin.emit('data', '\u001b[B')
   stdin.emit('data', '\r') // save-prefs
   await new Promise(r => setTimeout(r, 15))
-  assert.deepEqual(saved, [{ artPack: 'atelier', outerBorder: false, asciiArt: true }])
+  assert.deepEqual(saved, [{
+    artPack: 'atelier',
+    statusBarLayout: 'B',
+    processStyle: 1,
+    outerBorder: false,
+    showSessionId: undefined,
+    showBranch: undefined,
+    showSparkline: false,
+    asciiArt: true,
+  }])
 
   // Esc back to root, open sessions workbench (3) -> picker -> action: 'home' loops back!
   stdin.emit('data', '\u001b')
@@ -683,4 +718,31 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   stdin.emit('data', '\u0004')
   const outcome = await run
   assert.deepEqual(outcome, { quit: true })
+})
+
+test('home passes explicit frame.footer and renders bottom footer via real Screen without legacy frame.status', async () => {
+  const { stdin, stdout } = makeTty(90, 24)
+  const realScreen = new Screen(stdout)
+  const run = home({
+    rpc: async () => ({}),
+    open: async () => {},
+    list: async () => {},
+    picker: async () => {},
+    stdin,
+    stdout,
+    screen: realScreen,
+    env: { NO_COLOR: '1' },
+    initialStatus: {
+      status: 'connected',
+      base: 'http://127.0.0.1:3080',
+      sourceLabel: '默认',
+      totalCount: 1,
+      runningCount: 0,
+      sessions: [],
+    },
+  })
+  const plain = stripAnsi(stdout.chunks.join(''))
+  assert.ok(plain.includes('127.0.0.1:3080'), 'footer rendered on real Screen')
+  stdin.emit('data', 'q')
+  await run
 })

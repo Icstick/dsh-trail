@@ -1,14 +1,14 @@
-// The transcript is built twice: once as units (one per event) and once as the
-// flat lines the screen eats. This file pins the two together: the flat output
-// must not change when the unit layer is introduced, and every unit must be
-// addressable by an id.
+// The transcript is built twice: once as units (with Style 2 process grouping)
+// and once as flat lines. This file pins both together and verifies unit addressing,
+// folding, anchoring, and Styles 1/2/3 across the fixture.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildLines, buildUnits } from '../src/ui/view.mjs'
-import { S } from '../src/render/symbols.mjs'
-import { createSessionState } from '../src/session/store.mjs'
+import { buildLines, buildUnits, createUnitCache } from '../src/ui/view.mjs'
+import { S, CHECK, CARET_CLOSED, CARET_OPEN, TREE_LAST, RAIL } from '../src/render/symbols.mjs'
+import { SPIN_FRAMES } from '../src/ui/spin.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
 
 const fixture = () => ({
   events: [
@@ -39,55 +39,57 @@ const options = {
 
 const stripAnsi = text => String(text).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 
-// Unlike neighbours keep a blank line between them: a tool call no longer runs
-// straight into the prose above it, and a result stays glued to its own call.
-const GOLDEN = [
-  '',
-  '\u001b[36m▎ 先看下 src/main.mjs\u001b[0m',
-  '',
-  '\u001b[90m  ' + S.reasoning + ' 先确认 import\u001b[0m',
-  // Thinking and the answer arrive in the same assistant message; the seam is
-  // drawn here so the answer does not read as more thinking.
-  '',
-  '\u001b[1;37m  结论\u001b[0m',
-  '\u001b[37m  跑得通\u001b[0m',
-  '',
-  '\u001b[33m  ' + S.tool + '  read · src/main.mjs\u001b[0m',
-  '\u001b[2m  ↳ 2 行结果已折叠（/details toolResult summary 展开）  500ms\u001b[0m',
-  '',
-  '\u001b[35m  ⧗ pwsh · npm test\u001b[0m',
-  '\u001b[35m  ⧗ pwsh 完成 · npm test\u001b[0m',
-  '',
-  '\u001b[2m  ' + S.approval + ' run_code 请求授权\u001b[0m',
-  '\u001b[2m    needs danger-full-access\u001b[0m',
-  '\u001b[2m    evidence: ev_1\u001b[0m',
-  '\u001b[2m  ' + S.approval + ' run_code 已拒绝\u001b[0m',
-  '',
-  '\u001b[31m  ' + S.error + ' boom\u001b[0m',
-  '',
-  '\u001b[2m  ⤷ 子代理 checker\u001b[0m',
-]
-
-test('the flat transcript still renders exactly what it did before units existed', () => {
-  assert.deepEqual(buildLines(fixture(), options), GOLDEN)
-})
-
-test('units flatten back into the same lines', () => {
-  const units = buildUnits(fixture(), options)
-  assert.deepEqual(units.flatMap(unit => unit.lines), GOLDEN)
-})
-
-test('every unit has an id and a kind that says where it came from', () => {
-  const units = buildUnits(fixture(), options)
-  assert.equal(units.length, 11, 'one unit per event')
-  for (const unit of units) {
-    assert.equal(typeof unit.id, 'string')
-    assert.ok(unit.id.length > 0)
-    assert.equal(typeof unit.kind, 'string')
+test('units flatten back into buildLines identically across Style 1, Style 2 (default), and Style 3', () => {
+  for (const processStyle of [undefined, 1, 2, 3]) {
+    const opts = processStyle === undefined ? options : { ...options, processStyle }
+    const units = buildUnits(fixture(), opts)
+    const lines = buildLines(fixture(), opts)
+    assert.deepEqual(units.flatMap(unit => unit.lines), lines, `style=${processStyle}`)
+    const joined = lines.map(stripAnsi).join('\n')
+    assert.equal(joined.includes('/details toolResult summary'), false)
+    assert.equal(joined.includes('行结果已折叠'), false)
   }
-  const kinds = units.map(unit => unit.kind)
-  assert.deepEqual(kinds.slice(0, 4), ['user', 'assistant', 'tool', 'result'])
-  assert.ok(kinds.includes('job') && kinds.includes('approval') && kinds.includes('error') && kinds.includes('subagent'))
+})
+
+test('default Style 2 groups adjacent process events and exposes memberIds, seqs, and auto-collapse', () => {
+  const units = buildUnits(fixture(), options)
+  // user(e1), assistant(e2), process(e3..e9), error(e10), process(e11)
+  assert.equal(units.length, 5)
+  assert.deepEqual(units.map(u => u.id), ['e1', 'e2', 'e3', 'e10', 'e11'])
+  assert.deepEqual(units.map(u => u.kind), ['user', 'assistant', 'process', 'error', 'process'])
+
+  const settledGroup = units[2]
+  assert.deepEqual(settledGroup.memberIds, ['e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9'])
+  assert.equal(settledGroup.event.seq, 9)
+  assert.equal(settledGroup.hasPending, false)
+  assert.equal(settledGroup.collapsed, true)
+  assert.equal(settledGroup.autoCollapsed, true)
+  const gPlain = settledGroup.lines.map(stripAnsi).filter(Boolean)
+  assert.equal(gPlain.length, 1)
+  assert.ok(gPlain[0].includes(CARET_CLOSED + ' ' + S.error + ' 工具链执行异常 (3 步 \u00b7 1 失败)'), gPlain[0])
+
+  const activeGroup = units[4]
+  assert.equal(activeGroup.hasPending, true)
+  assert.equal(activeGroup.collapsed, false)
+  const aPlain = activeGroup.lines.map(stripAnsi).filter(Boolean)
+  assert.ok(aPlain[0].includes(CARET_OPEN + ' ' + SPIN_FRAMES[0] + ' 正在执行工具链'), aPlain[0])
+  assert.ok(aPlain[1].includes(TREE_LAST + ' ' + SPIN_FRAMES[0] + ' subagent checker'), aPlain[1])
+})
+
+test('explicit Style 1 (rail) and Style 3 (pill) correlate pairs cleanly without boilerplate', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const s1 = buildUnits(fixture(), { ...options, width: 80, palette: pal, processStyle: 1 })
+  const s1Plain = s1.flatMap(u => u.lines).map(stripAnsi)
+  assert.ok(s1Plain.some(l => l.startsWith('  ' + RAIL + ' ' + CHECK + ' read') && l.includes('600ms')))
+  assert.ok(s1Plain.some(l => l.startsWith('  ' + RAIL + ' ' + CHECK + ' job pwsh')))
+  assert.ok(s1Plain.some(l => l.startsWith('  ' + RAIL + ' ' + S.error + ' run_code 已拒绝')))
+
+  const s3 = buildUnits(fixture(), { ...options, width: 80, palette: pal, processStyle: 3, capability: 'truecolor' })
+  const s3Plain = s3.flatMap(u => u.lines).map(stripAnsi)
+  assert.ok(s3Plain.some(l => l.includes('THINK') && l.includes('先确认 import')))
+  assert.ok(s3Plain.some(l => l.includes('READ ' + CHECK) && l.includes('src/main.mjs')))
+  assert.ok(s3Plain.some(l => l.includes('JOB ' + CHECK)))
+  assert.ok(s3Plain.some(l => l.includes('ERR ' + S.error) && l.includes('boom')))
 })
 
 test('an event that renders nothing still leaves a unit of its own', () => {
@@ -98,7 +100,8 @@ test('an event that renders nothing still leaves a unit of its own', () => {
   assert.ok(units[1].lines.some(line => line.includes('hi')))
 })
 
-test('folding one unit replaces its lines with a single hint', () => {
+test('folding one prose unit replaces its lines with a single hint', () => {
+  const baseline = buildLines(fixture(), options)
   const before = buildUnits(fixture(), options).find(unit => unit.id === 'e2').lines.length
   assert.ok(before > 1, 'the unit has something to fold')
   const units = buildUnits(fixture(), { ...options, folded: new Set(['e2']) })
@@ -107,26 +110,31 @@ test('folding one unit replaces its lines with a single hint', () => {
   assert.equal(folded.lines.length, 1)
   assert.match(stripAnsi(folded.lines[0]), new RegExp('已折叠 ' + before + ' 行'))
   const flat = buildLines(fixture(), { ...options, folded: new Set(['e2']) })
-  assert.equal(flat.length, GOLDEN.length - before + 1)
+  assert.equal(flat.length, baseline.length - before + 1)
 })
 
 test('folding an empty unit or an unknown id changes nothing', () => {
-  assert.deepEqual(buildLines(fixture(), { ...options, folded: new Set(['nope']) }), GOLDEN)
+  const baseline = buildLines(fixture(), options)
+  assert.deepEqual(buildLines(fixture(), { ...options, folded: new Set(['nope']) }), baseline)
   const state = { events: [{ seq: 1, type: 'session-log-deepseek/x', data: {} }], header: null, projections: {}, hasMore: false, streaming: new Map() }
   assert.deepEqual(buildUnits(state, { ...options, folded: new Set(['e1']) })[0].lines, [])
 })
 
-test('the anchored unit is marked on its first line only', () => {
+test('the anchored unit is marked on its first line only (including memberId inside a process group)', () => {
   const units = buildUnits(fixture(), { ...options, anchor: 'e2' })
   const anchored = units.find(unit => unit.id === 'e2')
   assert.equal(anchored.anchored, true)
   assert.match(stripAnsi(anchored.lines[0]), /^▸ /)
   assert.equal(anchored.lines.length, buildUnits(fixture(), options).find(unit => unit.id === 'e2').lines.length)
   assert.equal(units.filter(unit => unit.anchored).length, 1)
+
+  const memberAnchored = buildUnits(fixture(), { ...options, anchor: 'e4' })
+  assert.equal(memberAnchored.find(u => u.id === 'e3').anchored, true)
 })
 
 test('an anchor that does not exist leaves the transcript alone', () => {
-  assert.deepEqual(buildLines(fixture(), { ...options, anchor: 'nope' }), GOLDEN)
+  const baseline = buildLines(fixture(), options)
+  assert.deepEqual(buildLines(fixture(), { ...options, anchor: 'nope' }), baseline)
 })
 
 test('6-key details object falls back cleanly to system/job/approval defaults', () => {
@@ -166,8 +174,6 @@ test('a user message echoed into the inbox renders once, not twice', () => {
 })
 
 test('an inbox echo that arrives before its user message is still dropped', () => {
-  // The host does not guarantee which copy lands first; matching on arrival order
-  // is what let the same turn show up twice.
   const body = '我发送的内容还是会显示两遍'
   const units = buildUnits(plainState([
     { seq: 1, type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: body }], source: { kind: 'user', rpcId: 'r-1' } }] } },
@@ -178,9 +184,6 @@ test('an inbox echo that arrives before its user message is still dropped', () =
 })
 
 test('a plugin injection recorded twice is drawn once', () => {
-  // An attached image arrives as a 系统注入 splice and again as a ptc-mode
-  // user/message; both describe the same payload, so only one is drawn. (Ambient
-  // sources such as plugin:deja are hidden by default, hence ptc-mode here.)
   const body = '同一段文字'
   const units = buildUnits(plainState([
     { seq: 1, type: 'user/message', data: { source: { kind: 'ptc-mode' }, content: [{ type: 'text', text: body }], role: 'user' } },
@@ -198,4 +201,25 @@ test('a different inbox splice is still rendered', () => {
   const plain = units.map(u => stripAnsi(u.lines.join('\n'))).join('\n')
   assert.ok(plain.includes('真正的消息'))
   assert.ok(plain.includes('后台扫描完成'), 'other splices survive: ' + plain.slice(0, 300))
+})
+
+test('buildUnits cache invalidates leading separator spacing when events are prepended', () => {
+  const theme = createTheme('midnight', { capability: 'none' })
+  const cache = createUnitCache()
+  const e10 = { seq: 10, type: 'assistant/message', time: 5000, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'Second part' }] } } }
+
+  const before = buildUnits({ events: [e10], streaming: new Map() }, { width: 80, theme, processStyle: 2, cache })
+  assert.equal(stripAnsi(before[0].lines[0]), '  Second part')
+
+  const prepended = [
+    { seq: 8, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'Read', arguments: '{"path":"x"}' } },
+    { seq: 9, type: 'tool/result', time: 2000, data: { message: { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },
+    e10,
+  ]
+  const after = buildUnits({ events: prepended, streaming: new Map() }, { width: 80, theme, processStyle: 2, cache })
+  const fresh = buildUnits({ events: prepended, streaming: new Map() }, { width: 80, theme, processStyle: 2 })
+  const cachedLast = after.find(u => u.id === before[0].id)
+  const freshLast = fresh.find(u => u.id === before[0].id)
+  assert.deepEqual(cachedLast.lines, freshLast.lines)
+  assert.equal(cachedLast.lines[0], '')
 })

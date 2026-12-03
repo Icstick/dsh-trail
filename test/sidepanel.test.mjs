@@ -141,3 +141,50 @@ test('sidePanel shows high-watermark alert >= 85%, live/post timing stats, safe 
   assert.equal(invalid.body.map(stripAnsi).join('\n').includes('NaN'), false)
   assert.match(invalid.body.map(stripAnsi).join('\n'), /tokens\s+\?/)
 })
+
+test('sidePanel renders active background jobs/agents in 会话 and projections goal/todos in 当前进展', () => {
+  const st = state({
+    events: [
+      { seq: 1, type: 'job/registered', data: { jobId: 'j1' } },
+      { seq: 2, type: 'job/registered', data: { jobId: 'j2' } },
+      { seq: 3, type: 'job/settled', data: { jobId: 'j1' } },
+      { seq: 4, type: 'subagent/start', data: { subagentId: 'a1' } },
+      { seq: 5, type: 'subagent/start', data: { subagentId: 'a2' } },
+    ],
+    projections: {
+      contextPressure: { projectedTokens: 25000, contextWindow: 100000 },
+      modelSelection: { lastUsed: { model: 'deepseek-flash' } },
+      goal: { objective: 'Stabilize live projections' },
+      todos: [
+        { id: '1', content: 'Fix store', status: 'completed' },
+        { id: '2', content: 'Update sidepanel', status: 'in_progress' },
+        { id: '3', content: 'Run tests', status: 'pending' },
+      ],
+    },
+  })
+  const plain = sidePanel(st, {}, 160).body.map(stripAnsi).join('\n')
+  assert.match(plain, /active\s+1 job · 2 agent/)
+  assert.match(plain, /当前进展/)
+  assert.match(plain, /goal\s+Stabilize live/)
+  assert.match(plain, /todos\s+1\/3 完成/)
+  assert.match(plain, /doing\s+Update sidepanel/)
+
+  // When all todos are completed and goal is cleared, doing is omitted and todos still renders
+  const doneState = state({
+    events: [
+      { seq: 1, type: 'job/registered', data: { jobId: 'j1' } },
+      { seq: 2, type: 'job/settled', data: { jobId: 'j1' } },
+    ],
+    projections: {
+      todos: [{ id: '1', content: 'All done', status: 'completed' }],
+    },
+  })
+  const donePlain = sidePanel(doneState, {}, 160).body.map(stripAnsi).join('\n')
+  assert.equal(donePlain.includes('active'), false)
+  assert.match(donePlain, /todos\s+1\/1 完成/)
+  assert.equal(donePlain.includes('doing'), false)
+
+  // sidepanelWorkState=false hides 当前进展 even with projections goal/todos
+  const hidden = sidePanel(st, {}, 160, { sidepanelWorkState: false }).body.map(stripAnsi).join('\n')
+  assert.equal(hidden.includes('当前进展'), false)
+})

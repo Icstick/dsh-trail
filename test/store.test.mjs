@@ -197,6 +197,7 @@ test('UT-SEC-12: trimIfNeeded 4-state transitions, seen cleanup, hasMore=true, a
     follow: async function* () {},
     rpc: async (method, args) => {
       if (method === 'session/state') return { queue: [] }
+      if (method === 'session/projections') return {}
       pageCalls.push({ method, args })
       const records = []
       for (let seq = 1; seq <= 50; seq += 1) {
@@ -339,4 +340,107 @@ test('regression F6-1: assistant-stream start guards epoch-1970 startedAt agains
   const small = createSessionState({ now: () => 2000 })
   small.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3', startedAt: 1000 } })
   assert.equal(small.streaming.get('a3').startedAt, 1000)
+})
+
+test('mergeProjections unwraps values, ignores pure session/state objects, and shallow-merges patches', () => {
+  const state = createSessionState()
+  assert.equal(state.mergeProjections(null), false)
+  assert.equal(state.mergeProjections('bad'), false)
+  assert.equal(state.mergeProjections(['bad']), false)
+  assert.equal(state.mergeProjections({ queue: [] }), false)
+  assert.equal(state.projections, null)
+
+  assert.equal(state.mergeProjections({ values: { title: 'Wrapped', modelSelection: { lastUsed: { model: 'm1' } } } }), true)
+  assert.equal(state.projections.title, 'Wrapped')
+  assert.equal(state.projections.modelSelection.lastUsed.model, 'm1')
+
+  assert.equal(state.mergeProjections({ queue: ['a'], title: 'Updated' }), true)
+  assert.equal(state.projections.title, 'Updated')
+  assert.equal(state.projections.modelSelection.lastUsed.model, 'm1')
+})
+
+test('live event ingest updates projections for title, model, contextWindow, todos, goal, and permissions', () => {
+  const state = createSessionState()
+  state.ingest({
+    type: 'snapshot',
+    header: { id: 's1' },
+    projections: { values: { title: 'Init', modelSelection: { next: { model: 'next-m' } } } },
+    cursor: 1,
+    hasMore: false,
+    records: [],
+  })
+
+  // request/context does not fabricate contextPressure when absent
+  state.ingest({ type: 'event', event: { seq: 2, type: 'request/context', data: { contextWindow: 128000 } } })
+  assert.equal(state.projections.contextPressure, undefined)
+
+  // Once contextPressure exists, request/context updates contextWindow
+  state.mergeProjections({ contextPressure: { projectedTokens: 4000, contextWindow: 64000 } })
+  state.ingest({ type: 'event', event: { seq: 3, type: 'request/context', data: { contextWindow: 200000 } } })
+  assert.deepEqual(state.projections.contextPressure, { projectedTokens: 4000, contextWindow: 200000 })
+
+  // session/title ignores blank strings and applies valid titles
+  state.ingest({ type: 'event', event: { seq: 4, type: 'session/title', data: { title: '   ' } } })
+  assert.equal(state.projections.title, 'Init')
+  state.ingest({ type: 'event', event: { seq: 5, type: 'session/title', data: { title: 'Live Title' } } })
+  assert.equal(state.projections.title, 'Live Title')
+
+  // request/header updates modelSelection.lastUsed while keeping next
+  state.ingest({
+    type: 'event',
+    event: {
+      seq: 6,
+      type: 'request/header',
+      data: { header: { config: { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' } } },
+    },
+  })
+  assert.equal(state.projections.modelSelection.next.model, 'next-m')
+  assert.deepEqual(state.projections.modelSelection.lastUsed, {
+    provider: 'deepseek',
+    model: 'deepseek-reasoner',
+    reasoningEffort: 'high',
+  })
+
+  // todo/write, goal/change, permission/preset
+  const todos = [{ id: 't1', content: 'Implement fix', status: 'in_progress' }]
+  state.ingest({ type: 'event', event: { seq: 7, type: 'todo/write', data: { todos } } })
+  assert.deepEqual(state.projections.todos, todos)
+
+  state.ingest({ type: 'event', event: { seq: 8, type: 'goal/change', data: { operation: 'set', goal: { objective: 'Ship v2' } } } })
+  assert.deepEqual(state.projections.goal, { objective: 'Ship v2' })
+  state.ingest({ type: 'event', event: { seq: 9, type: 'goal/change', data: { operation: 'clear' } } })
+  assert.equal(state.projections.goal, null)
+
+  state.ingest({ type: 'event', event: { seq: 10, type: 'permission/preset', data: { preset: 'auto-edit' } } })
+  assert.deepEqual(state.projections.permissions, { currentValue: 'auto-edit' })
+
+  // Duplicate event must not mutate projections
+  state.ingest({ type: 'event', event: { seq: 5, type: 'session/title', data: { title: 'Stale Replay' } } })
+  assert.equal(state.projections.title, 'Live Title')
+})
+
+test('live event ingest auto-closes matching open streaming entries on assistant/message, step/end, and turn completion', () => {
+  let tick = 1000
+  const state = createSessionState({ now: () => tick })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a-t1-s1', turn: 1, step: 1 } })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a-t1-s2', turn: 1, step: 2 } })
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a-t2-s1', turn: 2, step: 1 } })
+
+  tick = 2000
+  state.ingest({ type: 'event', event: { seq: 1, type: 'assistant/message', data: { turn: 1, step: 1 } } })
+  assert.equal(state.streaming.get('a-t1-s1').done, true)
+  assert.equal(state.streaming.get('a-t1-s1').endedAt, 2000)
+  assert.equal(state.streaming.get('a-t1-s2').done, false)
+  assert.equal(state.streaming.get('a-t2-s1').done, false)
+
+  tick = 3000
+  state.ingest({ type: 'event', event: { seq: 2, type: 'step/end', data: { turn: 1, step: 2 } } })
+  assert.equal(state.streaming.get('a-t1-s2').done, true)
+  assert.equal(state.streaming.get('a-t1-s2').endedAt, 3000)
+  assert.equal(state.streaming.get('a-t2-s1').done, false)
+
+  tick = 4000
+  state.ingest({ type: 'event', event: { seq: 3, type: 'turn/end', data: {} } })
+  assert.equal(state.streaming.get('a-t2-s1').done, true)
+  assert.equal(state.streaming.get('a-t2-s1').endedAt, 4000)
 })

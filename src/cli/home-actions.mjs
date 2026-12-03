@@ -2,6 +2,7 @@
 import { shortCwd } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { clipFlat } from '../ui/width.mjs'
+import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
 import {
   buildWhereViewer,
   buildDoctorViewer,
@@ -299,6 +300,16 @@ export function createHomeActions(ctx) {
         setNotice(`已切换视觉风格：${act.value}`, false)
         draw()
         return
+      case 'set-status-bar-layout':
+        localConfig.statusBarLayout = normalizeStatusBarLayout(act.value)
+        setNotice(`已切换顶栏布局：${localConfig.statusBarLayout}`, false)
+        draw()
+        return
+      case 'set-process-style':
+        localConfig.processStyle = normalizeProcessStyle(act.value)
+        setNotice(`已切换过程风格：${localConfig.processStyle}`, false)
+        draw()
+        return
       case 'set-system-detail':
         localConfig.details = { ...(localConfig.details ?? {}), system: act.value }
         setNotice(`后台消息显示已设为：${act.value}`, false)
@@ -323,6 +334,15 @@ export function createHomeActions(ctx) {
         } else if (act.key === 'outerBorder') {
           localConfig.outerBorder = localConfig.outerBorder === false
           setNotice(`全屏外边框：${localConfig.outerBorder ? '开' : '关'}`, false)
+        } else if (act.key === 'showSessionId') {
+          localConfig.showSessionId = localConfig.showSessionId === false
+          setNotice(`顶栏短 #ID：${localConfig.showSessionId ? '开' : '关'}`, false)
+        } else if (act.key === 'showBranch') {
+          localConfig.showBranch = localConfig.showBranch === false
+          setNotice(`顶栏目录/分支：${localConfig.showBranch ? '开' : '关'}`, false)
+        } else if (act.key === 'showSparkline') {
+          localConfig.showSparkline = localConfig.showSparkline === false
+          setNotice(`速率微图：${localConfig.showSparkline ? '开' : '关'}`, false)
         } else if (act.key === 'asciiArt') {
           localConfig.asciiArt = localConfig.asciiArt === false
           setNotice(`ASCII 装饰：${localConfig.asciiArt ? '开' : '关'}`, false)

@@ -192,3 +192,22 @@ test('kitty lock modifiers (NumLock/CapsLock), Shift+Tab, Alt+Shift, and CSI fun
   assert.equal(map.resolve(normalizeKey('\u001b[13;130u'), 'composer')?.action, 'input:newline')
   assert.equal(map.resolve(normalizeKey('\u001b[1;129R'), 'view')?.action, 'search:next')
 })
+
+test('ctrl+o resolves to tools:cycle-level across raw and kitty sequences with zero DEFAULT_BINDINGS collisions', () => {
+  const map = createKeymap()
+  assert.equal(parseKey('ctrl+o'), '\x0f')
+  assert.equal(map.resolve('\x0f', 'global')?.action, 'tools:cycle-level')
+  assert.equal(map.resolve(normalizeKey('\u001b[111;5u'), 'global')?.action, 'tools:cycle-level')
+  assert.equal(map.resolve(normalizeKey('\u001b[111;133u'), 'global')?.action, 'tools:cycle-level')
+
+  // Verify zero keybinding collisions across DEFAULT_BINDINGS
+  const seen = new Map()
+  for (const [action, entry] of Object.entries(DEFAULT_BINDINGS)) {
+    for (const spec of entry.keys) {
+      const bytes = parseKey(spec)
+      const slotKey = entry.context + ':' + bytes
+      assert.equal(seen.has(slotKey), false, `key collision on ${spec} between ${seen.get(slotKey)} and ${action}`)
+      seen.set(slotKey, action)
+    }
+  }
+})

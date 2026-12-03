@@ -204,7 +204,7 @@ export const picker = async ({
     screen.draw(lines, {
       input: '',
       prompt: '',
-      status,
+      footer: status,
       outerBorder: useOuterBorder,
       outerTitle: 'dsh-trail · 会话',
       outerBadge: FILTER_LABELS[filterMode] + ' · ' + posText,

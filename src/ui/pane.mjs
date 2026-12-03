@@ -5,6 +5,15 @@ import { abortableSleep } from '../connect/sleep.mjs'
 import { clipFlat } from './width.mjs'
 
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+const PROJECTIONS_THROTTLE_MS = 1500
+const REFRESH_PROJECTION_EVENTS = new Set([
+  'step/end',
+  'turn/end',
+  'turn/completed',
+  'turn/error',
+  'compaction/end',
+  'session/title',
+])
 
 const initialExtra = () => ({
   connected: false,
@@ -41,6 +50,9 @@ export function createPane({
   const sleep = wait ?? abortableSleep
   const clock = typeof now === 'function' ? now : () => Date.now()
   let turnStartEventTime = null
+  let projectionsEpoch = 0
+  let lastProjectionsAt = null
+  let projectionsTimer = null
   const pane = {
     sessionId,
     state: createSessionState({ now: clock }),
@@ -52,6 +64,55 @@ export function createPane({
   const touch = () => onUpdate(pane)
 
   const trimOptions = () => (maxEvents === undefined ? {} : { maxEvents })
+
+  const clearProjectionsTimer = () => {
+    if (projectionsTimer !== null) {
+      clearTimeout(projectionsTimer)
+      projectionsTimer = null
+    }
+  }
+
+  const runProjectionsRpc = async () => {
+    const reqEpoch = projectionsEpoch
+    const reqController = pane.controller
+    const reqState = pane.state
+    if (reqController.signal.aborted) return
+    lastProjectionsAt = clock()
+    try {
+      const res = await rpc('session/projections', { request: { sessionId: pane.sessionId } })
+      if (reqEpoch !== projectionsEpoch || reqController.signal.aborted || pane.state !== reqState) return
+      if (pane.state.mergeProjections?.(res)) touch()
+    } catch {
+      // Projections refresh is best-effort; a failed probe must not disturb the view.
+    }
+  }
+
+  /** Refresh projections via RPC, throttled with trailing coalesce unless immediate. */
+  const refreshProjections = ({ immediate = false } = {}) => {
+    if (typeof rpc !== 'function' || pane.controller.signal.aborted) return
+    if (immediate) {
+      clearProjectionsTimer()
+      void runProjectionsRpc()
+      return
+    }
+    const nowTs = clock()
+    const elapsed = lastProjectionsAt === null ? PROJECTIONS_THROTTLE_MS : Math.max(0, nowTs - lastProjectionsAt)
+    if (elapsed >= PROJECTIONS_THROTTLE_MS) {
+      clearProjectionsTimer()
+      void runProjectionsRpc()
+      return
+    }
+    if (projectionsTimer !== null) return
+    const waitMs = Math.max(1, PROJECTIONS_THROTTLE_MS - elapsed)
+    const scheduledEpoch = projectionsEpoch
+    const scheduledController = pane.controller
+    projectionsTimer = setTimeout(() => {
+      projectionsTimer = null
+      if (scheduledEpoch !== projectionsEpoch || scheduledController.signal.aborted) return
+      void runProjectionsRpc()
+    }, waitMs)
+    projectionsTimer.unref?.()
+  }
 
   const refreshQueue = async () => {
     try {
@@ -80,6 +141,12 @@ export function createPane({
         pane.extra.note = 'Host journal v' + version + '，本客户端按 v' + JOURNAL_VERSION + ' 写的'
       }
       void refreshQueue()
+      if (
+        pane.state.events.length > 0 &&
+        (!pane.state.projections?.contextPressure || !pane.state.projections?.modelSelection)
+      ) {
+        refreshProjections({ immediate: true })
+      }
     }
     if (outcome.kind === 'event') {
       const type = outcome.event?.type
@@ -111,6 +178,9 @@ export function createPane({
         pane.extra.turnStartedAt = null
         turnStartEventTime = null
         if (wasRunning) onTurnEnd?.(pane, outcome.event)
+      }
+      if (REFRESH_PROJECTION_EVENTS.has(type)) {
+        refreshProjections({ immediate: type !== 'step/end' })
       }
     }
     if (outcome.kind === 'assistant-stream') {
@@ -202,12 +272,16 @@ export function createPane({
   }
 
   const stop = () => {
+    projectionsEpoch += 1
+    clearProjectionsTimer()
     try { pane.controller.abort() } catch {}
   }
 
   /** Watch a different Session in the same slot. */
   const retarget = nextSessionId => {
     stop()
+    clearProjectionsTimer()
+    lastProjectionsAt = null
     pane.controller = new AbortController()
     pane.sessionId = nextSessionId
     pane.state = createSessionState({ now: clock })
@@ -231,6 +305,6 @@ export function createPane({
         if (trimmed?.length > 0) onTrim?.(trimmed, pane)
       }
     },
-    start, stop, retarget, ingest, loadOlder, refreshQueue,
+    start, stop, retarget, ingest, loadOlder, refreshQueue, refreshProjections,
   }
 }

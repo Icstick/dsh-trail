@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { picker } from '../src/cli/picker.mjs'
+import { Screen } from '../src/ui/screen.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 
 function makeTty(columns = 100, rows = 24) {
@@ -284,6 +285,8 @@ test('picker supports Tab filter cycling, Ctrl+S two-pane split open, outerBorde
 
   await new Promise(r => setImmediate(r))
   assert.equal(frames[0].frame.outerBorder, true)
+  assert.equal(typeof frames[0].frame.footer, 'string')
+  assert.equal(frames[0].frame.status, undefined)
 
   // Tab -> running only (1 item: session-1)
   stdin.emit('data', '\t')
@@ -308,4 +311,24 @@ test('picker supports Tab filter cycling, Ctrl+S two-pane split open, outerBorde
   const outcome = await run
   assert.deepEqual(opened, [{ id: 'session-1', secondId: 'session-3' }])
   assert.equal(outcome.action, 'home')
+})
+
+test('picker renders explicit footer via real Screen', async () => {
+  const { stdin, stdout } = makeTty(90, 20)
+  const realScreen = new Screen(stdout)
+  const run = picker({
+    rpc: async () => ({ items: [sampleItems[0]] }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen: realScreen,
+    env: { NO_COLOR: '1' },
+  })
+  await new Promise(r => setImmediate(r))
+  const plain = stripAnsi(stdout.chunks.join(''))
+  assert.ok(plain.includes('Enter 打开'), 'picker footer rendered on real Screen')
+  stdin.emit('data', 'q')
+  await run
 })

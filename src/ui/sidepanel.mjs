@@ -8,6 +8,7 @@ import { formatDuration } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, parseWorkState } from './background.mjs'
 import { resolveContextPressure, resolveTimingStats } from './view.mjs'
+import { countActiveBackground } from './status-bar.mjs'
 import { renderPixelSprite, MASCOT_POSES } from './ascii-art.mjs'
 import { artPackOf } from './art-pack.mjs'
 
@@ -178,6 +179,14 @@ export function sidePanel(state, extra = {}, columns = 0, {
   field('events', state?.events?.length ?? 0)
   field('preset', state?.header?.agentPreset ?? '?')
   if (extra?.queueSize) field('queue', extra.queueSize)
+  const bg = countActiveBackground(state)
+  if (bg.jobs > 0 || bg.agents > 0) {
+    field(
+      'active',
+      [bg.jobs > 0 ? bg.jobs + ' job' : '', bg.agents > 0 ? bg.agents + ' agent' : ''].filter(Boolean).join(' · '),
+      C?.job || C?.accent || null,
+    )
+  }
   if (extra?.running) {
     if (timing.elapsedMs !== null) field('elapsed', formatDuration(timing.elapsedMs))
     if (timing.rateCps !== null) field('rate', timing.rateCps + ' c/s', C?.info || null)
@@ -189,10 +198,21 @@ export function sidePanel(state, extra = {}, columns = 0, {
 
   if (sidepanelWorkState !== false) {
     const ws = extractLatestWorkState(state?.events)
-    if (ws) {
+    const projGoal = clipFlat(
+      String(state?.projections?.goal?.objective ?? state?.projections?.goal?.title ?? (typeof state?.projections?.goal === 'string' ? state.projections.goal : '')),
+      inner,
+    )
+    const todos = Array.isArray(state?.projections?.todos) ? state.projections.todos : []
+    if (ws || projGoal || todos.length > 0) {
       heading('当前进展')
-      if (ws.goal) field('goal', ws.goal)
-      if (ws.next) field('next', ws.next)
+      if (ws?.goal || projGoal) field('goal', ws?.goal || projGoal)
+      if (ws?.next) field('next', ws.next)
+      if (todos.length > 0) {
+        const doneCount = todos.filter(t => t?.status === 'completed').length
+        field('todos', doneCount + '/' + todos.length + ' 完成', doneCount === todos.length ? (C?.success || null) : (C?.accent || null))
+        const activeTodo = todos.find(t => t?.status === 'in_progress') ?? todos.find(t => t?.status !== 'completed')
+        if (activeTodo?.content) field('doing', activeTodo.content, C?.info || null)
+      }
     }
   }
 

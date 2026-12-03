@@ -52,14 +52,45 @@ const findClosingParen = (str, from) => {
   return -1
 }
 
+const CHROMATIC_SGR_RE = /\x1b\[[0-9;]*(?:3[0-7]|9[0-7]|38;[25];)[0-9;]*m/
+
+const isChromaticPalette = palette =>
+  Boolean(palette?.reset) && CHROMATIC_SGR_RE.test(palette?.accent || palette?.heading || '')
+
+const extractHeadingFg = heading => {
+  if (typeof heading !== 'string' || !heading) return ''
+  return heading.replace(/\x1b\[([0-9;]*)m/g, (_, params) => {
+    const parts = params.split(';')
+    const kept = []
+    for (let i = 0; i < parts.length; i += 1) {
+      const p = parts[i]
+      if ((p === '38' || p === '48') && parts[i + 1] === '2' && i + 4 < parts.length) {
+        kept.push(parts[i], parts[i + 1], parts[i + 2], parts[i + 3], parts[i + 4])
+        i += 4
+        continue
+      }
+      if ((p === '38' || p === '48') && parts[i + 1] === '5' && i + 2 < parts.length) {
+        kept.push(parts[i], parts[i + 1], parts[i + 2])
+        i += 2
+        continue
+      }
+      if (p !== '' && p !== '1') kept.push(p)
+    }
+    return kept.length > 0 ? '\x1b[' + kept.join(';') + 'm' : ''
+  })
+}
+
 function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} } = {}) {
   const str = String(text ?? '')
   const noColor = Boolean(palette && !palette.reset)
   const reset = palette?.reset ?? '\x1b[0m'
   const allowSgr = !noColor
   const allowOsc8 = osc8 !== false && !noColor
+  const isChromatic = isChromaticPalette(palette)
   const inlineCodeCol = allowSgr ? (palette?.inlineCode || '') : ''
   const linkCol = allowSgr ? (palette?.link || '') : ''
+  const boldFg = allowSgr && isChromatic ? extractHeadingFg(palette?.heading) : ''
+  const italicFg = allowSgr && isChromatic ? (palette?.quoteText || '') : ''
   const activeAttrs = allowSgr
     ? (attrs.bold ? '\x1b[1m' : '') + (attrs.italic ? '\x1b[3m' : '') + (attrs.strike ? '\x1b[9m' : '')
     : ''
@@ -83,7 +114,9 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
       const end = str.indexOf('`', i + 1)
       if (end > i + 1) {
         const code = str.slice(i + 1, end)
-        out += inlineCodeCol ? inlineCodeCol + code + reset + restore : '`' + code + '`'
+        out += inlineCodeCol
+          ? (isChromatic && palette?.codeSurface ? palette.codeSurface : '') + inlineCodeCol + code + reset + restore
+          : '`' + code + '`'
         i = end + 1
         continue
       }
@@ -121,7 +154,10 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
         if (!attrs.bold) { open.push('1'); close.push('22') }
         if (!attrs.italic) { open.push('3'); close.push('23') }
         const inner = renderInline(str.slice(i + 3, end), palette, { osc8, baseColor, attrs: { ...attrs, bold: true, italic: true } })
-        out += sgrWrap(open, close, inner)
+        const wrapped = sgrWrap(open, close, inner)
+        out += open.length > 0 && isChromatic && boldFg
+          ? boldFg + wrapped + reset + restore
+          : wrapped
         i = end + 3
         continue
       }
@@ -131,7 +167,12 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
       const end = findClosing(str, '**', i + 2)
       if (end > i + 2) {
         const inner = renderInline(str.slice(i + 2, end), palette, { osc8, baseColor, attrs: { ...attrs, bold: true } })
-        out += !attrs.bold ? sgrWrap(['1'], ['22'], inner) : inner
+        if (!attrs.bold) {
+          const wrapped = sgrWrap(['1'], ['22'], inner)
+          out += isChromatic && boldFg ? boldFg + wrapped + reset + restore : wrapped
+        } else {
+          out += inner
+        }
         i = end + 2
         continue
       }
@@ -141,7 +182,12 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
       const end = findClosing(str, '*', i + 1)
       if (end > i + 1) {
         const inner = renderInline(str.slice(i + 1, end), palette, { osc8, baseColor, attrs: { ...attrs, italic: true } })
-        out += !attrs.italic ? sgrWrap(['3'], ['23'], inner) : inner
+        if (!attrs.italic) {
+          const wrapped = sgrWrap(['3'], ['23'], inner)
+          out += isChromatic && italicFg ? italicFg + wrapped + reset + restore : wrapped
+        } else {
+          out += inner
+        }
         i = end + 1
         continue
       }
@@ -315,6 +361,7 @@ export function markdownLines(text, options = {}) {
   const lines = clean.split('\n')
   const out = []
   const reset = palette?.reset || ''
+  const isChromatic = isChromaticPalette(palette)
   const baseBody = reset ? (palette?.assistantText || palette?.assistant || '') : ''
 
   let fenced = false
@@ -467,14 +514,23 @@ export function markdownLines(text, options = {}) {
       const depth = Math.floor(bullet[1].length / 2)
       const glyph = depth === 0 ? '\u2022' : depth === 1 ? '\u25e6' : '\u25aa'
       const body = renderInline(bullet[3], palette, { osc8, baseColor: baseBody })
-      out.push({ line: bullet[1] + glyph + ' ' + body, kind: 'list', meta: { ordered: false, depth } })
+      const markerCol = reset && isChromatic
+        ? (depth === 0 ? palette.accent : (palette.info || palette.accent))
+        : ''
+      const marker = markerCol ? markerCol + glyph + reset + (baseBody || '') : glyph
+      out.push({ line: bullet[1] + marker + ' ' + body, kind: 'list', meta: { ordered: false, depth } })
       continue
     }
 
     const ordered = raw.match(ORDERED)
     if (ordered) {
+      const depth = Math.floor(ordered[1].length / 2)
       const body = renderInline(ordered[3], palette, { osc8, baseColor: baseBody })
-      out.push({ line: ordered[1] + ordered[2] + ' ' + body, kind: 'list', meta: { ordered: true } })
+      const markerCol = reset && isChromatic
+        ? (depth === 0 ? palette.accent : (palette.info || palette.accent))
+        : ''
+      const marker = markerCol ? markerCol + ordered[2] + reset + (baseBody || '') : ordered[2]
+      out.push({ line: ordered[1] + marker + ' ' + body, kind: 'list', meta: { ordered: true } })
       continue
     }
 

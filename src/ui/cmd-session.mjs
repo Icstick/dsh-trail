@@ -64,6 +64,7 @@ export async function runSessionCommand(text, ctx) {
     } else {
       try {
         const value = await rpc('session/rename', { request: { sessionId, title } })
+        state?.mergeProjections?.({ title: value?.title ?? title })
         notifyNote(ctx, '已改名：' + clipFlat(value?.title ?? title, 40), { level: 'success' })
       } catch (error) {
         notifyNote(ctx, formatNoteError('改名失败：', error, 60), { level: 'error' })

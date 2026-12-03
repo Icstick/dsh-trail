@@ -13,12 +13,16 @@ import { createLoopbackHost } from './harness/loopback-host.mjs'
 import { spawnMcpClient } from './harness/mcp-client.mjs'
 import { runCli, spawnTui, createTempArtPackWorkspace, REPO_ROOT } from './harness/tui-runner.mjs'
 import {
+  visibleWidth,
   stripAnsi,
   assertSymbolSafety,
   assertHtmlXssSafe,
   assertFrameBounds,
   assertJsonSchema,
 } from './harness/assertions.mjs'
+
+const RUNNING_TELEMETRY_RE = /[\u280b\u2819\u2839\u2838\u283c\u2834\u2826\u2827\u2807\u280f\u27f3]\s*(?:运行中|工具执行中)/
+const SIDEPANEL_LAST_RE = /last\s+(?:\d+(?:\.\d+)?s|\d+ms)/
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -673,12 +677,11 @@ test('P07 (F6+F7): wide context warn bar and live streaming rate/duration co-exi
   })
   t.after(() => tui.close())
 
-  // 1. Initial wide view: sidePanel + statusBar show 88% warn context
-  const initialFrame = await tui.waitForFrame(f => {
+  // 1. Initial wide view: sidePanel + top status bar show 88% warn context
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('88% !') && joined.includes('接近上限') && joined.includes('ctx 88%')
-  })
-  assertFrameBounds(initialFrame.raw, 130, 36, 'p07-initial')
+  }, { label: 'p07-initial' })
 
   // 2. Run /find ALPHA_TOKEN and jump via Enter
   const beforeFindOffset = tui.getOutput().length
@@ -688,38 +691,41 @@ test('P07 (F6+F7): wide context warn bar and live streaming rate/duration co-exi
     { fromOffset: beforeFindOffset },
   )
 
-  const beforeCloseListOffset = tui.getOutput().length
+  const beforeCloseListSeq = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  const afterFindFrame = await tui.waitForFrame(
+  const afterFindFrame = await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
       return !joined.includes('↑↓ 选 · Enter 跳转') && joined.includes('搜索 "ALPHA_TOKEN"')
     },
-    { fromOffset: beforeCloseListOffset },
+    { fromSeq: beforeCloseListSeq, label: 'p07-find-highlight' },
   )
-  assert.match(afterFindFrame.raw, /\x1b\[[0-9;]*mALPHA_TOKEN\x1b\[[0-9;]*m/, 'ALPHA_TOKEN should be ANSI-highlighted')
+  assert.match(afterFindFrame.rows.join('\n'), /\x1b\[[0-9;]*mALPHA_TOKEN\x1b\[[0-9;]*m/, 'ALPHA_TOKEN should be ANSI-highlighted')
 
-  // 3. Submit prompt while search is active -> observe live streaming rate/elapsed + 耗时 on end
-  const beforeStreamOffset = tui.getOutput().length
+  // 3. Submit prompt while search is active -> observe live streaming rate/elapsed + sidepanel last duration on end
+  const streamSeq = tui.getUpdateSeq()
   tui.sendKeys('go\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('⟳ 运行中') && joined.includes('c/s')
+      return (RUNNING_TELEMETRY_RE.test(joined) || /\belapsed\b/.test(joined)) && joined.includes('c/s')
     },
-    { fromOffset: beforeStreamOffset, timeoutMs: 8000 },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'p07-streaming' },
   )
 
-  const afterTurnFrame = await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('耗时 ') && joined.includes('finished.') && joined.includes('搜索 "ALPHA_TOKEN"')
+      return SIDEPANEL_LAST_RE.test(joined)
+        && joined.includes('finished.')
+        && joined.includes('搜索 "ALPHA_TOKEN"')
+        && !/\belapsed\b/.test(joined)
+        && !RUNNING_TELEMETRY_RE.test(joined)
     },
-    { fromOffset: beforeStreamOffset, timeoutMs: 8000 },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'p07-post-turn' },
   )
-  assertFrameBounds(afterTurnFrame.raw, 130, 36, 'p07-post-turn')
 
-  // 4. Alt+G jump next match, then Esc clears search while preserving ctx & 耗时
+  // 4. Alt+G jump next match, then Esc clears search while preserving ctx & sidepanel last duration
   const beforeJumpOffset = tui.getOutput().length
   tui.sendKeys('\u001bg')
   await tui.waitForFrame(
@@ -728,17 +734,17 @@ test('P07 (F6+F7): wide context warn bar and live streaming rate/duration co-exi
   )
   await sleep(50)
 
-  const beforeEscOffset = tui.getOutput().length
+  const escSeq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
   await sleep(50)
-  const clearedFrame = await tui.waitForFrame(
+  const clearedFrame = await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return !joined.includes('搜索 "ALPHA_TOKEN"') && joined.includes('ctx 88%') && joined.includes('耗时 ')
+      return !joined.includes('搜索 "ALPHA_TOKEN"') && joined.includes('ctx 88%') && SIDEPANEL_LAST_RE.test(joined)
     },
-    { fromOffset: beforeEscOffset },
+    { fromSeq: escSeq, label: 'p07-cleared' },
   )
-  assertSymbolSafety(clearedFrame.raw, { mode: 'rendered', label: 'p07-cleared' })
+  assertSymbolSafety(clearedFrame.rows.join('\n'), { mode: 'rendered', label: 'p07-cleared' })
 })
 
 // ============================================================================
@@ -785,10 +791,10 @@ test('P08 (F6+F9): split ratio adjustment and narrow IPC resize preserve bounds 
   })
   t.after(() => tui.close())
 
-  await tui.waitForFrame(f => {
+  await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('Pane 1 ready') && joined.includes('Pane 2 ready') && joined.includes('ctx 92%')
-  })
+  }, { label: 'p08-initial' })
 
   // Adjust split ratio twice: 50% -> 55% -> 60%
   const off1 = tui.getOutput().length
@@ -799,38 +805,41 @@ test('P08 (F6+F9): split ratio adjustment and narrow IPC resize preserve bounds 
   tui.sendKeys('\u0002>')
   await tui.waitForFrame(f => f.plainRows.some(r => r.includes('分屏比例 60% / 40%')), { fromOffset: off2 })
 
-  // Trigger stream in split pane 1
-  const streamOff = tui.getOutput().length
+  // Trigger stream in split pane 1 (split view has no sidepanel and no bottom 耗时)
+  const streamSeq = tui.getUpdateSeq()
   tui.sendKeys('stream\r')
-  await tui.waitForFrame(f => f.plainRows.some(r => r.includes('⟳ 运行中')), { fromOffset: streamOff })
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
+    f => RUNNING_TELEMETRY_RE.test(f.plainRows.join('\n')),
+    { fromSeq: streamSeq, label: 'p08-streaming' },
+  )
+  await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('chunk done.') && joined.includes('耗时 ')
+      return joined.includes('chunk done.') && !RUNNING_TELEMETRY_RE.test(joined)
     },
-    { fromOffset: streamOff },
+    { fromSeq: streamSeq, label: 'p08-post-stream' },
   )
 
   // Narrow IPC resize -> bounds must hold, no NaN/Infinity
-  const resizeOff = tui.getOutput().length
+  const resizeSeq = tui.getUpdateSeq()
   tui.resize(58, 20)
-  const narrowFrame = await tui.waitForFrame(
-    f => f.plainRows.length <= 20 && f.plainRows.every(r => stripAnsi(r).length <= 58),
-    { fromOffset: resizeOff },
+  const narrowFrame = await tui.waitForScreenFrame(
+    f => f.plainRows.length <= 20
+      && f.plainRows.every(r => visibleWidth(r) <= 58)
+      && f.plainRows.join('\n').includes('92%'),
+    { fromSeq: resizeSeq, columns: 58, rows: 20, label: 'p08-narrow' },
   )
-  assertFrameBounds(narrowFrame.raw, 58, 20, 'p08-narrow')
   const narrowJoined = narrowFrame.plainRows.join('\n')
   assert.equal(/NaN|Infinity/i.test(narrowJoined), false)
   assert.ok(narrowJoined.includes('92%'), 'expected degraded critical context percentage (92%) at 58x20')
 
   // Reset split ratio back to 50/50 at narrow width
-  const resetOff = tui.getOutput().length
+  const resetSeq = tui.getUpdateSeq()
   tui.sendKeys('\u0002=')
-  const resetFrame = await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => f.plainRows.some(r => r.includes('分屏比例已重置为 50% / 50%')),
-    { fromOffset: resetOff },
+    { fromSeq: resetSeq, columns: 58, rows: 20, label: 'p08-narrow-reset' },
   )
-  assertFrameBounds(resetFrame.raw, 58, 20, 'p08-narrow-reset')
 })
 
 // ============================================================================
@@ -881,16 +890,16 @@ test('P09 (F7+F8): /find highlight in code blocks does not corrupt Alt+C selecti
   const findOff = tui.getOutput().length
   tui.sendKeys('/find findMeVar\r')
   await tui.waitForFrame(f => f.plainRows.some(r => r.includes('搜索 "findMeVar"')), { fromOffset: findOff })
-  const listCloseOff = tui.getOutput().length
+  const listCloseSeq = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  const highlightedFrame = await tui.waitForFrame(
+  const highlightedFrame = await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
       return !joined.includes('↑↓ 选 · Enter 跳转') && joined.includes('搜索 "findMeVar"')
     },
-    { fromOffset: listCloseOff },
+    { fromSeq: listCloseSeq, label: 'p09-highlight' },
   )
-  assert.match(highlightedFrame.raw, /\x1b\[[0-9;]*mfindMeVar\x1b\[[0-9;]*m/)
+  assert.match(highlightedFrame.rows.join('\n'), /\x1b\[[0-9;]*mfindMeVar\x1b\[[0-9;]*m/)
 
   // Alt+C twice to select code block #2
   const altC1Off = tui.getOutput().length
@@ -923,10 +932,10 @@ test('P09 (F7+F8): /find highlight in code blocks does not corrupt Alt+C selecti
   assert.equal(osc[0].text.includes('── js · #1 ──'), false)
 
   // Esc clears active search highlight cleanly
-  const escOff = tui.getOutput().length
+  const escSeq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
   await sleep(50)
-  await tui.waitForFrame(f => !f.plainRows.join('\n').includes('搜索 "findMeVar"'), { fromOffset: escOff })
+  await tui.waitForScreenFrame(f => !f.plainRows.join('\n').includes('搜索 "findMeVar"'), { fromSeq: escSeq, label: 'p09-clear' })
 })
 
 // ============================================================================
@@ -968,17 +977,20 @@ test('P10 (F7+F10): active /find search does not leak ANSI/chrome into /export H
   })
   t.after(() => tui.close())
 
-  await tui.waitForFrame(f => f.plainRows.join('\n').includes('Done with needle_x'))
+  await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('Done with needle_x'),
+    { label: 'p10-init' },
+  )
 
   // Activate /find needle_x
   const findOff = tui.getOutput().length
   tui.sendKeys('/find needle_x\r')
   await tui.waitForFrame(f => f.plainRows.some(r => r.includes('搜索 "needle_x"')), { fromOffset: findOff })
-  const closeFindOff = tui.getOutput().length
+  const closeFindSeq = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => !f.plainRows.join('\n').includes('↑↓ 选 · Enter 跳转') && f.plainRows.join('\n').includes('搜索 "needle_x"'),
-    { fromOffset: closeFindOff },
+    { fromSeq: closeFindSeq, label: 'p10-find-closed' },
   )
 
   // Export while search is active
@@ -1000,17 +1012,20 @@ test('P10 (F7+F10): active /find search does not leak ANSI/chrome into /export H
   assert.equal(html.includes('搜索 "needle_x"'), false, 'exported HTML must not contain /find UI chrome')
 
   // Switch to s2 via Ctrl+B r (recent switcher); s2 has newest updatedAt so it is top item
-  const recentOff = tui.getOutput().length
+  const recentSeq = tui.getUpdateSeq()
   tui.sendKeys('\u0002r')
-  await tui.waitForFrame(f => f.plainRows.some(r => r.includes('最近会话')), { fromOffset: recentOff })
-  const switchOff = tui.getOutput().length
+  await tui.waitForScreenFrame(
+    f => f.plainRows.some(r => r.includes('最近会话')),
+    { fromSeq: recentSeq, label: 'p10-recent' },
+  )
+  const switchSeq = tui.getUpdateSeq()
   tui.sendKeys('\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
       return joined.includes('Switched cleanly to S2') && !joined.includes('搜索 "needle_x"')
     },
-    { fromOffset: switchOff },
+    { fromSeq: switchSeq, label: 'p10-switched' },
   )
 })
 
@@ -1141,7 +1156,7 @@ test('P12 (F9+F11): /mascot duo renders safely across split recent-session switc
   const splitDuoFrame = await tui.waitForFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return !joined.includes('最近会话 · 格 2') && joined.includes('鲸鱼娘 ♥ 哈基米 贴贴互动中')
+      return !joined.includes('最近会话 · 格 2') && /鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/.test(joined)
     },
     { fromOffset: switchOff },
   )
@@ -1161,7 +1176,7 @@ test('P12 (F9+F11): /mascot duo renders safely across split recent-session switc
   const wideFrame = await tui.waitForFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('看板娘') && joined.includes('双人互动') && joined.includes('鲸鱼娘 ♥ 哈基米 贴贴互动中')
+      return joined.includes('看板娘') && joined.includes('双人互动') && /鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/.test(joined)
     },
     { fromOffset: unsplitOff },
   )
@@ -1207,7 +1222,7 @@ test('P13 (F10+F11): /mascot slacking and preview do not pollute extension-auto-
   const prevOff = tui.getOutput().length
   tui.sendKeys('/mascot preview duo\r')
   await tui.waitForFrame(
-    f => f.plainRows.join('\n').includes('鲸鱼娘 ♥ 哈基米 贴贴互动中') && f.plainRows.some(r => r.includes('Esc 关闭')),
+    f => /鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/.test(f.plainRows.join('\n')) && f.plainRows.some(r => r.includes('Esc 关闭')),
     { fromOffset: prevOff },
   )
 
@@ -1216,7 +1231,7 @@ test('P13 (F10+F11): /mascot slacking and preview do not pollute extension-auto-
   tui.sendKeys('\u001b')
   await sleep(50)
   await tui.waitForFrame(
-    f => !f.plainRows.join('\n').includes('鲸鱼娘 ♥ 哈基米 贴贴互动中'),
+    f => !/鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/.test(f.plainRows.join('\n')),
     { fromOffset: escOff },
   )
 
@@ -1291,30 +1306,31 @@ test('P14 (F6+F11): /mascot auto transitions to working pose during live streami
   await tui.waitForFrame(f => f.plainRows.some(r => r.includes('看板娘：auto (自动联动)')), { fromOffset: autoOff })
 
   // Start prompt -> during streaming, sidePanel must simultaneously show 50% ctx, rate c/s, AND 认真干活
-  const streamOff = tui.getOutput().length
+  const streamSeq = tui.getUpdateSeq()
   tui.sendKeys('work\r')
-  const liveFrame = await tui.waitForFrame(
+  const liveFrame = await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('⟳ 运行中')
+      return RUNNING_TELEMETRY_RE.test(joined)
         && joined.includes('ctx 50%')
         && joined.includes('50%')
         && joined.includes('c/s')
         && joined.includes('看板娘')
         && joined.includes('认真干活')
     },
-    { fromOffset: streamOff, timeoutMs: 8000 },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'p14-live' },
   )
-  assertFrameBounds(liveFrame.raw, 124, 38, 'p14-live')
-  assertSymbolSafety(liveFrame.raw, { mode: 'rendered', label: 'p14-live' })
+  assertSymbolSafety(liveFrame.rows.join('\n'), { mode: 'rendered', label: 'p14-live' })
 
   // Wait for completion
-  const doneFrame = await tui.waitForFrame(
-    f => f.plainRows.join('\n').includes('stream!') && f.plainRows.join('\n').includes('耗时 '),
-    { fromOffset: streamOff, timeoutMs: 8000 },
+  const doneFrame = await tui.waitForScreenFrame(
+    f => {
+      const joined = f.plainRows.join('\n')
+      return joined.includes('stream!') && SIDEPANEL_LAST_RE.test(joined) && !RUNNING_TELEMETRY_RE.test(joined)
+    },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'p14-done' },
   )
-  assertFrameBounds(doneFrame.raw, 124, 38, 'p14-done')
-  assertSymbolSafety(doneFrame.raw, { mode: 'rendered', label: 'p14-done' })
+  assertSymbolSafety(doneFrame.rows.join('\n'), { mode: 'rendered', label: 'p14-done' })
 })
 
 // ============================================================================
@@ -1354,34 +1370,31 @@ test('P15 (F12+F6/F7/F9/F11): engineering artPack preserves TUI interaction & na
   t.after(() => tui.close())
 
   // F12 + F6: Verify seeded 88% context pressure renders in engineering split TUI frame
-  const initialFrame = await tui.waitForFrame(f => {
+  const initialFrame = await tui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('FIND_NEEDLE_P15') && joined.includes('Second pane P15') && joined.includes('88%')
-  })
-  assertFrameBounds(initialFrame.raw, 124, 38, 'p15-eng-initial')
-  assertSymbolSafety(initialFrame.raw, { mode: 'rendered', forbidBareEmoji: true, label: 'p15-eng-initial' })
+  }, { label: 'p15-eng-initial' })
+  assertSymbolSafety(initialFrame.rows.join('\n'), { mode: 'rendered', forbidBareEmoji: true, label: 'p15-eng-initial' })
 
-  // F12 + F6: Trigger live streaming turn under engineering and verify live indicator, rate, and completion timing
-  const streamOff = tui.getOutput().length
+  // F12 + F6: Trigger live streaming turn under engineering and verify live indicator, rate, and completion
+  const streamSeq = tui.getUpdateSeq()
   tui.sendKeys('go\r')
-  const liveStreamFrame = await tui.waitForFrame(
+  const liveStreamFrame = await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('⟳ 运行中') && joined.includes('c/s') && joined.includes('88%')
+      return RUNNING_TELEMETRY_RE.test(joined) && joined.includes('c/s') && joined.includes('88%')
     },
-    { fromOffset: streamOff, timeoutMs: 8000 },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'p15-eng-streaming' },
   )
-  assertFrameBounds(liveStreamFrame.raw, 124, 38, 'p15-eng-streaming')
-  assertSymbolSafety(liveStreamFrame.raw, { mode: 'rendered', forbidBareEmoji: true, label: 'p15-eng-streaming' })
+  assertSymbolSafety(liveStreamFrame.rows.join('\n'), { mode: 'rendered', forbidBareEmoji: true, label: 'p15-eng-streaming' })
 
-  const postStreamFrame = await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => {
       const joined = f.plainRows.join('\n')
-      return joined.includes('chunk done.') && joined.includes('耗时 ')
+      return joined.includes('chunk done.') && joined.includes('88%') && !RUNNING_TELEMETRY_RE.test(joined)
     },
-    { fromOffset: streamOff, timeoutMs: 8000 },
+    { fromSeq: streamSeq, timeoutMs: 8000, label: 'p15-eng-post-stream' },
   )
-  assertFrameBounds(postStreamFrame.raw, 124, 38, 'p15-eng-post-stream')
 
   tui.sendKeys('/mascot working\r')
   await tui.waitForFrame(f => f.plainRows.some(r => r.includes('看板娘：认真干活')))
@@ -1398,14 +1411,15 @@ test('P15 (F12+F6/F7/F9/F11): engineering artPack preserves TUI interaction & na
   tui.sendKeys('\u0002<')
   await tui.waitForFrame(f => f.plainRows.some(r => r.includes('分屏比例 45% / 55%')), { fromOffset: ratioOff })
 
-  const resizeOff = tui.getOutput().length
+  const resizeSeq = tui.getUpdateSeq()
   tui.resize(50, 24)
-  const narrowFrame = await tui.waitForFrame(
-    f => f.plainRows.length <= 24 && f.plainRows.every(r => stripAnsi(r).length <= 50),
-    { fromOffset: resizeOff },
+  const narrowFrame = await tui.waitForScreenFrame(
+    f => f.plainRows.length <= 24
+      && f.plainRows.every(r => visibleWidth(r) <= 50)
+      && f.plainRows.join('\n').includes('88%'),
+    { fromSeq: resizeSeq, columns: 50, rows: 24, label: 'p15-eng-narrow' },
   )
-  assertFrameBounds(narrowFrame.raw, 50, 24, 'p15-eng-narrow')
-  assertSymbolSafety(narrowFrame.raw, { mode: 'rendered', forbidBareEmoji: true, label: 'p15-eng-narrow' })
+  assertSymbolSafety(narrowFrame.rows.join('\n'), { mode: 'rendered', forbidBareEmoji: true, label: 'p15-eng-narrow' })
 })
 
 // ============================================================================
@@ -1459,17 +1473,17 @@ test('P16 (F12+F8/F10): atelier artPack renders /home, empty welcome, & dark/lig
     rows: 30,
   })
   t.after(() => emptyTui.close())
-  const emptyFrame = await emptyTui.waitForFrame(f => {
+  const emptyFrame = await emptyTui.waitForScreenFrame(f => {
     const joined = f.plainRows.join('\n')
     return joined.includes('●') && joined.includes('s-empty')
-  })
-  assertFrameBounds(emptyFrame.raw, 100, 30, 'p16-empty-welcome')
-  assertSymbolSafety(emptyFrame.raw, { mode: 'rendered', forbidBareEmoji: true, label: 'p16-empty-symbols' })
-  const withoutTop = emptyFrame.plainRows.length > 0 && /^\s*╭/.test(emptyFrame.plainRows[0])
-    ? emptyFrame.plainRows.slice(1)
-    : emptyFrame.plainRows
-  const hasBottomBorder = emptyFrame.plainRows.length > 0 && /^\s*╰/.test(emptyFrame.plainRows[emptyFrame.plainRows.length - 1])
-  const bodyRows = hasBottomBorder ? withoutTop.slice(0, -4) : withoutTop.slice(0, -3)
+  }, { label: 'p16-empty-welcome' })
+  assertSymbolSafety(emptyFrame.rows.join('\n'), { mode: 'rendered', forbidBareEmoji: true, label: 'p16-empty-symbols' })
+  const hasTopBorder = emptyFrame.plainRows.length > 0 && /^\s*[╭┌]/.test(emptyFrame.plainRows[0])
+  const hasBottomBorder = emptyFrame.plainRows.length > 0 && /^\s*[╰└]/.test(emptyFrame.plainRows[emptyFrame.plainRows.length - 1])
+  // R1: default Layout C has 1 top-bar row (after optional top border) and 2 bottom composer rows (rule + input, 0 status bar)
+  const bodyStart = hasTopBorder ? 2 : 1
+  const bodyEnd = hasBottomBorder ? -3 : -2
+  const bodyRows = emptyFrame.plainRows.slice(bodyStart, bodyEnd)
   const bodyLines = bodyRows
     .map(r => r.replace(/^\s*│|│\s*$/g, '').trim())
     .filter(line => line.length > 0)

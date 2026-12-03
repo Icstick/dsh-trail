@@ -29,12 +29,37 @@ export const MAX_CONFIG_BYTES = 256 * 1024
 
 export const MCP_PERMISSIONS = Object.freeze(['read-only', 'allow-prompt-and-readwrite'])
 
+export function normalizeStatusBarLayout(value) {
+  if (typeof value === 'string') {
+    const k = value.trim().toLowerCase()
+    if (k === 'b' || k === 'top-double' || k === 'double') return 'B'
+    if (k === 'c' || k === 'split-anchor' || k === 'split') return 'C'
+  }
+  return 'C'
+}
+
+export function normalizeProcessStyle(value) {
+  if (value === 1 || value === 2 || value === 3) return value
+  if (typeof value === 'string') {
+    const k = value.trim().toLowerCase()
+    if (k === '1' || k === 'rail') return 1
+    if (k === '2' || k === 'tree') return 2
+    if (k === '3' || k === 'pill') return 3
+  }
+  return 2
+}
+
 const DEFAULTS = {
   base: 'http://127.0.0.1:3080',
   splitKeys: 'tmux',
   orientation: 'vertical',
   theme: 'midnight',
   artPack: 'default',
+  statusBarLayout: 'C',
+  processStyle: 2,
+  showSessionId: true,
+  showBranch: true,
+  showSparkline: true,
   colorMode: 'auto',
   syntaxHighlight: true,
   codeBlockPrefix: true,
@@ -278,6 +303,11 @@ export function validateConfig(parsed) {
     orientation,
     theme: validateTheme(parsed.theme),
     artPack,
+    statusBarLayout: normalizeStatusBarLayout(parsed.statusBarLayout),
+    processStyle: normalizeProcessStyle(parsed.processStyle),
+    showSessionId: typeof parsed.showSessionId === 'boolean' ? parsed.showSessionId : DEFAULTS.showSessionId,
+    showBranch: typeof parsed.showBranch === 'boolean' ? parsed.showBranch : DEFAULTS.showBranch,
+    showSparkline: typeof parsed.showSparkline === 'boolean' ? parsed.showSparkline : DEFAULTS.showSparkline,
     colorMode: normalizedColor === 'auto' ? 'auto' : normalizeCapability(normalizedColor),
     syntaxHighlight: parsed.syntaxHighlight ?? DEFAULTS.syntaxHighlight,
     codeBlockPrefix: parsed.codeBlockPrefix ?? DEFAULTS.codeBlockPrefix,
@@ -385,6 +415,11 @@ export function sampleConfig() {
     '# theme = "midnight"',
     '# theme = { preset = "midnight", user = "36", tool = "33" }',
     '# artPack = "default"          # 视觉风格：default / engineering / atelier',
+    '# statusBarLayout = "C"        # 顶栏布局：B（双层工作台）/ C（单行静态身份 + 输入分割线瞬态）',
+    '# processStyle = 2             # 过程事件风格：1（左轨）/ 2（聚合步骤树）/ 3（语义微胶囊）',
+    '# showSessionId = true         # 顶栏显示会话短 ID',
+    '# showBranch = true            # 顶栏显示工作目录与 Git 分支',
+    '# showSparkline = true         # 状态遥测显示盲文速率微图',
     '# colorMode = "auto"           # auto / truecolor / 256 / 16 / none',
     '# syntaxHighlight = true       # 代码块语法高亮',
     '# codeBlockPrefix = true       # 代码块左侧竖线（false 方便直接框选复制）',
@@ -423,6 +458,11 @@ export function sampleConfig() {
 const PREF_KEYS = [
   'theme',
   'artPack',
+  'statusBarLayout',
+  'processStyle',
+  'showSessionId',
+  'showBranch',
+  'showSparkline',
   'orientation',
   'splitKeys',
   'syntaxHighlight',
@@ -436,6 +476,7 @@ const PREF_KEYS = [
 
 function formatTomlValue(value) {
   if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'number' && Number.isInteger(value)) return String(value)
   if (typeof value === 'string') return JSON.stringify(value)
   return null
 }
@@ -459,6 +500,12 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
     let val = prefs[key]
     if (key === 'theme' && val && typeof val === 'object') {
       val = val.preset ?? val.name
+    } else if (key === 'statusBarLayout') {
+      val = normalizeStatusBarLayout(val)
+    } else if (key === 'processStyle') {
+      val = normalizeProcessStyle(val)
+    } else if (key === 'showSessionId' || key === 'showBranch' || key === 'showSparkline') {
+      val = typeof val === 'boolean' ? val : DEFAULTS[key]
     }
     const formatted = formatTomlValue(val)
     if (formatted === null) continue

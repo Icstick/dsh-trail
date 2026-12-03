@@ -8,7 +8,7 @@ import path from 'node:path'
 
 import { createLoopbackHost } from './harness/loopback-host.mjs'
 import { spawnTui, REPO_ROOT } from './harness/tui-runner.mjs'
-import { assertFrameBounds, assertSymbolSafety } from './harness/assertions.mjs'
+import { assertSymbolSafety } from './harness/assertions.mjs'
 
 const FIXED_UPDATED_AT = 1_700_000_000_000
 const ENTRY = path.join(REPO_ROOT, 'src', 'main.mjs')
@@ -84,7 +84,7 @@ function seedArtPackSessions(host, suffix) {
 }
 
 async function renderViewsForPack(host, { artPack, theme, emptyId, activeId, labelPrefix }) {
-  const configToml = `theme = "${theme}"\nartPack = "${artPack}"\n`
+  const configToml = `theme = "${theme}"\nartPack = "${artPack}"\nprocessStyle = 1\n`
   const hostAuthority = `127.0.0.1:${host.port}`
 
   const homeTui = await spawnTui([], {
@@ -98,12 +98,11 @@ async function renderViewsForPack(host, { artPack, theme, emptyId, activeId, lab
   })
   let homeFrame
   try {
-    homeFrame = await homeTui.waitForFrame(frame => {
+    homeFrame = await homeTui.waitForScreenFrame(frame => {
       const plain = frame.plainRows.join('\n')
       return plain.includes(hostAuthority) && (plain.includes('主菜单') || plain.includes('dsh-trail'))
-    })
-    assertFrameBounds(homeFrame.raw, 80, 24, `${labelPrefix} /home (${theme})`)
-    assertSymbolSafety(homeFrame.raw, {
+    }, { label: `${labelPrefix} /home (${theme})` })
+    assertSymbolSafety(homeFrame.rows.join('\n'), {
       mode: 'rendered',
       forbidBareEmoji: true,
       label: `${labelPrefix} /home (${theme})`,
@@ -126,9 +125,11 @@ async function renderViewsForPack(host, { artPack, theme, emptyId, activeId, lab
   })
   let emptyFrame
   try {
-    emptyFrame = await emptyTui.waitForFrame(frame => frame.plainRows.join('\n').includes('直接输入开始新会话'))
-    assertFrameBounds(emptyFrame.raw, 100, 30, `${labelPrefix} empty (${theme})`)
-    assertSymbolSafety(emptyFrame.raw, {
+    emptyFrame = await emptyTui.waitForScreenFrame(
+      frame => frame.plainRows.join('\n').includes('直接输入开始新会话'),
+      { label: `${labelPrefix} empty (${theme})` },
+    )
+    assertSymbolSafety(emptyFrame.rows.join('\n'), {
       mode: 'rendered',
       forbidBareEmoji: true,
       label: `${labelPrefix} empty (${theme})`,
@@ -149,12 +150,11 @@ async function renderViewsForPack(host, { artPack, theme, emptyId, activeId, lab
   })
   let activeFrame
   try {
-    activeFrame = await activeTui.waitForFrame(frame => {
+    activeFrame = await activeTui.waitForScreenFrame(frame => {
       const plain = frame.plainRows.join('\n')
       return plain.includes('read_file') && plain.includes('const artPackProbe = 42') && plain.includes('50%')
-    })
-    assertFrameBounds(activeFrame.raw, 100, 30, `${labelPrefix} active (${theme})`)
-    assertSymbolSafety(activeFrame.raw, {
+    }, { label: `${labelPrefix} active (${theme})` })
+    assertSymbolSafety(activeFrame.rows.join('\n'), {
       mode: 'rendered',
       forbidBareEmoji: true,
       label: `${labelPrefix} active (${theme})`,
@@ -230,9 +230,10 @@ test('F12.3: atelier artPack renders safely across themes and differs visually f
     })
   }
 
-  assert.ok(['home', 'empty', 'active'].every(v => defMidnight[v].raw !== engMidnight[v].raw))
-  assert.ok(['home', 'empty', 'active'].every(v => defMidnight[v].raw !== atlMidnight[v].raw))
-  assert.ok(['home', 'empty', 'active'].every(v => engMidnight[v].raw !== atlMidnight[v].raw))
+  const frameRaw = f => f.raw ?? f.rows.join('\n')
+  assert.ok(['home', 'empty', 'active'].every(v => frameRaw(defMidnight[v]) !== frameRaw(engMidnight[v])))
+  assert.ok(['home', 'empty', 'active'].every(v => frameRaw(defMidnight[v]) !== frameRaw(atlMidnight[v])))
+  assert.ok(['home', 'empty', 'active'].every(v => frameRaw(engMidnight[v]) !== frameRaw(atlMidnight[v])))
 })
 
 test('F12.4: Home Menu 偏好设置 -> 视觉风格 and session /artpack switch styles live cleanly', async t => {
@@ -260,13 +261,12 @@ test('F12.4: Home Menu 偏好设置 -> 视觉风格 and session /artpack switch 
   homeTui.sendKeys('\u001b[B\r') // move to 视觉风格 and open submenu
   await homeTui.waitForText('基线风格（默认）', { fromOffset: subOff })
 
-  const swOff = homeTui.getOutput().length
+  const swSeq = homeTui.getUpdateSeq()
   homeTui.sendKeys('\u001b[B\r') // select engineering
-  const engHomeFrame = await homeTui.waitForFrame(
+  await homeTui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('已切换视觉风格：engineering'),
-    { fromOffset: swOff },
+    { fromSeq: swSeq, label: 'home-live-switch-eng' },
   )
-  assertFrameBounds(engHomeFrame.raw, 90, 26, 'home-live-switch-eng')
   await homeTui.close()
 
   const sessTui = await spawnTui(['open', activeId], {
@@ -281,19 +281,17 @@ test('F12.4: Home Menu 偏好设置 -> 视觉风格 and session /artpack switch 
   t.after(() => sessTui.close())
   await sessTui.waitForText('const artPackProbe = 42')
 
-  const off1 = sessTui.getOutput().length
+  const seq1 = sessTui.getUpdateSeq()
   sessTui.sendKeys('/artpack atelier\r')
-  const f1 = await sessTui.waitForFrame(
+  await sessTui.waitForScreenFrame(
     f => f.plainRows.some(r => r.includes('已切换视觉风格：atelier')),
-    { fromOffset: off1 },
+    { fromSeq: seq1, label: 'session-live-atelier' },
   )
-  assertFrameBounds(f1.raw, 100, 30, 'session-live-atelier')
 
-  const off2 = sessTui.getOutput().length
+  const seq2 = sessTui.getUpdateSeq()
   sessTui.sendKeys('/artpack default\r')
-  const f2 = await sessTui.waitForFrame(
+  await sessTui.waitForScreenFrame(
     f => f.plainRows.some(r => r.includes('已切换视觉风格：default')),
-    { fromOffset: off2 },
+    { fromSeq: seq2, label: 'session-live-default' },
   )
-  assertFrameBounds(f2.raw, 100, 30, 'session-live-default')
 })

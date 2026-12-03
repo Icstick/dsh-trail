@@ -56,6 +56,12 @@ test('loadConfig returns defaults when file does not exist and validates full Ph
   const defaults = configMod.loadConfig(missing)
   assert.equal(defaults.base, 'http://127.0.0.1:3080')
   assert.equal(defaults.theme, 'midnight')
+  assert.equal(defaults.artPack, 'default')
+  assert.equal(defaults.statusBarLayout, 'C')
+  assert.equal(defaults.processStyle, 2)
+  assert.equal(defaults.showSessionId, true)
+  assert.equal(defaults.showBranch, true)
+  assert.equal(defaults.showSparkline, true)
   assert.equal(defaults.colorMode, 'auto')
   assert.equal(defaults.syntaxHighlight, true)
   assert.equal(defaults.codeBlockPrefix, true)
@@ -275,4 +281,122 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
   assert.equal(secondLoaded.details.system, 'hidden')
   assert.equal(secondLoaded.hosts.length, 1)
   assert.equal(secondLoaded.hosts[0].name, 'prod')
+})
+
+test('appearance normalizers, non-throwing fallbacks, sampleConfig, and round-trip persistence work', async () => {
+  const dir = sandbox()
+  const configMod = await load()
+
+  // 1. Direct normalization helper tests (aliases, whitespace, case, invalid never throws)
+  assert.equal(configMod.normalizeStatusBarLayout('B'), 'B')
+  assert.equal(configMod.normalizeStatusBarLayout('b'), 'B')
+  assert.equal(configMod.normalizeStatusBarLayout(' top-double '), 'B')
+  assert.equal(configMod.normalizeStatusBarLayout('DOUBLE'), 'B')
+  assert.equal(configMod.normalizeStatusBarLayout('C'), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout('c'), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout('split-anchor'), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout(' split '), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout('invalid'), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout(undefined), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout(null), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout(123), 'C')
+  assert.equal(configMod.normalizeStatusBarLayout({}), 'C')
+
+  assert.equal(configMod.normalizeProcessStyle(1), 1)
+  assert.equal(configMod.normalizeProcessStyle('1'), 1)
+  assert.equal(configMod.normalizeProcessStyle(' RAIL '), 1)
+  assert.equal(configMod.normalizeProcessStyle(2), 2)
+  assert.equal(configMod.normalizeProcessStyle('2'), 2)
+  assert.equal(configMod.normalizeProcessStyle('tree'), 2)
+  assert.equal(configMod.normalizeProcessStyle(3), 3)
+  assert.equal(configMod.normalizeProcessStyle('3'), 3)
+  assert.equal(configMod.normalizeProcessStyle(' Pill '), 3)
+  assert.equal(configMod.normalizeProcessStyle(0), 2)
+  assert.equal(configMod.normalizeProcessStyle(99), 2)
+  assert.equal(configMod.normalizeProcessStyle(1.5), 2)
+  assert.equal(configMod.normalizeProcessStyle('unknown'), 2)
+  assert.equal(configMod.normalizeProcessStyle(true), 2)
+  assert.equal(configMod.normalizeProcessStyle(null), 2)
+  assert.equal(configMod.normalizeProcessStyle(undefined), 2)
+
+  // 2. parseConfigText / validateConfig safely fall back on invalid appearance keys (never throw)
+  const fallbackCfg = configMod.parseConfigText([
+    'statusBarLayout = "Z"',
+    'processStyle = 99',
+    'showSessionId = "no"',
+    'showBranch = 0',
+    'showSparkline = []',
+  ].join('\n'), 'fallback.toml')
+  assert.equal(fallbackCfg.statusBarLayout, 'C')
+  assert.equal(fallbackCfg.processStyle, 2)
+  assert.equal(fallbackCfg.showSessionId, true)
+  assert.equal(fallbackCfg.showBranch, true)
+  assert.equal(fallbackCfg.showSparkline, true)
+
+  const directFallback = configMod.validateConfig({
+    statusBarLayout: 123,
+    processStyle: true,
+    showSessionId: 'false',
+    showBranch: null,
+    showSparkline: 1,
+  })
+  assert.equal(directFallback.statusBarLayout, 'C')
+  assert.equal(directFallback.processStyle, 2)
+  assert.equal(directFallback.showSessionId, true)
+  assert.equal(directFallback.showBranch, true)
+  assert.equal(directFallback.showSparkline, true)
+
+  // 3. Aliases and booleans parse cleanly via TOML
+  const aliasCfg = configMod.parseConfigText([
+    'statusBarLayout = "top-double"',
+    'processStyle = "pill"',
+    'showSessionId = false',
+    'showBranch = false',
+    'showSparkline = false',
+  ].join('\n'), 'alias.toml')
+  assert.equal(aliasCfg.statusBarLayout, 'B')
+  assert.equal(aliasCfg.processStyle, 3)
+  assert.equal(aliasCfg.showSessionId, false)
+  assert.equal(aliasCfg.showBranch, false)
+  assert.equal(aliasCfg.showSparkline, false)
+
+  // 4. sampleConfig documents all 5 new appearance keys
+  const sample = configMod.sampleConfig()
+  for (const key of ['statusBarLayout', 'processStyle', 'showSessionId', 'showBranch', 'showSparkline']) {
+    assert.match(sample, new RegExp(key))
+  }
+
+  // 5. saveUserPreferences round-trip including integer processStyle and alias normalization
+  const cfgPath = path.join(dir, 'appearance.toml')
+  configMod.saveUserPreferences({
+    statusBarLayout: 'top-double',
+    processStyle: 1,
+    showSessionId: false,
+    showBranch: true,
+    showSparkline: false,
+  }, cfgPath)
+  const rawSaved = fs.readFileSync(cfgPath, 'utf8')
+  assert.match(rawSaved, /^statusBarLayout = "B"$/m)
+  assert.match(rawSaved, /^processStyle = 1$/m)
+  assert.match(rawSaved, /^showSessionId = false$/m)
+  assert.match(rawSaved, /^showBranch = true$/m)
+  assert.match(rawSaved, /^showSparkline = false$/m)
+
+  const reloaded = configMod.loadConfig(cfgPath)
+  assert.equal(reloaded.statusBarLayout, 'B')
+  assert.equal(reloaded.processStyle, 1)
+  assert.equal(reloaded.showSessionId, false)
+  assert.equal(reloaded.showBranch, true)
+  assert.equal(reloaded.showSparkline, false)
+
+  // Updating with string/invalid values normalizes cleanly and passes TOML validation
+  configMod.saveUserPreferences({
+    statusBarLayout: 'split-anchor',
+    processStyle: 'pill',
+    showSessionId: 'bogus',
+  }, cfgPath)
+  const reloaded2 = configMod.loadConfig(cfgPath)
+  assert.equal(reloaded2.statusBarLayout, 'C')
+  assert.equal(reloaded2.processStyle, 3)
+  assert.equal(reloaded2.showSessionId, true)
 })
