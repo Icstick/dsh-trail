@@ -121,6 +121,7 @@ export function tokenizeAnsi(text) {
   if (text === null || text === undefined) return []
   const str = String(text)
   if (str.length === 0) return []
+  if (!str.includes('\x1b')) return [{ type: 'text', raw: str }]
   const tokens = []
   ANSI_TOKEN_RE.lastIndex = 0
   let last = 0
@@ -148,7 +149,7 @@ export function visibleWidth(text) {
   const plain = stripAnsi(text)
   if (plain.length === 0) return 0
   let width = 0
-  for (const seg of segmentGraphemes(plain)) width += graphemeWidth(seg, width)
+  for (const item of GRAPHEME_SEGMENTER.segment(plain)) width += graphemeWidth(item.segment, width)
   return width
 }
 
@@ -331,41 +332,51 @@ export function clipTo(text, columns, { ellipsis = '' } = {}) {
   if (!(columns > 0)) return ''
   const str = text === null || text === undefined ? '' : String(text)
   if (str.length === 0) return ''
-  if (visibleWidth(str) <= columns) return str
 
   const ell = ellipsis === null || ellipsis === undefined ? '' : String(ellipsis)
-  const ellWidth = visibleWidth(ell)
+  const ellWidth = ell.length > 0 ? visibleWidth(ell) : 0
   const budget = ellWidth <= columns ? columns - ellWidth : columns
 
   const tokens = tokenizeAnsi(str)
   const style = { sgr: '', osc8: '' }
   let out = ''
   let width = 0
-  let truncated = false
+  let pastBudget = false
+  let exceeded = false
 
   for (const token of tokens) {
     if (token.type === 'ansi') {
-      out += token.raw
-      updateStyleState(style, token)
+      if (!pastBudget) {
+        out += token.raw
+        updateStyleState(style, token)
+      }
       continue
     }
-    for (const seg of segmentGraphemes(token.raw)) {
+    for (const item of GRAPHEME_SEGMENTER.segment(token.raw)) {
+      const seg = item.segment
       const gw = graphemeWidth(seg, width)
-      if (width + gw > budget) {
-        truncated = true
+      if (!pastBudget) {
+        if (width + gw <= budget) {
+          out += seg
+          width += gw
+          continue
+        }
+        pastBudget = true
+      }
+      if (width + gw > columns) {
+        exceeded = true
         break
       }
-      out += seg
       width += gw
     }
-    if (truncated) break
+    if (exceeded) break
   }
 
-  if (truncated) {
-    if (style.osc8) out += '\x1b]8;;\x07'
-    if (ellWidth <= columns && ell) out += ell
-    if (style.sgr) out += '\x1b[0m'
-  }
+  if (!exceeded) return str
+
+  if (style.osc8) out += '\x1b]8;;\x07'
+  if (ellWidth <= columns && ell) out += ell
+  if (style.sgr) out += '\x1b[0m'
   return out
 }
 
