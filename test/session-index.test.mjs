@@ -263,7 +263,7 @@ test('filterSessions matches the whole workspace path, in either separator spell
   assert.deepEqual(filterSessions(entries, 'D:/projects').matched.map(row => row.id), ['session-deep'])
 })
 
-test('groupByWorkspace groups by cwd, names each group, and orders groups by their newest row', () => {
+test('groupByWorkspace groups by cwd, names each group, and keeps the order it was given', () => {
   const entries = [
     entry('s-a-old', 'a-old', 'D:/alpha', 100),
     entry('s-b-new', 'b-new', 'D:/beta', 900),
@@ -273,11 +273,12 @@ test('groupByWorkspace groups by cwd, names each group, and orders groups by the
     entry('s-c', 'c', 'D:/gamma', 200),
   ]
   const groups = groupByWorkspace(entries)
-  assert.deepEqual(groups.map(group => group.cwd), ['D:/beta', 'D:/alpha', '(未知工作区)', 'D:/gamma'])
+  // Groups sit where their first row sits; the caller already ranked the rows.
+  assert.deepEqual(groups.map(group => group.cwd), ['D:/alpha', 'D:/beta', '(未知工作区)', 'D:/gamma'])
   // shortCwd keeps the drive letter: two segments of D:/beta are 'D:/beta'.
-  assert.deepEqual(groups.map(group => group.label), ['D:/beta', 'D:/alpha', '(未知工作区)', 'D:/gamma'])
-  // Inside one group: newest first.
-  assert.deepEqual(groups[1].entries.map(row => row.id), ['s-a-new', 's-a-old'])
+  assert.deepEqual(groups.map(group => group.label), ['D:/alpha', 'D:/beta', '(未知工作区)', 'D:/gamma'])
+  // Inside one group the given order is kept too -- no re-sort by updatedAt.
+  assert.deepEqual(groups[0].entries.map(row => row.id), ['s-a-old', 's-a-new'])
   assert.deepEqual(groups[2].entries.map(row => row.id), ['s-none', 's-none-old'])
   // The label is shortCwd of the full path, whatever the separator.
   const nested = groupByWorkspace([entry('s-n', 'n', 'D:\\work\\dsh-trail\\src', 1)])[0]
@@ -286,6 +287,19 @@ test('groupByWorkspace groups by cwd, names each group, and orders groups by the
   // Grouping returns new arrays and leaves the input list alone.
   assert.equal(entries.length, 6)
   assert.deepEqual(groupByWorkspace(undefined), [])
+})
+
+test('groupByWorkspace keeps a title hit above a cwd hit in a newer workspace', () => {
+  // /sessions used to re-sort inside grouping, so 'D:/trail/proj' (cwd hit,
+  // newer) jumped above 'trail notes' (title hit, older).
+  const entries = [
+    entry('s-title-hit', 'trail notes', 'D:/old', 100),
+    entry('s-cwd-hit', 'nothing here', 'D:/trail/proj', 900),
+  ]
+  const { matched } = filterSessions(entries, 'trail')
+  assert.deepEqual(matched.map(row => row.id), ['s-title-hit', 's-cwd-hit'])
+  const groups = groupByWorkspace(matched)
+  assert.deepEqual(groups.map(group => group.cwd), ['D:/old', 'D:/trail/proj'])
 })
 // splitMatch / paintMatch: the needle filterSessions matches on, cut out so a
 // renderer can colour it. Only colour may move -- the text and its cells stay.

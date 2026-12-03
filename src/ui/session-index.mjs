@@ -162,7 +162,11 @@ export function filterSessions(entries, query) {
   // picker can never match a title that reads with one -- the same words give
   // '0/0 items' in the picker and a hit in /sessions.
   const needle = String(query ?? '').trim().toLowerCase().replace(/\s+/gu, ' ')
-  if (needle === '') return { matched: list.slice(), hits: new Map() }
+  const byRecent = (left, right) => toUpdatedAt(right?.updatedAt) - toUpdatedAt(left?.updatedAt)
+  // An empty query is one rank that holds everything, so it still runs through
+  // the same 'most recent first' rule. Returning the Host's order instead made
+  // the default view depend on however session/list happened to be ordered.
+  if (needle === '') return { matched: list.slice().sort(byRecent), hits: new Map() }
   const foldedNeedle = needle.replace(/\\/gu, '/')
   const buckets = [[], [], []]
   const hits = new Map()
@@ -172,7 +176,6 @@ export function filterSessions(entries, query) {
     hits.set(entry?.id ?? '', field)
     buckets[FIELD_RANK[field]].push(entry)
   }
-  const byRecent = (left, right) => toUpdatedAt(right?.updatedAt) - toUpdatedAt(left?.updatedAt)
   const matched = []
   for (const bucket of buckets) {
     bucket.sort(byRecent)
@@ -311,9 +314,13 @@ export const UNKNOWN_WORKSPACE = '(未知工作区)'
  * Returns `[{ cwd, label, entries }]`:
  * - `cwd` is the full path ('' rows share one `(未知工作区)` group),
  * - `label` is what a heading prints (`shortCwd`, or the unknown marker),
- * - `entries` is newest first.
- * Groups are ordered by their newest member, newest group first, so the
- * workspace you were just working in sits at the top. Ties keep input order.
+ * - `entries` keeps the order it was given.
+ *
+ * The caller ranks the rows before calling (title hits first, then cwd, then
+ * id, recency inside each rank). Grouping must not re-sort them: a group sits
+ * where its best-ranked row sits. Re-sorting here used to drop a title hit
+ * below a cwd hit from a newer workspace -- the opposite of what the filter
+ * promises.
  */
 export function groupByWorkspace(entries) {
   const list = Array.isArray(entries) ? entries : []
@@ -328,12 +335,5 @@ export function groupByWorkspace(entries) {
     }
     group.entries.push(entry)
   }
-  const byRecent = (left, right) => toUpdatedAt(right?.updatedAt) - toUpdatedAt(left?.updatedAt)
-  const grouped = []
-  for (const group of groups.values()) {
-    group.entries.sort(byRecent)
-    grouped.push(group)
-  }
-  const newest = group => toUpdatedAt(group.entries[0]?.updatedAt)
-  return grouped.sort((left, right) => newest(right) - newest(left))
+  return [...groups.values()]
 }
