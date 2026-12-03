@@ -1,4 +1,4 @@
-# 当前状态（2026-12-02 · v0.3.0）
+# 当前状态（2026-12-03 · v0.4.0）
 
 `dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
@@ -6,6 +6,17 @@
 Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独立产品化与跨平台分发 `M-PROD`）已全部落地并完成离线闭环验证。
 
 ---
+
+## 0.4.0 新增（2026-12-03）
+
+预发布分支 `release/v0.4.0-rc.1` 上验过，正式版由它合入 `master` 后发布。逐条变更见 [../CHANGELOG.md](../CHANGELOG.md)，这里只记结构性的东西。
+
+- **顶栏**：`status-bar.mjs` 接管顶部。`statusBarLayout = "B" | "C"`——`B` 是双层工作台（身份 + 本轮状态 + 配额条），`C` 是单行静态身份 + 输入分割线瞬态（默认）。`showSessionId` / `showBranch` / `showSparkline` 三个附加开关，`/layout` 里一并切。（0.3.0 记的「状态栏留在输入框下面」是旧形态：身份与本轮状态现在在顶部，底部只留输入分割线的瞬态。）
+- **过程事件三档**：`render-events.mjs` 与 `view.mjs` 按 `processStyle` 出图——`1` 左轨、`2` 聚合步骤树（把 job / subagent / approval / tool 配对成组）、`3` 语义微胶囊。`/style` 与 `/events` 同义；切换时单元缓存按 style 失效，折叠状态跨风格保留。
+- **会话索引**：`session-index.mjs` 收口 `list` / `picker` / `/sessions` / Home 分屏选择——归档集与子代理过滤、按工作区分组、`paintMatch` 标题高亮都走同一份索引。归档集读不到时带 `known=false`，不把「不知道」当成「没有」。
+- **diff 渲染**：`diff.mjs` 专用渲染器，双栏行号槽、删红增绿、成对行只强调改动的片段；`syntax.mjs` 语言表 9 → 16。
+- **渲染管线**：`screen.mjs` / `width.mjs` 改真彩色分级；`clipTo` 改成 O(列) 的惰性 grapheme 扫描——大观测下的 CI 超时由此而来。
+- **CI**：`ci.yml` 覆盖 `feat/**`、`fix/**`、`release/**`，Ubuntu 上跑压力套件；`release.yml` 对带 `-` 的 tag 标 Prerelease。
 
 ## 0.3.0 新增（2026-12-02）
 
@@ -52,7 +63,7 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **单文件 Bundle、SEA 与部署模板**：`scripts/build-bundle.mjs` 产出零运行时外部依赖的 `dist/dsh-trail.mjs`（ESM）与 `dist/dsh-trail.cjs`（CJS）；`sea-config.json` 与 `scripts/build-sea.mjs` 生成脱离 Node 运行环境的独立 SEA 可执行文件；`.github/workflows/release.yml` 定义 6 平台矩阵（`win32-x64`、`win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` + `SHA256SUMS.txt`）；`deploy/` 提供通用 `dsh-trail.sh`、`config.example.toml`、`systemd` / `launchd` / Windows Task Scheduler 前台模板（个人配置完整迁至 `.gitignore` 与 `"files"` 双重隔离的 `deploy/local/` 保留）。
 
 **验过的平台与边界**：
-- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测全绿（`0.3.1` 时 809/809，合入 `session-index` / `status-bar` / E2E 套件持续扩充）、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
+- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测（`0.4.0`：1021 用例，本机带 `NO_COLOR=1` 时 1018 通过 / 3 条颜色探测用例受环境左右，去掉 `NO_COLOR` 即全绿；CI 绿）、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
 - **Linux（`linux-x64`，cloud-server）实测 e4d7cf5**：离线单测 **767/767 全绿**（6.8 s）。真 TUI 用 tmux 3.6 造 pty、`tmux capture-pane` 读渲染后的屏（不是输出流），逐项验过：`Ctrl+P` 选中（正文 `▸` ＋输入框上方「选中 e1549」提示）、`/fold`（「已折叠选中的那条」＋`▎`）、`/quit` 切回主屏；断点实测 76 列与 50 列均无侧栏、120 列侧栏出现；**运行中 resize（`tmux resize-window`）触发 SIGWINCH 重排**——侧栏随断点进出、正文重新折行。
   - 读数手法：在 DSH 的 terminal 里 `ssh -tt` 跑全屏 TUI 时，`terminal_read` 会把备用屏（`\x1b[?1049h`）的内容叠进主屏缓冲，画面混叠、不能用来判断「侧栏在不在」「有没有 `▸`」；要截图就交给 tmux（`capture-pane -p`），要证据就把输出存文件再 grep。
 - **待 CI 实跑项**：物理 `win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` 实机 `lsof`/`ps`/UDS/`launchd`/`systemd` 与 SEA 打包运行由 `.github/workflows/release.yml` 跨平台 runner 实跑验收（当前在源码与离线单测中已完整覆盖分支与边界逻辑）。
@@ -103,16 +114,22 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
 | 复制依赖终端支持 OSC52 | 不支持的终端里 `/copy` 静默失败 | 兜底是 `dsh-trail copy <id> [seq]` 打到 stdout，接 `clip` / `pbcopy` / `xclip` |
+| `NO_COLOR` 压过显式 `colorMode` | 带 `NO_COLOR=1` 的环境里，3 条颜色探测用例红（功能本身不受影响，只是测试拿不到 truecolor） | 测试应当在用例里清掉 `NO_COLOR`，或让显式配置优先；记在 [backlog.md](backlog.md) |
+| 文件 / git 面板未做 | 只有 `@` 路径补全，没有 `/files`、diff 之外的 git 视图 | 边界与分期见 [backlog.md](backlog.md) 的 C 线 |
 
 ## 测试
 
 ```bash
 npm run check     # 入口语法检查（node --check src/main.mjs）
-npm test          # 709 个离线单元测试（60 个文件，隔离 DSH_HOME 下 0 失败 / 0 跳过）
+npm test          # 1021 个离线单元测试（101 个文件，隔离 DSH_HOME 下 0 跳过）
 npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
 
-### 单元测试套件清单（81 个文件 / 809 个用例）
+### 单元测试套件清单（101 个文件 / 1021 个用例）
+
+`test/` 顶层 78 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 8 个运行时支撑，合计 101 文件 / 49,039 行。
+
+`NO_COLOR=1` 的 shell 里，三条颜色探测用例会红（`/mascot preview` 的 truecolor、`theme = "auto"` 亮底与无回包两条）：测试传了 `colorMode: "truecolor"`，能力探测仍让 `NO_COLOR` 压过配置。`Remove-Item Env:\NO_COLOR` 后 24/24 全绿；CI 上没有这个变量，所以是绿的。
 
 | 套件 | 覆盖 |
 |---|---|
@@ -231,19 +248,19 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 
 ## 代码结构
 
-共 **68 个 `.mjs` 文件**（含 67 个主模块 + 1 个 3 行兼容重导出 `src/ui/sanitize.mjs` → `src/render/sanitize.mjs`），
-总计 **18,773 原始行**（按 `.split('\n')` 计 **18,841 行**）。
+共 **94 个 `.mjs` 文件 / 33,088 行**（按 `.split('\n')` 计；含 `ui/sanitize.mjs` 3 行兼容重导出）。
 
-| 目录 | 文件 | 原始行 | Split 行 | 管什么 |
-|---|---|---|---|---|
-| 根 (`src/`) | 3 | 1,458 | 1,461 | `main.mjs`（CLI 装配与连接编排）、`config.mjs`（TOML 校验）、`runtime.mjs`（SEA/Bundle 运行期探测） |
-| `src/cli/` | 8 | 4,144 | 4,152 | `doctor.mjs`（5 域只读自检）、`home.mjs` / `home-menu.mjs` / `home-input.mjs`（方案 A 多级工作台）、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs` |
-| `src/connect/` | 7 | 1,763 | 1,770 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs` |
-| `src/daemon/` | 6 | 1,765 | 1,771 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`（流式读写/异步压缩）、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs` |
-| `src/render/` | 4 | 499 | 503 | `sanitize.mjs`（ECMA-48 净化状态机）、`text.mjs`、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
-| `src/session/` | 2 | 280 | 282 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问） |
-| `src/ui/` | 35 | 8,463 | 8,498 | 全屏视图、排版、主题、Markdown、`syntax.mjs`、`file-reference.mjs`、浮层与交互（含 `ui/sanitize.mjs` 3 行重导出） |
-| `src/verify/` | 3 | 401 | 404 | `stream2.mjs`、`stream.mjs`、`j1.mjs` |
+| 目录 | 文件 | 行数 | 管什么 |
+|---|---|---|---|
+| 根 (`src/`) | 4 | 3,029 | `main.mjs`（CLI 装配与连接编排）、`config.mjs`（TOML 校验）、`runtime.mjs`（SEA/Bundle 运行期探测）、`api.mjs`（对外 SDK 面） |
+| `src/cli/` | 11 | 4,812 | `doctor.mjs`（5 域只读自检）、`home*.mjs` 五件（工作台菜单与视图）、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs`、`args.mjs` |
+| `src/connect/` | 8 | 1,826 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs`、`sleep.mjs` |
+| `src/daemon/` | 7 | 1,969 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs`、`control.mjs` |
+| `src/mcp/` | 4 | 1,649 | `server.mjs`（stdio 服务端）、`tools.mjs`（8 个工具）、`transport.mjs`、`confirm.mjs`（写操作授权） |
+| `src/render/` | 4 | 524 | `sanitize.mjs`（ECMA-48 净化状态机）、`text.mjs`、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
+| `src/session/` | 2 | 408 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问） |
+| `src/ui/` | 51 | 18,467 | 视图与渲染、顶栏（`status-bar`）、会话索引（`session-index`）、diff、主题、Markdown、浮层与交互 |
+| `src/verify/` | 3 | 404 | `stream2.mjs`、`stream.mjs`、`j1.mjs` |
 
 ---
 
