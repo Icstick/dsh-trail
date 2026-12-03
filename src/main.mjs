@@ -32,6 +32,7 @@ import {
 } from './daemon/service.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { buildSessionIndex } from './ui/session-index.mjs'
+import { readArchivedSet } from './ui/workspaces.mjs'
 import { cacheDigest, digestLine } from './daemon/digest.mjs'
 import { cachePath } from './daemon/cache.mjs'
 import { serve } from './daemon/serve.mjs'
@@ -700,8 +701,16 @@ async function main() {
       }
 
       if (ids.length === 0) {
+        // Same archived set as every other list: 'serve --recent' used to pick up
+        // archived Sessions and then fail on them, or worse, follow them silently.
+        const { archived } = await readArchivedSet({
+          openStream: conn.openStream,
+          BASE: conn.base,
+          cookie: conn.cookie,
+          authority: conn.authority,
+        })
         // The default index view already leaves the subagent Sessions out.
-        const top = buildSessionIndex(listed?.items ?? []).entries
+        const top = buildSessionIndex(listed?.items ?? [], { archived }).entries
           .slice()
           .sort((left, right) => right.updatedAt - left.updatedAt)
           .slice(0, recent)

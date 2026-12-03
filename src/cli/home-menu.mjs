@@ -272,13 +272,18 @@ export function buildMenuPage(menuId, ctx) {
     // Subagent Sessions are hidden by default here too -- the shared index does
     // it, and the count is named so nobody wonders where the rows went.
     const { entries, hiddenSubagents } = buildSessionIndex(sessions)
-    const hiddenNote = hiddenSubagents > 0 ? '（已隐藏 ' + hiddenSubagents + ' 条子代理）' : ''
+    const hiddenBits = []
+    if (hiddenSubagents > 0) hiddenBits.push('已隐藏 ' + hiddenSubagents + ' 条子代理')
+    // The rows come from attach, which filters the archived set. When that read
+    // failed the rows may include archived Sessions; say so instead of hiding it.
+    if (connStatus?.archiveKnown === false) hiddenBits.push('归档集未读到')
+    const hiddenNote = hiddenBits.length > 0 ? '（' + hiddenBits.join(' · ') + '）' : ''
     const candidateItems = sortSessions(entries)
       .filter(s => !isSecond || s.id !== splitFirst?.id)
       .map(s => ({
         id: 'split-' + s.id,
         label: (s.running ? '● ' : '  ') + (s.title || s.id),
-        badge: [s.cwd, shortAge(s.updatedAt)].filter(Boolean).join(' · '),
+        badge: [shortCwd(s.cwd), shortAge(s.updatedAt)].filter(Boolean).join(' · '),
         description: `会话 ${s.id}`,
         action: isSecond
           ? { type: 'open-split', firstId: splitFirst.id, secondId: s.id }

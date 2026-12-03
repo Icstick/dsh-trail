@@ -6,29 +6,37 @@ import { stripTerminalControls, createControlStripper } from '../render/sanitize
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/background.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
 import { buildSessionIndex } from '../ui/session-index.mjs'
+import { readArchivedSet } from '../ui/workspaces.mjs'
 
 const cleanInline = value =>
   stripTerminalControls(String(value ?? ''), { preserveNewlines: false }).replace(/\s+/gu, ' ').trim()
 
-export function createPlain({ rpc, BASE, cookie, followSession, authority, stdout = process.stdout, env = process.env }) {
+export function createPlain({ rpc, BASE, cookie, followSession, openStream, authority, stdout = process.stdout, env = process.env }) {
   const write = text => { stdout.write(String(text ?? '')) }
   const writeLine = text => { stdout.write(String(text ?? '') + '\n') }
 
-  // Same index the picker and /sessions build: archived first (unknown here,
-  // plain text has no workspace stream), then the subagent Sessions -- hidden
-  // by default, --all brings them back. The output format does not change.
+  // Same index the picker and /sessions build, and the same archived set --
+  // 'dsh-trail list' used to print archived Sessions as if they were live, and
+  // the error hints from resume/serve pointed at it for "see the Sessions".
   const list = async args => {
     const options = Array.isArray(args) ? { all: args.includes('--all') } : (args ?? {})
     const value = await rpc('session/list', { _request: {} })
-    const index = buildSessionIndex(value?.items ?? [], { includeSubagents: Boolean(options.all) })
+    const { archived, known: archiveKnown } = await readArchivedSet({ openStream, BASE, cookie, authority })
+    const index = buildSessionIndex(value?.items ?? [], { archived, includeSubagents: Boolean(options.all) })
     const items = index.entries
     writeLine(items.length + ' sessions on ' + cleanInline(BASE))
     for (const item of items.slice(0, 40)) {
       const idCol = padTo(clipFlat(item.id, 45), 46)
       writeLine('  ' + idCol + (item.running ? '● ' : '  ') + item.title)
     }
+    if (index.hidden > 0) {
+      writeLine('另有 ' + index.hidden + ' 条归档会话（已隐藏）')
+    }
     if (index.hiddenSubagents > 0) {
       writeLine('另有 ' + index.hiddenSubagents + ' 条子代理会话（--all 查看）')
+    }
+    if (!archiveKnown) {
+      writeLine('（归档状态未知：workspace 流没有应答，以上可能包含已归档会话）')
     }
   }
 

@@ -550,6 +550,10 @@ export async function runCommand(text, ctx) {
       const groups = groupByWorkspace(matched)
       const notes = []
       if (includeSubagents) notes.push('含子代理')
+      // The registry is a live stream; before its baseline lands the archived
+      // set is unknown, not empty. Saying so beats listing archived Sessions as
+      // if they were live.
+      if (!registry?.loaded) notes.push('归档未知')
       // One "隐藏" for the group, so it reads 隐藏 1 条归档 · 1 条子代理.
       const hiddenNotes = []
       if (hidden > 0) hiddenNotes.push(hidden + ' 条归档')

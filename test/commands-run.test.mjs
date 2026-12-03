@@ -294,6 +294,7 @@ const registry = (archived = [], workspaces = []) => ({
     items: workspaces,
     archived: new Set(archived),
     pinned: [],
+    loaded: true,
     isArchived: id => archived.includes(id),
   },
 })
@@ -380,6 +381,15 @@ test('/sessions hides subagent Sessions by default, counts them, and --all shows
   // The subagent Session is still a row you can open (newest member first).
   await ctx.ui.list.rows[1].onEnter()
   assert.deepEqual(seen.opened, ['abc123'])
+})
+
+test('/sessions says the archived set is unknown until the workspace baseline lands', async () => {
+  const { ctx } = setup({}, { items: [row('session-a', 'D:/a', 'task', 1)] })
+  // A live registry before its baseline: archived is empty because nothing has
+  // arrived, not because nothing is archived.
+  ctx.workspaces = { state: { items: [], archived: new Set(), pinned: [], loaded: false, isArchived: () => false } }
+  await runCommand('/sessions', ctx)
+  assert.match(ctx.ui.list.title, /归档未知/)
 })
 
 test('/workspace counts the Sessions a reader can open, archived ones aside', async () => {

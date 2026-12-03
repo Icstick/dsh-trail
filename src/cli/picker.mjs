@@ -7,7 +7,7 @@ import { segmentGraphemes, visibleWidth, clipTo, clipFlat, padTo } from '../ui/w
 import { tokenizeKeys, normalizeKey } from '../ui/keymap.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
 import { paletteOf } from '../ui/palette.mjs'
-import { readWorkspaces } from '../ui/workspaces.mjs'
+import { readArchivedSet } from '../ui/workspaces.mjs'
 import { buildSessionIndex, filterSessions, sortSessions, cleanInline, paintMatch } from '../ui/session-index.mjs'
 
 const isPrintable = key => {
@@ -189,13 +189,7 @@ export const picker = async ({
   const loaded = await rpc('session/list', { _request: {} })
   // Archived Sessions are still listed by the Host; the archived set rides on the
   // workspace stream. A filter that cannot be fetched must not hide the list.
-  let archived = new Set()
-  if (openStream && cookie) {
-    try {
-      const registry = await readWorkspaces({ openStream, BASE, cookie, authority })
-      archived = registry.archived
-    } catch { /* show everything rather than nothing */ }
-  }
+  const { archived, known: archiveKnown } = await readArchivedSet({ openStream, BASE, cookie, authority })
   // Subagent Sessions are the Host's own bookkeeping and outnumber the real ones
   // on a busy Host; the picker hides them until 'a' asks for them. Rows keep the
   // full workspace path -- the filter matches the whole path, the layouts print
@@ -288,6 +282,7 @@ export const picker = async ({
     // What the default view is not showing, and whether the subagent filter is
     // off. Both are state, not decoration: 'a' flips the second one.
     const chips = []
+    if (!archiveKnown) chips.push('归档未知')
     if (hiddenArchive > 0) chips.push('隐藏 ' + hiddenArchive + ' 条归档')
     if (hiddenSubagents > 0) chips.push('隐藏 ' + hiddenSubagents + ' 条子代理')
     if (showSubagents) chips.push('子代理:全部')

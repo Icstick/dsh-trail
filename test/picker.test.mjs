@@ -135,7 +135,7 @@ test('picker forwards authority to readWorkspaces, hides archived, and sanitizes
   assert.deepEqual(outcome, { quit: true })
 })
 
-test('picker hides subagent Sessions by default, names the count, and a toggles them', async () => {
+test('picker hides subagent Sessions by default, names the count, and Tab toggles them', async () => {
   const { stdin, stdout, screen, frames } = makeTty(100, 24)
   const cwd = 'D:\\work\\projects\\dsh-trail\\src'
   const realItem = {

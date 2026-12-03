@@ -36,6 +36,7 @@ export function createCli({
     get BASE() { return conn().BASE },
     get cookie() { return conn().cookie },
     followSession: options => conn().followSession(options),
+    openStream: options => conn().openStream(options),
     get authority() { return conn().authority },
     stdout,
     env,
