@@ -54,7 +54,7 @@ export function createScreenView(ctx) {
     getMascotMode = null,
     isLocalHost = true,
     getIsLocalHost = null,
-    version = '0.3.1',
+    version = '0.4.0-rc.1',
     hasPendingFor = null,
   } = ctx
 

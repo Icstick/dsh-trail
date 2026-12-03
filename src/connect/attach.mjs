@@ -14,9 +14,9 @@ import { looksLikeHost as defaultLooksLikeHost } from './probe.mjs'
 import { probeHost as defaultProbeHost, resolveHost as defaultResolveHost, cookiePathFor as defaultCookiePathFor } from '../config.mjs'
 import { withReplay as defaultWithReplay } from '../daemon/replay.mjs'
 import { readWorkspaces as defaultReadWorkspaces } from '../ui/workspaces.mjs'
-import { titleOf, shortCwd } from '../render/text.mjs'
-import { cleanInline } from '../render/text-utils.mjs'
+import { shortCwd } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { buildSessionIndex, cleanInline } from '../ui/session-index.mjs'
 
 /**
  * Auto-probe runs only on default local loopback startups without explicit
@@ -314,6 +314,10 @@ export function createConnectionManager({
   }
 
   const checkStatus = async () => {
+    // True only when the archived set actually arrived. A caller that cannot
+    // tell "nothing is archived" from "could not read the set" lists archived
+    // rows as if they were live -- that is how dsh-trail list leaked them.
+    let archiveKnown = false
     if (!state.cookie) {
       const hostOnline = await looksLikeHostImpl(state.base, { timeoutMs: 500 })
       if (hostOnline) {
@@ -335,6 +339,7 @@ export function createConnectionManager({
           hint: state.cookieFile
             ? '放置对端签发的 cookie 文件，或切回本机 Host'
             : '先运行一次 dsh，或在「连接与 Host ▸ 启动本地 Host」启动',
+          archiveKnown,
           checkedAt: Date.now(),
         }
         return state.lastStatus
@@ -352,6 +357,7 @@ export function createConnectionManager({
         recentSession: null,
         error: '未检测到运行中的 DSH Host',
         hint: '启动 DSH 后按 r 扫描，或进入「连接与 Host」启动本地 Host',
+        archiveKnown,
         checkedAt: Date.now(),
       }
       return state.lastStatus
@@ -389,6 +395,7 @@ export function createConnectionManager({
           ])
           if (reg?.archived instanceof Set) archived = reg.archived
           if (Array.isArray(reg?.items)) rawWorkspaces = reg.items
+          archiveKnown = Boolean(reg?.loaded)
         } catch {} finally {
           if (timer !== null) clearTimeout(timer)
         }
@@ -409,18 +416,25 @@ export function createConnectionManager({
         })
         .filter(ws => ws.workspaceId && ws.path)
 
-      const sessions = rawItems
-        .filter(item => item && !archived.has(item.sessionId))
-        .map(item => ({
-          id: cleanInline(item.sessionId),
-          sessionId: cleanInline(item.sessionId),
-          title: cleanInline(titleOf(item)),
-          running: Boolean(item.running),
-          cwd: cleanInline(shortCwd(item.cwd)),
-          origin: item.origin,
-          updatedAt: item.updatedAt ?? 0,
+      // Same index as the picker, /sessions and the split chooser: one shape,
+      // one archive filter. `cwd` stays the full path -- renderers shorten it,
+      // and matching a session by a middle path segment depends on it.
+      const { entries } = buildSessionIndex(
+        rawItems.filter(item => item && typeof item === 'object'),
+        { archived, includeSubagents: true },
+      )
+      const sessions = entries
+        .slice()
+        .sort((left, right) => right.updatedAt - left.updatedAt)
+        .map(entry => ({
+          id: entry.id,
+          sessionId: entry.id,
+          title: entry.title,
+          running: entry.running,
+          cwd: entry.cwd,
+          origin: entry.origin,
+          updatedAt: entry.updatedAt,
         }))
-        .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
 
       const runningCount = sessions.filter(item => item.running).length
       const recentSession = sessions.find(item => item.origin !== 'subagent') ?? sessions[0] ?? null
@@ -436,6 +450,7 @@ export function createConnectionManager({
         allCount: rawItems.length,
         runningCount,
         recentSession,
+        archiveKnown,
         error: null,
         hint: null,
         checkedAt: Date.now(),
@@ -457,6 +472,7 @@ export function createConnectionManager({
           recentSession: null,
           error: '鉴权被拒 (401)',
           hint: 'Web 模式需一次性启动令牌，请用「启动本地 Host」或检查 .credentials.yaml',
+          archiveKnown,
           checkedAt: Date.now(),
         }
         return state.lastStatus
@@ -475,6 +491,7 @@ export function createConnectionManager({
         recentSession: null,
         error: refused ? `Host 无响应 (${refused[1]})` : `连接失败：${cleanInline(msg).slice(0, 72)}`,
         hint: '启动 DSH 后按 r 扫描，或在「连接与 Host」切换节点',
+        archiveKnown,
         checkedAt: Date.now(),
       }
       return state.lastStatus
@@ -497,6 +514,7 @@ export function createConnectionManager({
         recentSession: null,
         error: '扫描未发现运行中的本机 DSH Host',
         hint: '已扫描 3080 / 2830 / 19387 / 38080 及本机 node/dsh 监听端口',
+        archiveKnown: false,
         checkedAt: Date.now(),
       }
       return state.lastStatus

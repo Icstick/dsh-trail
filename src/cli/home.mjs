@@ -29,7 +29,7 @@ export const home = async ({
   colorMode,
   env = process.env,
   cwd = () => process.cwd(),
-  version = '0.3.1',
+  version = '0.4.0-rc.1',
   base = 'http://127.0.0.1:3080',
   config = null,
   initialStatus = null,

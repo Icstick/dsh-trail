@@ -7,16 +7,21 @@
 import { abortableSleep } from '../connect/sleep.mjs'
 
 export function createWorkspaceState() {
-  const state = { items: [], archived: new Set(), pinned: [] }
+  const state = { items: [], archived: new Set(), pinned: [], loaded: false }
   const applyValue = value => {
     if (Array.isArray(value?.items)) state.items = value.items
     if (Array.isArray(value?.archivedSessionIds)) state.archived = new Set(value.archivedSessionIds)
     if (Array.isArray(value?.pinnedSessionIds)) state.pinned = value.pinnedSessionIds
+    // Once a baseline (or a replace) lands, the archived set is a fact. Until
+    // then an empty set means "unknown", not "nothing is archived" -- a caller
+    // that cannot tell the two apart shows archived rows as if they were live.
+    state.loaded = true
   }
   return {
     get items() { return state.items },
     get archived() { return state.archived },
     get pinned() { return state.pinned },
+    get loaded() { return state.loaded },
     isArchived: sessionId => state.archived.has(sessionId),
     /** @returns true when something visible changed */
     ingest(frame) {
@@ -95,6 +100,27 @@ export function startWorkspaces({ openStream, BASE, cookie, authority, onChange 
  * Returns whatever the baseline said, and gives up quietly: a filter that cannot
  * be fetched must not stop the list from being shown.
  */
+/**
+ * The archived set, plus whether it is a fact.
+ *
+ * Every surface that hides archived Sessions needs the same two things, and
+ * the dangerous failure is the quiet one: an empty set looks exactly like
+ * "nothing is archived", so a timed-out read used to list archived Sessions as
+ * if they were live. Callers pass `known` through to the reader instead of
+ * guessing.
+ *
+ * @returns {Promise<{archived: Set<string>, known: boolean}>}
+ */
+export async function readArchivedSet({ openStream, BASE, cookie, authority, timeoutMs = 2500 }) {
+  if (typeof openStream !== 'function') return { archived: new Set(), known: false }
+  try {
+    const state = await readWorkspaces({ openStream, BASE, cookie, authority, timeoutMs })
+    return { archived: state.archived, known: Boolean(state.loaded) }
+  } catch {
+    return { archived: new Set(), known: false }
+  }
+}
+
 export async function readWorkspaces({ openStream, BASE, cookie, authority, timeoutMs = 2500 }) {
   const state = createWorkspaceState()
   const abort = new AbortController()

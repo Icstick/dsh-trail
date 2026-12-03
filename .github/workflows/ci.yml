@@ -1,15 +1,15 @@
 name: CI
 
-# Every push to master and every pull request runs the offline unit suite on
-# both operating systems. The release workflow builds binaries; this one only
-# answers the question someone asks before merging: is the tree green?
+# Every push to release/feature/master branches and every pull request runs the
+# offline unit suite. The release workflow builds binaries; this one answers:
+# is the tree green?
 #
 # Tests run with DSH_HOME, the config file and the cache pointed at a temporary
 # directory, so a runner never reads a real profile or a real credential.
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'feat/**', 'fix/**', 'release/**', 'pre-release*']
   pull_request:
   workflow_dispatch:
 
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@v4
 
@@ -63,3 +63,16 @@ jobs:
 
       - name: Build bundles
         run: npm run build
+
+  pressure:
+    name: Pressure bench (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: test:pressure (200 MB scan, 100k frames)
+        run: npm run test:pressure

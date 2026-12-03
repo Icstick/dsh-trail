@@ -8,6 +8,7 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { resolveExportFormat, formatSession } from './export-format.mjs'
+import { buildSessionIndex, filterSessions, groupByWorkspace } from './session-index.mjs'
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
@@ -230,52 +231,98 @@ export async function runSessionCommand(text, ctx) {
   }
 
   if (text === '/sessions' || text.startsWith('/sessions ')) {
-    const query = cleanInline(text.slice(9))
+    const args = cleanInline(text.slice(9)).split(' ').filter(Boolean)
+    const includeSubagents = args.includes('--all') || args.includes('-a')
+    const query = args.filter(arg => arg !== '--all' && arg !== '-a').join(' ')
     try {
       const result = await rpc('session/list', { _request: {} })
-      const needle = query.toLowerCase()
-      const all = result?.items ?? []
-      const visible = all.filter(item => !registry?.isArchived(item.sessionId))
-      const hidden = all.length - visible.length
-      const items = visible
-        .filter(item => !needle || titleOf(item).toLowerCase().includes(needle))
-        .sort((left, right) => String(left.cwd ?? '').localeCompare(String(right.cwd ?? ''))
-          || (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
-        .slice(0, 40)
-      if (items.length === 0) {
+      const all = Array.isArray(result?.items) ? result.items : []
+      const archivedIds = new Set()
+      for (const item of all) {
+        if (item?.sessionId && registry?.isArchived(item.sessionId)) archivedIds.add(item.sessionId)
+      }
+      const index = buildSessionIndex(all, { archived: archivedIds, includeSubagents })
+      const { hidden, hiddenSubagents } = index
+      const { matched, hits } = filterSessions(index.entries, query)
+      const needle = String(query ?? '').trim()
+      if (matched.length === 0) {
         closeList(ui)
         notifyNote(ctx, '没有匹配的会话', { level: 'info' })
         redraw(); return true
       }
+      const groups = groupByWorkspace(matched)
+      const notes = []
+      if (includeSubagents) notes.push('含子代理')
+      if (!registry?.loaded) notes.push('归档未知')
+      const hiddenNotes = []
+      if (hidden > 0) hiddenNotes.push(hidden + ' 条归档')
+      if (hiddenSubagents > 0) hiddenNotes.push(hiddenSubagents + ' 条子代理')
+      if (hiddenNotes.length > 0) notes.push('隐藏 ' + hiddenNotes.join(' · '))
+      const title = '会话 ' + matched.length + ' 个' + (notes.length > 0 ? '（' + notes.join(' · ') + '）' : '')
+      if (!(ui.sessionGroupsCollapsed instanceof Set)) ui.sessionGroupsCollapsed = new Set()
+      const foldedGroups = ui.sessionGroupsCollapsed
       ui.completions = []
       ui.popupOverride = null
-      openList(ui, {
-        title: '会话 ' + items.length + ' 个' + (hidden > 0 ? '（隐藏 ' + hidden + ' 条归档）' : ''),
-        hint: typeof ctx.openSplit === 'function'
-          ? '↑↓ 选 · Enter 切换 · s 分屏打开 · Esc 关闭'
-          : '↑↓ 选 · Enter 切换 · Esc 关闭',
-        rows: items.map(item => ({
-          label: clipWithEllipsis(titleOf(item), 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
-          onEnter: () => {
-            closeList(ui)
-            openInPane(item.sessionId)
-            notifyNote(ctx, '已切换：' + clipWithEllipsis(titleOf(item), 24), { level: 'info' })
-            redraw()
-          },
-          ...(typeof ctx.openSplit === 'function'
-            ? {
-              keystrokes: {
-                s: () => {
-                  closeList(ui)
-                  ctx.openSplit(item.sessionId)
-                  notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(titleOf(item), 24), { level: 'success' })
-                  redraw()
-                },
+      const hint = typeof ctx.openSplit === 'function'
+        ? '↑↓ 选 · Enter 切换会话 · s 分屏打开 · 组头 Enter 折叠 · Esc 收起'
+        : '↑↓ 选 · Enter 切换会话 · 组头 Enter 折叠 · Esc 收起'
+      const showPanel = focusCwd => {
+        const previousOffset = focusCwd === undefined ? 0 : (ui.list?.scrollOffset ?? 0)
+        const rows = []
+        for (const group of groups) {
+          const isFolded = foldedGroups.has(group.cwd)
+          rows.push({
+            groupCwd: group.cwd,
+            label: (isFolded ? '\u25b8 ' : '\u25be ') + group.label + '  ' + group.entries.length,
+            onEnter: () => {
+              if (isFolded) foldedGroups.delete(group.cwd)
+              else foldedGroups.add(group.cwd)
+              showPanel(group.cwd)
+              redraw()
+            },
+          })
+          if (isFolded) continue
+          group.entries.forEach((entry, position) => {
+            const branch = position === group.entries.length - 1 ? '\u2514 ' : '\u251c '
+            const head = branch + (entry.running ? '\u25cf ' : '  ')
+            const titleText = clipWithEllipsis(entry.title, 28)
+            const tail = '  ·  ' + shortCwd(entry.cwd) + '  ·  ' + shortAge(entry.updatedAt)
+            const row = {
+              label: head + titleText + tail,
+              onEnter: () => {
+                closeList(ui)
+                openInPane(entry.id)
+                notifyNote(ctx, '已切换：' + clipWithEllipsis(entry.title, 24), { level: 'info' })
+                redraw()
               },
+              ...(typeof ctx.openSplit === 'function'
+                ? {
+                  keystrokes: {
+                    s: () => {
+                      closeList(ui)
+                      ctx.openSplit(entry.id)
+                      notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(entry.title, 24), { level: 'success' })
+                      redraw()
+                    },
+                  },
+                }
+                : {}),
             }
-            : {}),
-        })),
-      })
+            if (needle !== '' && hits.get(entry.id) === 'title') {
+              row.parts = [{ text: head }, { text: titleText, match: needle }, { text: tail }]
+            }
+            rows.push(row)
+          })
+        }
+        const list = openList(ui, { title, hint, rows })
+        const firstMember = rows.findIndex(row => !row.groupCwd)
+        const target = focusCwd === undefined
+          ? (firstMember >= 0 ? firstMember : 0)
+          : rows.findIndex(row => row.groupCwd === focusCwd)
+        list.index = target >= 0 ? Math.min(target, Math.max(0, rows.length - 1)) : 0
+        list.scrollOffset = Math.max(0, Math.min(previousOffset, Math.max(0, rows.length - 1)))
+      }
+      showPanel()
       if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     } catch (error) {
       notifyNote(ctx, formatNoteError('搜索失败：', error, 50), { level: 'error' })

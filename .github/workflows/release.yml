@@ -282,3 +282,4 @@ jobs:
           files: release-assets/*
           body_path: ${{ runner.temp }}/release-body.md
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

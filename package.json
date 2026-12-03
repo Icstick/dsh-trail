@@ -1,6 +1,6 @@
 {
   "name": "dsh-trail",
-  "version": "0.3.1",
+  "version": "0.4.0-rc.1",
   "type": "module",
   "description": "Terminal client that attaches to a running DSH Host",
   "license": "MIT",
@@ -39,6 +39,7 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "test:live": "node --test test/integration/*.test.mjs",
+    "test:pressure": "node --test test/pressure.bench.mjs",
     "build": "node scripts/build-bundle.mjs",
     "build:sea": "node scripts/build-sea.mjs",
     "prepack": "npm run build",

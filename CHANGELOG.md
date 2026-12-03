@@ -4,6 +4,17 @@ All notable changes to `dsh-trail` are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0-rc.1] - 2026-12-03
+
+Pre-release 合并分支：合入 `master`（`v0.3.1`）、远程 `feat/session-lists`、本地协议/分屏修复（`fix/v031-protocol-and-split`）及状态栏/外观/流式投影升级（`feat/bottom-status-bar`）。
+
+### 新增与改进
+- **顶置/底置状态栏与过程风格可配**：新增布局方案 `B`（顶部全信息双行状态栏）与 `C`（顶部单行+底部轻量状态栏）及旧版 `legacy` 兼容，支持 `statusBarLayout` 配置、`/layout` 命令与外观菜单切换；新增 3 种过程处理展示风格（`style 1/2/3`）与 `/style`、`/events` 实时切换。
+- **Truecolor 与丰富配色体系**：重构 `theme` / `palette` / `markdown` / `render-events` / `diff` 色彩分级与 Truecolor 支持，修正 PowerShell / Windows Terminal 色彩与侧栏实时投影更新。
+- **流式加载、协议与投影修复**：修复流式树与 `projections`（兼容 `projections.values.*` 与扁平 `projections.*`）实时更新、侧栏指标缺失、滚动与折叠状态同步等 11 项问题。
+- **统一会话索引与工作区分组（`feat/session-lists`）**：新增 `session-index.mjs`，统一 `list`、`picker`、`/sessions`、Home 分屏选择的归档/子代理过滤、工作区折叠分组、`paintMatch` 标题高亮、CLI smoke 与压力基准测试。
+- **CI 与 Pre-release 工作流**：CI 支持 `feat/**`、`fix/**`、`release/**` 及 Ubuntu 压力测试，`release.yml` 支持带 `-` 后缀 tag 自动标记 GitHub Prerelease。
+
 ## [0.3.1] - 2026-12-02
 
 0.3.0 是在 CI 红着的时候打出去的 tag，一个二进制都没构建出来。这一版修掉让它变红的两个原因。

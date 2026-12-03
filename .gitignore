@@ -5,3 +5,5 @@ deploy/local/
 dist/
 *.exe
 *.blob
+# Scratch dirs from older runs that wrote inside the tree.
+test/.tmp-*

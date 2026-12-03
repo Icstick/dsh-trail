@@ -6,6 +6,7 @@ import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
 import { renderHomeBanner } from '../ui/ascii-art.mjs'
 import { ART_PACK_OPTIONS, artPackOf, normalizeArtPack } from '../ui/art-pack.mjs'
 import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
+import { buildSessionIndex, sortSessions } from '../ui/session-index.mjs'
 
 export const THEME_OPTIONS = [
   { id: 'midnight', label: 'midnight', desc: '深蓝（默认）' },
@@ -272,15 +273,19 @@ export function buildMenuPage(menuId, ctx) {
     const isSecond = menuId === 'split-second'
     const headerTitle = isSecond
       ? `选择第 2 格（已选 ${cleanInline(splitFirst?.title || splitFirst?.id).slice(0, 14)}）`
-      : '选择第 1 格'
-    const candidateItems = sessions
+      : '选择第 1 格会话'
+    const { entries, hiddenSubagents } = buildSessionIndex(sessions)
+    const hiddenBits = []
+    if (hiddenSubagents > 0) hiddenBits.push('已隐藏 ' + hiddenSubagents + ' 条子代理')
+    if (connStatus?.archiveKnown === false) hiddenBits.push('归档集未读到')
+    const hiddenNote = hiddenBits.length > 0 ? '（' + hiddenBits.join(' · ') + '）' : ''
+    const candidateItems = sortSessions(entries)
       .filter(s => !isSecond || s.id !== splitFirst?.id)
-      .slice(0, 24)
       .map(s => ({
         id: 'split-' + s.id,
         label: (s.running ? '● ' : '  ') + (s.title || s.id),
-        badge: [s.cwd, shortAge(s.updatedAt)].filter(Boolean).join(' · '),
-        description: s.id,
+        badge: [shortCwd(s.cwd), shortAge(s.updatedAt)].filter(Boolean).join(' · '),
+        description: `会话 ${s.id}`,
         action: isSecond
           ? { type: 'open-split', firstId: splitFirst.id, secondId: s.id }
           : { type: 'choose-split-first', session: s },
@@ -292,7 +297,7 @@ export function buildMenuPage(menuId, ctx) {
     })
     return {
       id: menuId,
-      title: headerTitle,
+      title: headerTitle + hiddenNote,
       items: candidateItems,
     }
   }
@@ -890,7 +895,7 @@ export function renderHomeFrame({
   const inner = Math.max(1, boxWidth - 4)
 
   const pack = artPackOf(pal)
-  const headerTitle = `dsh-trail v${version || '0.3.1'}`
+  const headerTitle = `dsh-trail v${version || '0.4.0-rc.1'}`
   const headerBadge = pack === 'engineering' ? breadcrumb.join(' \u2502 ') : breadcrumb.join(' ▸ ')
 
   // Status capsule lines (2 lines on normal screens, 1 line on short screens)

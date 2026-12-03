@@ -29,6 +29,7 @@ export const BOOLEAN_FLAGS = new Set([
   '--json',
   '--verbose',
   '--all-hosts',
+  '--all',
   '--steer',
   '--tools',
 ])
@@ -122,7 +123,7 @@ export function formatUsage(version, baseDisplay) {
     '  dsh-trail                                       打开主菜单',
     '  dsh-trail resume                                选择并打开会话',
     '  dsh-trail open <id> [id2]                       打开会话（传两 id 自动分屏）',
-    '  dsh-trail list [--json]                         列出会话',
+    '  dsh-trail list [--all] [--json]                 列出会话（--all 含子代理）',
     '  dsh-trail tail <id> [n] [--json]                持续输出会话流',
     '  dsh-trail copy <id> [seq]                       输出单条消息',
     '  dsh-trail export <id> [--out <file>] [--tools]  导出 Markdown',

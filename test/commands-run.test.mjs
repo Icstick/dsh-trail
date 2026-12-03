@@ -6,6 +6,8 @@ import { runCommand, formatNoteError, notifyNote, extractCodeBlocks, extractEven
 import { buildUnits } from '../src/ui/view.mjs'
 import { createDetails, CATEGORIES } from '../src/ui/detail.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
+import { listLines } from '../src/ui/list-layer.mjs'
+import { buildSessionIndex, filterSessions } from '../src/ui/session-index.mjs'
 
 const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
   const seen = { redraws: 0, exits: 0, timers: 0, opened: [] }
@@ -134,8 +136,15 @@ test('/sessions labels each row with the workspace it belongs to', async () => {
     row('session-a', 'D:\\codex_workspace\\dsh-trail', 'same title', 1),
   ] })
   await runCommand('/sessions', ctx)
-  assert.match(ctx.ui.list.rows[0].label, /codex_workspace\/dsh-trail/)
-  assert.match(ctx.ui.list.rows[1].label, /DSH_workspace/)
+  // One heading per workspace, newest workspace first; its Sessions sit under it.
+  const labels = ctx.ui.list.rows.map(entry => entry.label)
+  assert.equal(labels.length, 4, labels.join(' | '))
+  assert.match(labels[0], /^\u25be codex_workspace\/dsh-trail  1$/)
+  assert.equal(labels[1].startsWith('\u2514 '), true, labels[1])
+  assert.match(labels[1], /same title/)
+  // shortCwd keeps the drive letter when the path is only one segment deep.
+  assert.match(labels[2], /^\u25be D:\/DSH_workspace  1$/)
+  assert.match(labels[3], /same title/)
 })
 
 test('/trajectory summarises turns, steps and time', async () => {
@@ -212,8 +221,10 @@ test('/sessions filters by title and fills the completion list', async () => {
     items: [row('session-aa', 'D:/a', 'alpha task', 2), row('session-bb', 'D:/a', 'beta task', 1)],
   })
   await runCommand('/sessions beta', ctx)
-  assert.equal(ctx.ui.list.rows.length, 1)
-  assert.match(ctx.ui.list.rows[0].label, /beta task/)
+  // Group heading plus the one Session that matched.
+  assert.equal(ctx.ui.list.rows.length, 2)
+  assert.match(ctx.ui.list.rows[0].label, /^\u25be D:\/a  1$/)
+  assert.match(ctx.ui.list.rows[1].label, /beta task/)
   assert.match(ctx.ui.list.title, /会话 1 个/)
 })
 
@@ -285,6 +296,7 @@ const registry = (archived = [], workspaces = []) => ({
     items: workspaces,
     archived: new Set(archived),
     pinned: [],
+    loaded: true,
     isArchived: id => archived.includes(id),
   },
 })
@@ -303,9 +315,127 @@ test('/sessions hides archived Sessions and says how many', async () => {
   ] })
   ctx.workspaces = registry(['session-a'])
   await runCommand('/sessions', ctx)
-  assert.equal(ctx.ui.list.rows.length, 1)
-  assert.match(ctx.ui.list.rows[0].label, /visible one/)
+  assert.equal(ctx.ui.list.rows.length, 2, 'one group heading plus its Session')
+  assert.match(ctx.ui.list.rows[1].label, /visible one/)
   assert.match(ctx.ui.list.title, /隐藏 1 条归档/)
+})
+
+
+test('/sessions folds one workspace group and keeps it folded across re-renders', async () => {
+  const { ctx, seen } = setup({}, { items: [
+    row('session-a1', 'D:/alpha', 'alpha one', 3),
+    row('session-a2', 'D:/alpha', 'alpha two', 2),
+    row('session-b1', 'D:/beta', 'beta one', 1),
+  ] })
+  await runCommand('/sessions', ctx)
+  const labels = () => ctx.ui.list.rows.map(entry => entry.label)
+  // Newest workspace first, its Sessions under it, newest first.
+  assert.equal(labels().length, 5, labels().join(' | '))
+  assert.match(labels()[0], /^\u25be D:\/beta  1$/)
+  assert.match(labels()[2], /^\u25be D:\/alpha  2$/)
+  assert.match(labels()[3], /alpha two/)
+  assert.match(labels()[4], /alpha one/)
+  assert.equal(labels()[3].startsWith('\u251c '), true, labels()[3])
+  assert.equal(labels()[4].startsWith('\u2514 '), true, 'the last row of a group closes the tree')
+
+  // The cursor lands on the heading that was just toggled.
+  const redraws = seen.redraws
+  await ctx.ui.list.rows[2].onEnter()
+  assert.equal(seen.redraws, redraws + 1)
+  assert.equal(labels().length, 3)
+  assert.match(labels()[2], /^\u25b8 D:\/alpha  2$/)
+  assert.equal(labels().join('\n').includes('alpha one'), false)
+
+  // Folding survives a re-render: /sessions rebuilds the panel from the Host.
+  await runCommand('/sessions', ctx)
+  assert.equal(labels().length, 3, labels().join(' | '))
+  assert.match(labels()[2], /^\u25b8 D:\/alpha  2$/)
+
+  // Enter again expands it, and Enter on a Session row opens that Session.
+  await ctx.ui.list.rows[2].onEnter()
+  assert.equal(labels().length, 5)
+  await ctx.ui.list.rows[1].onEnter()
+  assert.deepEqual(seen.opened, ['session-b1'])
+})
+
+test('/sessions hides subagent Sessions by default, counts them, and --all shows them', async () => {
+  const subagentRow = (sessionId, cwd, title, minutesAgo) => ({
+    sessionId, cwd, updatedAt: Date.now() - minutesAgo * 60_000,
+    origin: 'subagent', parentSessionId: 'session-real',
+    projections: { values: { title } },
+  })
+  const { ctx, seen } = setup({}, { items: [
+    row('session-old', 'D:/a', 'archived task', 3),
+    row('session-real', 'D:/a', 'real task', 2),
+    subagentRow('abc123', 'D:/a', 'subagent task', 1),
+  ] })
+  ctx.workspaces = registry(['session-old'])
+  await runCommand('/sessions', ctx)
+  const hiddenView = ctx.ui.list.rows.map(entry => entry.label).join('\n')
+  assert.equal(hiddenView.includes('subagent task'), false)
+  assert.equal(hiddenView.includes('real task'), true)
+  assert.match(ctx.ui.list.title, /隐藏 1 条归档 · 1 条子代理/)
+
+  await runCommand('/sessions --all', ctx)
+  const allView = ctx.ui.list.rows.map(entry => entry.label).join('\n')
+  assert.equal(allView.includes('subagent task'), true)
+  assert.match(ctx.ui.list.title, /含子代理/)
+  // The subagent Session is still a row you can open (newest member first).
+  await ctx.ui.list.rows[1].onEnter()
+  assert.deepEqual(seen.opened, ['abc123'])
+})
+
+test('/sessions says the archived set is unknown until the workspace baseline lands', async () => {
+  const { ctx } = setup({}, { items: [row('session-a', 'D:/a', 'task', 1)] })
+  // A live registry before its baseline: archived is empty because nothing has
+  // arrived, not because nothing is archived.
+  ctx.workspaces = { state: { items: [], archived: new Set(), pinned: [], loaded: false, isArchived: () => false } }
+  await runCommand('/sessions', ctx)
+  assert.match(ctx.ui.list.title, /归档未知/)
+})
+
+test('/sessions -a is the same switch as --all, and does not swallow a query that contains -a', async () => {
+  const { ctx } = setup({}, { items: [
+    row('session-real', 'D:/a', 'real task', 2),
+    { sessionId: 'abc123', origin: 'subagent', parentSessionId: 'session-real', cwd: 'D:/a', updatedAt: Date.now() - 60_000, projections: { values: { title: 'child task' } } },
+  ] })
+  ctx.workspaces = registry([], [])
+  await runCommand('/sessions -a', ctx)
+  assert.equal(ctx.ui.list.rows.map(row => row.label).join('\n').includes('child task'), true)
+  assert.match(ctx.ui.list.title, /含子代理/)
+})
+
+test('/sessions and the picker agree on what a query matches, and in what order', async () => {
+  // The two surfaces share filterSessions, but /sessions re-groups the rows.
+  // This is the case that used to split them: a title hit in an old workspace
+  // vs a cwd hit in a newer one.
+  const items = [
+    row('s-title', 'D:/old', 'trail notes', 10),
+    row('s-cwd', 'D:/trail/proj', 'nothing here', 1),
+    row('s-id', 'D:/other', 'unrelated', 5),
+  ]
+  const indexed = buildSessionIndex(items).entries
+  const fromPicker = filterSessions(indexed, 'trail').matched
+  assert.deepEqual(fromPicker.map(entry => entry.id), ['s-title', 's-cwd'])
+
+  const { ctx } = setup({}, { items })
+  ctx.workspaces = registry([], [])
+  await runCommand('/sessions trail', ctx)
+  const panel = ctx.ui.list.rows.map(entry => entry.label).join('\n')
+  // Every matched row appears, in the picker's order, even across group headings.
+  let cursor = -1
+  for (const entry of fromPicker) {
+    const at = panel.indexOf(entry.title, cursor + 1)
+    assert.ok(at > cursor, 'row out of order: ' + entry.title + '\n' + panel)
+    cursor = at
+  }
+  assert.equal(panel.includes('unrelated'), false)
+
+  // A doubled space is folded on both surfaces now.
+  const folded = setup({}, { items })
+  folded.ctx.workspaces = registry([], [])
+  await runCommand('/sessions trail  notes', folded.ctx)
+  assert.ok(folded.ctx.ui.list.rows.map(row => row.label).join('\n').includes('trail notes'))
 })
 
 test('/workspace counts the Sessions a reader can open, archived ones aside', async () => {
@@ -796,8 +926,9 @@ test('/workspace and /model and /sessions sanitize control characters in labels 
   assert.match(ctx.extra.note, /已改名：新标题/)
 
   await runCommand('/sessions', ctx)
-  assert.equal(ctx.ui.list.rows[0].label.includes('\u001b'), false)
-  assert.ok(ctx.ui.list.rows[0].label.includes('\u2026'))
+  for (const entry of ctx.ui.list.rows) assert.equal(entry.label.includes('\u001b'), false)
+  // The long title is clipped on the member row; the group heading stays short.
+  assert.ok(ctx.ui.list.rows[1].label.includes('\u2026'))
 
   const { ctx: mCtx } = setup({}, {}, {
     'session/modelCatalog': {
@@ -957,7 +1088,6 @@ test('/new opens workspace picker when workspaces are registered, supports /new 
   await runCommand('/help', ctx)
   assert.ok(ctx.ui.list.rows.some(r => r.label.includes('@路径')))
 })
-
 test('/sessions supports keystroke s to open in split pane and /home triggers goHome', async () => {
   const splitOpened = []
   let wentHome = 0
@@ -968,8 +1098,11 @@ test('/sessions supports keystroke s to open in split pane and /home triggers go
   ctx.goHome = () => { wentHome += 1 }
 
   await runCommand('/sessions', ctx)
+  assert.equal(ctx.ui.list.index, 1)
   assert.match(ctx.ui.list.hint, /s 分屏打开/)
-  ctx.ui.list.rows[0].keystrokes.s()
+  const firstRow = ctx.ui.list.rows.find(r => r.label.includes('First'))
+  assert.ok(firstRow?.keystrokes?.s)
+  firstRow.keystrokes.s()
   assert.deepEqual(splitOpened, ['session-1'])
   assert.equal(ctx.ui.list, null)
 
@@ -1433,4 +1566,73 @@ test('regression BUG-T3-5: /copy and /copy code match anchored events lacking nu
 
   assert.equal(await runCommand('/copy code', ctx), true)
   assert.equal(copied[1], 'const first = 1')
+})
+
+// A palette with only the roles this path touches, so a test cannot pass because
+// some unrelated colour happened to be in the frame.
+const paintPalette = { accent: '\u001b[1;36m', selectionFg: '\u001b[97m', reset: '\u001b[0m', dim: '\u001b[2m' }
+
+test('/sessions paints a title hit after the row is clipped, and nothing else moves', async () => {
+  // A title long enough that the panel clips it: the paint has to happen on the
+  // clipped cell, or the cut would land inside the SGR span.
+  const { ctx } = setup({}, { items: [
+    row('session-aa', 'D:/a', 'beta task ' + '很长'.repeat(20), 2),
+    row('session-bb', 'D:/a', 'alpha task', 1),
+  ] })
+  await runCommand('/sessions beta', ctx)
+  const list = ctx.ui.list
+  const member = list.rows[1]
+  assert.match(member.label, /beta task/)
+  // Rows stay plain text: the panel is what sanitizes them, and the colour is
+  // added on top of the clipped row, never smuggled through the label.
+  assert.equal(member.label.includes('\u001b'), false, 'the label stays plain text')
+  assert.ok(Array.isArray(member.parts), 'a title hit hands the panel paintable parts')
+
+  // The same panel with the parts removed: what the colour is not allowed to have
+  // changed. Rendered twice, because the order that matters is "clip, then paint"
+  // and only the narrow width actually clips.
+  const renderBoth = () => {
+    const on = [100, 40].map(width => listLines(ctx.ui, { width, palette: paintPalette }))
+    const savedParts = list.rows.map(entry => entry.parts)
+    for (const entry of list.rows) delete entry.parts
+    const off = [100, 40].map(width => listLines(ctx.ui, { width, palette: paintPalette }))
+    list.rows.forEach((entry, index) => { if (savedParts[index]) entry.parts = savedParts[index] })
+    return { on, off }
+  }
+  const { on, off } = renderBoth()
+
+  ;[0, 1].forEach(caseIndex => {
+    const painted = on[caseIndex]
+    const plain = off[caseIndex]
+    assert.equal(painted.length, plain.length, 'the card grew or shrank with colour on')
+    const hitAt = plain.findIndex(line => stripAnsi(line).includes('beta task'))
+    assert.ok(hitAt >= 0, 'the row is in the panel')
+    assert.ok(painted[hitAt].includes(paintPalette.accent), 'the hit is painted: ' + JSON.stringify(painted[hitAt]))
+    assert.equal(stripAnsi(painted[hitAt]), stripAnsi(plain[hitAt]), 'colour moved, text did not')
+    assert.equal(visibleWidth(painted[hitAt]), visibleWidth(plain[hitAt]), 'visibleWidth moved')
+    // The SGR opens right before the hit, not around the whole title.
+    const at = painted[hitAt].indexOf('beta')
+    assert.ok(at > 0)
+    assert.match(painted[hitAt].slice(0, at), /\u001b\[[0-9;]*m$/)
+  })
+  // The narrow render really did clip (so the assertion above was about a
+  // truncated row), and nothing pushed it past the card: a reset lost to the clip
+  // shows up as an over-wide line.
+  const narrowAt = off[1].findIndex(line => stripAnsi(line).includes('beta task'))
+  assert.ok(narrowAt >= 0)
+  assert.equal(stripAnsi(off[1][narrowAt]).includes('\u2026'), true, 'the narrow row was clipped')
+  for (const line of on[1]) assert.ok(visibleWidth(line) <= 40, 'over 40 cols: ' + stripAnsi(line))
+})
+
+test('/sessions leaves a cwd hit unpainted: it sorts, it does not colour', async () => {
+  const { ctx } = setup({}, { items: [row('session-cc', 'D:/projects/dsh-trail', 'nothing here', 3)] })
+  await runCommand('/sessions trail', ctx)
+  const member = ctx.ui.list.rows[1]
+  assert.match(member.label, /dsh-trail/)
+  assert.equal(member.parts, undefined, 'a cwd hit carries no parts')
+  const lines = listLines(ctx.ui, { width: 100, palette: paintPalette })
+  const at = lines.findIndex(line => stripAnsi(line).includes('nothing here'))
+  assert.ok(at >= 0)
+  // The card frame contributes resets of its own; the accent is what a paint adds.
+  assert.equal(lines[at].includes(paintPalette.accent), false, 'a cwd hit is not painted')
 })

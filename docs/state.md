@@ -52,7 +52,9 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **单文件 Bundle、SEA 与部署模板**：`scripts/build-bundle.mjs` 产出零运行时外部依赖的 `dist/dsh-trail.mjs`（ESM）与 `dist/dsh-trail.cjs`（CJS）；`sea-config.json` 与 `scripts/build-sea.mjs` 生成脱离 Node 运行环境的独立 SEA 可执行文件；`.github/workflows/release.yml` 定义 6 平台矩阵（`win32-x64`、`win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` + `SHA256SUMS.txt`）；`deploy/` 提供通用 `dsh-trail.sh`、`config.example.toml`、`systemd` / `launchd` / Windows Task Scheduler 前台模板（个人配置完整迁至 `.gitignore` 与 `"files"` 双重隔离的 `deploy/local/` 保留）。
 
 **验过的平台与边界**：
-- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测 **809/809 全绿（0 失败 / 0 取消）**、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
+- **Windows（`win32-x64`）本机实测通过**：隔离 `DSH_HOME` 下离线单测全绿（`0.3.1` 时 809/809，合入 `session-index` / `status-bar` / E2E 套件持续扩充）、`npm run build` 与 `npm pack --dry-run`（严格 5 文件白名单）通过、`npm run build:sea` 生成 `dist/dsh-trail.exe` 并在移除 `node` 路径的离线沙箱完成 `--version` / `--help` / `where` / `init` / `doctor --json` / `serve` 闭环冒烟；此前基线亦在 Windows 与 Linux（`script(1)` 造 pty 驱动）通过真 PTY 与守护集成测试。
+- **Linux（`linux-x64`，cloud-server）实测 e4d7cf5**：离线单测 **767/767 全绿**（6.8 s）。真 TUI 用 tmux 3.6 造 pty、`tmux capture-pane` 读渲染后的屏（不是输出流），逐项验过：`Ctrl+P` 选中（正文 `▸` ＋输入框上方「选中 e1549」提示）、`/fold`（「已折叠选中的那条」＋`▎`）、`/quit` 切回主屏；断点实测 76 列与 50 列均无侧栏、120 列侧栏出现；**运行中 resize（`tmux resize-window`）触发 SIGWINCH 重排**——侧栏随断点进出、正文重新折行。
+  - 读数手法：在 DSH 的 terminal 里 `ssh -tt` 跑全屏 TUI 时，`terminal_read` 会把备用屏（`\x1b[?1049h`）的内容叠进主屏缓冲，画面混叠、不能用来判断「侧栏在不在」「有没有 `▸`」；要截图就交给 tmux（`capture-pane -p`），要证据就把输出存文件再 grep。
 - **待 CI 实跑项**：物理 `win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-arm64`、`darwin-x64` 实机 `lsof`/`ps`/UDS/`launchd`/`systemd` 与 SEA 打包运行由 `.github/workflows/release.yml` 跨平台 runner 实跑验收（当前在源码与离线单测中已完整覆盖分支与边界逻辑）。
 
 ---

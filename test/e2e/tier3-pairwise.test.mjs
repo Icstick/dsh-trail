@@ -1210,43 +1210,43 @@ test('P13 (F10+F11): /mascot slacking and preview do not pollute extension-auto-
   })
   t.after(() => tui.close())
 
-  await tui.waitForFrame(f => f.plainRows.join('\n').includes('Clean transcript body'))
+  await tui.waitForScreenFrame(f => f.plainRows.join('\n').includes('Clean transcript body'))
 
-  const slackOff = tui.getOutput().length
+  const slackSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot slacking\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => f.plainRows.join('\n').includes('看板娘') && f.plainRows.join('\n').includes('摸鱼打盹'),
-    { fromOffset: slackOff },
+    { fromSeq: slackSeq },
   )
 
-  const prevOff = tui.getOutput().length
+  const prevSeq = tui.getUpdateSeq()
   tui.sendKeys('/mascot preview duo\r')
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => /鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/.test(f.plainRows.join('\n')) && f.plainRows.some(r => r.includes('Esc 关闭')),
-    { fromOffset: prevOff },
+    { fromSeq: prevSeq },
   )
 
   // Close preview cleanly via Esc + wait
-  const escOff = tui.getOutput().length
+  const escSeq = tui.getUpdateSeq()
   tui.sendKeys('\u001b')
   await sleep(50)
-  await tui.waitForFrame(
+  await tui.waitForScreenFrame(
     f => !/鲸鱼娘 \u2665\uFE0E? 哈基米 贴贴互动中/.test(f.plainRows.join('\n')),
-    { fromOffset: escOff },
+    { fromSeq: escSeq },
   )
 
   // Auto-detect export formats purely from file extensions
-  const offHtml = tui.getOutput().length
+  const seqHtml = tui.getUpdateSeq()
   tui.sendKeys('/export report.html\r')
-  await tui.waitForFrame(f => f.plainRows.some(r => r.includes('已导出 [HTML]：report.html')), { fromOffset: offHtml })
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('已导出 [HTML]：report.html')), { fromSeq: seqHtml })
 
-  const offJson = tui.getOutput().length
+  const seqJson = tui.getUpdateSeq()
   tui.sendKeys('/export report.json\r')
-  await tui.waitForFrame(f => f.plainRows.some(r => r.includes('已导出 [JSON]：report.json')), { fromOffset: offJson })
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('已导出 [JSON]：report.json')), { fromSeq: seqJson })
 
-  const offMd = tui.getOutput().length
+  const seqMd = tui.getUpdateSeq()
   tui.sendKeys('/export report.md\r')
-  await tui.waitForFrame(f => f.plainRows.some(r => r.includes('已导出 [MD]：report.md')), { fromOffset: offMd })
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('已导出 [MD]：report.md')), { fromSeq: seqMd })
 
   const html = fs.readFileSync(path.join(tmpDir, 'report.html'), 'utf8')
   const json = JSON.parse(fs.readFileSync(path.join(tmpDir, 'report.json'), 'utf8'))

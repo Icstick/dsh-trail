@@ -136,6 +136,109 @@ test('picker forwards authority to readWorkspaces, hides archived, and sanitizes
   assert.deepEqual(outcome, { quit: true })
 })
 
+test('picker hides subagent Sessions by default, names the count, and Tab toggles them', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(100, 24)
+  const cwd = 'D:\\work\\projects\\dsh-trail\\src'
+  const realItem = {
+    sessionId: 'session-1',
+    cwd,
+    updatedAt: Date.now() - 120_000,
+    projections: { values: { title: '真任务' } },
+  }
+  const subagentItem = {
+    sessionId: 'abc123',
+    cwd,
+    updatedAt: Date.now() - 60_000,
+    origin: 'subagent',
+    parentSessionId: 'session-1',
+    projections: { values: { title: '子代理任务' } },
+  }
+  const run = picker({
+    rpc: async () => ({ items: [realItem, subagentItem] }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+  })
+  const plain = () => frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+
+  await new Promise(r => setImmediate(r))
+  assert.ok(plain().includes('第 1/1 项'), plain())
+  assert.equal(plain().includes('子代理任务'), false)
+  assert.ok(plain().includes('隐藏 1 条子代理'), 'the header names what it hid: ' + plain())
+  // The row prints shortCwd ...
+  assert.ok(plain().includes('dsh-trail/src'), plain())
+
+  // ... but the filter matches the whole path: 'projects' is above those last two.
+  stdin.emit('data', 'projects')
+  assert.ok(plain().includes('第 1/1 项'), plain())
+  stdin.emit('data', '\u001b')
+
+  // Tab brings the subagent Sessions back and says the filter is off.
+  stdin.emit('data', '\t')
+  assert.ok(plain().includes('第 1/2 项'), plain())
+  assert.ok(plain().includes('子代理任务'), plain())
+  assert.ok(plain().includes('子代理:全部'), plain())
+
+  // Tab again hides them.
+  stdin.emit('data', '\t')
+  assert.ok(plain().includes('第 1/1 项'), plain())
+  assert.equal(plain().includes('子代理任务'), false)
+
+  stdin.emit('data', 'q')
+  assert.deepEqual(await run, { quit: true })
+})
+
+test('a is a normal character: the first letter of a query is not eaten by the subagent switch', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(90, 24)
+  const run = picker({
+    rpc: async () => ({ items: [sampleItems[2]] }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+  })
+  await new Promise(r => setImmediate(r))
+  // It used to flip the subagent switch and leave the query empty, so 'api...'
+  // filtered on 'pi...' with nothing on screen explaining why.
+  stdin.emit('data', 'a')
+  const plain = frames[frames.length - 1].lines.map(stripAnsi)
+  assert.ok(plain.some(line => line.includes('过滤: a')), plain.join('\n'))
+  assert.equal(plain.join('\n').includes('子代理:全部'), false)
+  stdin.emit('data', '\u001b')
+  stdin.emit('data', 'q')
+  assert.deepEqual(await run, { quit: true })
+})
+
+test('Ctrl-A flips the subagent switch even while a filter is being typed', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(90, 24)
+  const run = picker({
+    rpc: async () => ({ items: [sampleItems[0], sampleItems[2]] }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+  })
+  await new Promise(r => setImmediate(r))
+  stdin.emit('data', 'beta')
+  stdin.emit('data', '\u0001')
+  const plain = frames[frames.length - 1].lines.map(stripAnsi).join('\n')
+  assert.ok(plain.includes('子代理:全部'), plain)
+  assert.ok(plain.includes('过滤: beta'), 'the filter survives the switch: ' + plain)
+  stdin.emit('data', '\u001b')
+  stdin.emit('data', 'q')
+  assert.deepEqual(await run, { quit: true })
+})
+
 test('picker supports live keyword filter, grapheme Backspace, Esc clear-then-quit, and SS3 navigation', async () => {
   const { stdin, stdout, screen, frames } = makeTty(90, 24)
   const opened = []
@@ -263,7 +366,6 @@ test('picker strips OSC/DCS/C1 in paste/keys, ignores paste newlines, and preser
   const outcome = await run
   assert.deepEqual(outcome, { quit: true })
 })
-
 test('picker supports Tab filter cycling, Ctrl+S two-pane split open, outerBorder, and action=home forwarding', async () => {
   const { stdin, stdout, screen, frames } = makeTty(90, 24)
   const opened = []
@@ -331,4 +433,92 @@ test('picker renders explicit footer via real Screen', async () => {
   assert.ok(plain.includes('Enter 打开'), 'picker footer rendered on real Screen')
   stdin.emit('data', 'q')
   await run
+})
+
+test('picker paints the matched part of a title and leaves every other cell alone', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(100, 24)
+  const items = [
+    {
+      sessionId: 'session-1',
+      cwd: 'D:/work/alpha',
+      updatedAt: Date.now() - 60_000,
+      projections: { values: { title: 'Beta 任务 👨‍👩‍👧' } },
+    },
+    {
+      sessionId: 'session-2',
+      cwd: 'D:/work/other',
+      updatedAt: Date.now() - 120_000,
+      projections: { values: { title: '另一件事' } },
+    },
+  ]
+  const run = picker({
+    rpc: async () => ({ items }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    theme: 'midnight',
+    env: { COLORTERM: 'truecolor' },
+  })
+  await new Promise(r => setImmediate(r))
+
+  const rowIndex = lines => lines.findIndex(line => stripAnsi(line).includes('Beta 任务'))
+  const plain = frames[frames.length - 1].lines
+  const plainAt = rowIndex(plain)
+  assert.ok(plainAt >= 0, 'the row is on screen before anything is typed')
+
+  // Colour and nothing else: the same row, in the same place, the same cells.
+  const compare = (lines, at) => {
+    assert.equal(stripAnsi(lines[at]), stripAnsi(plain[plainAt]), 'stripAnsi changed a byte')
+    assert.equal(visibleWidth(lines[at]), visibleWidth(plain[plainAt]), 'visibleWidth moved')
+  }
+
+  for (const key of 'Beta') stdin.emit('data', key)
+  const painted = frames[frames.length - 1].lines
+  const paintedAt = rowIndex(painted)
+  assert.equal(paintedAt, plainAt, 'the highlight did not move the row')
+  assert.ok(painted[paintedAt].includes('\u001b['), 'the title hit carries SGR')
+  compare(painted, paintedAt)
+  // The SGR opens right before the hit rather than around the whole title, and
+  // that is the one sequence the unpainted frame does not carry.
+  const at = painted[paintedAt].indexOf('Beta')
+  assert.ok(at > 0)
+  const accent = painted[paintedAt].slice(0, at).match(/\u001b\[[0-9;]*m$/)
+  assert.ok(accent, 'the hit is opened by SGR: ' + JSON.stringify(painted[paintedAt]))
+  assert.equal(plain[plainAt].includes(accent[0]), false, 'no filter, no highlight')
+
+  // A CJK needle lands the same way.
+  stdin.emit('data', '\u001b')   // Esc clears the filter
+  for (const key of '任务') stdin.emit('data', key)
+  const cjk = frames[frames.length - 1].lines
+  const cjkAt = rowIndex(cjk)
+  assert.ok(cjk[cjkAt].includes(accent[0]), 'the CJK hit is painted')
+  compare(cjk, cjkAt)
+
+  // Narrow mode draws two lines per row; the promise holds there too.
+  stdout.columns = 50
+  screen.onResize()
+  const narrow = frames[frames.length - 1].lines
+  const narrowAt = rowIndex(narrow)
+  assert.ok(narrow[narrowAt].includes(accent[0]), 'the narrow row is painted')
+  for (const line of narrow) assert.ok(visibleWidth(line) <= 50, 'over 50 cols: ' + stripAnsi(line))
+  stdin.emit('data', '\u001b')   // the same rows, without the highlight
+  const narrowPlain = frames[frames.length - 1].lines
+  const narrowPlainAt = rowIndex(narrowPlain)
+  assert.equal(narrowPlain[narrowPlainAt].includes(accent[0]), false, 'cleared filter, cleared colour')
+  assert.equal(stripAnsi(narrow[narrowAt]), stripAnsi(narrowPlain[narrowPlainAt]))
+  assert.equal(visibleWidth(narrow[narrowAt]), visibleWidth(narrowPlain[narrowPlainAt]))
+
+  // A query that only hits the workspace path paints nothing: it sorts, it does
+  // not colour.
+  stdin.emit('data', 'alpha')
+  const cwdOnly = frames[frames.length - 1].lines
+  const cwdAt = rowIndex(cwdOnly)
+  assert.ok(cwdAt >= 0, 'the cwd hit still lists the row')
+  assert.equal(cwdOnly[cwdAt].includes(accent[0]), false, 'a cwd hit is not painted')
+
+  stdin.emit('data', '\u0003')
+  assert.deepEqual(await run, { quit: true })
 })

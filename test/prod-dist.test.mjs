@@ -42,7 +42,7 @@ test('package.json satisfies standalone product distribution manifest contract',
   const pkg = MANIFEST
   // A published version is a plain semver triple; pinning the exact number here
   // only meant every release had to edit this test too.
-  assert.match(pkg.version, /^\d+\.\d+\.\d+$/u, 'version is a release triple: ' + pkg.version)
+  assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u, 'version is a semver release or pre-release: ' + pkg.version)
   assert.equal(Object.hasOwn(pkg, 'private'), false)
   assert.equal(pkg.license, 'MIT')
   assert.equal(pkg.types, './types/index.d.ts')
@@ -185,7 +185,7 @@ test('deploy/launchd/com.dsh-trail.serve.plist satisfies XML 1.0 comment and pli
   }
 })
 
-test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embedded quotes or newlines', () => {
+test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embedded quotes or newlines', t => {
   const psPath = path.join(ROOT, 'deploy', 'windows', 'register-serve-task.ps1')
   const raw = fs.readFileSync(psPath, 'utf8')
   assert.equal(raw.includes('\r\n'), false, 'register-serve-task.ps1 must use LF line endings')
@@ -195,6 +195,16 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
 
   if (process.platform === 'win32') {
     const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    // -ExecutionPolicy Bypass only outranks the LocalMachine scope. A domain
+    // policy (MachinePolicy/UserPolicy) outranks the command line, and these
+    // cases would then fail for a reason that is not the script's fault.
+    const policy = spawnSync(psExe, ['-NoProfile', '-Command',
+      '(Get-ExecutionPolicy -List | Where-Object { $_.Scope -in @("MachinePolicy","UserPolicy") -and $_.ExecutionPolicy -ne "Undefined" }).Count',
+    ], { encoding: 'utf8', timeout: 10000 })
+    if (Number(String(policy.stdout ?? '').trim() || 0) > 0) {
+      t.skip('a MachinePolicy/UserPolicy execution policy outranks -ExecutionPolicy Bypass')
+      return
+    }
     const mockPrelude = [
       '$ErrorActionPreference = "Stop"',
       'function New-ScheduledTaskAction { param($Execute, $Argument, $WorkingDirectory) [pscustomobject]@{ Execute = $Execute; Argument = $Argument; WorkingDirectory = $WorkingDirectory } }',
@@ -208,6 +218,8 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
       psExe,
       [
         '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
         '-Command',
         `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -HostName $env:TEST_HOST -CacheDir $env:TEST_CACHE | Out-Null; $global:capturedAction | ConvertTo-Json -Compress`,
       ],
@@ -232,6 +244,8 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
       psExe,
       [
         '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
         '-Command',
         `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -CacheDir $env:TEST_CACHE | Out-Null; Write-Output $global:capturedAction.Argument`,
       ],
@@ -266,6 +280,8 @@ test('deploy/windows/register-serve-task.ps1 quotes spaced args and rejects embe
         psExe,
         [
           '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
           '-Command',
           `${mockPrelude}; & $env:PS_PATH -ExecutablePath $env:TEST_EXEC -HostName $env:TEST_HOST -CacheDir $env:TEST_CACHE | Out-Null`,
         ],
@@ -339,7 +355,10 @@ test('sea-config.json, build-sea helpers, and 6-platform release workflow are va
 })
 
 test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in isolated sandbox', async () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-bundle-test-'))
+  // esbuild cannot write into the OS temp dir on this host: its Go process gets
+  // "Access is denied" there while Node's own fs writes succeed, so this scratch
+  // dir stays inside the repo. .gitignore covers test/.tmp-* if a run is killed.
+  const tmpRoot = fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-bundle-'))
   try {
     const outdir = path.join(tmpRoot, 'out')
     const built = await buildBundles({ root: ROOT, outdir, quiet: true })
