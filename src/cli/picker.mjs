@@ -369,7 +369,7 @@ export const picker = async ({
       }
     }
 
-    const status = '\u2191\u2193 选择 · 输入过滤 · Enter 打开 · a 子代理 · Esc ' + (filter ? '清空' : '退出')
+    const status = '\u2191\u2193 选择 · 输入过滤 · Enter 打开 · Tab 子代理 · Esc ' + (filter ? '清空' : '退出')
     screen.draw(lines, { input: '', prompt: '', status, palette: pal, capability })
   }
 
@@ -411,9 +411,10 @@ export const picker = async ({
           if (key === 'q' && filter === '') {
             resolve(); return
           }
-          // 'a' only acts as a key while nothing is being typed, the same rule
-          // 'q' lives by; Ctrl-A flips it even with a filter on.
-          if (key === '\u0001' || (key === 'a' && filter === '')) {
+          // Tab flips the subagent switch. 'a' stays a normal character: as the
+          // switch it silently ate the first letter of any query starting with
+          // 'a'. Ctrl-A keeps the old binding for muscle memory.
+          if (key === '\u0001' || key === '\t') {
             showSubagents = !showSubagents
             rebuildItems()
             index = 0

@@ -176,17 +176,41 @@ test('picker hides subagent Sessions by default, names the count, and a toggles 
   assert.ok(plain().includes('第 1/1 项'), plain())
   stdin.emit('data', '\u001b')
 
-  // 'a' brings the subagent Sessions back and says the filter is off.
-  stdin.emit('data', 'a')
+  // Tab brings the subagent Sessions back and says the filter is off.
+  stdin.emit('data', '\t')
   assert.ok(plain().includes('第 1/2 项'), plain())
   assert.ok(plain().includes('子代理任务'), plain())
   assert.ok(plain().includes('子代理:全部'), plain())
 
-  // 'a' again hides them.
-  stdin.emit('data', 'a')
+  // Tab again hides them.
+  stdin.emit('data', '\t')
   assert.ok(plain().includes('第 1/1 项'), plain())
   assert.equal(plain().includes('子代理任务'), false)
 
+  stdin.emit('data', 'q')
+  assert.deepEqual(await run, { quit: true })
+})
+
+test('a is a normal character: the first letter of a query is not eaten by the subagent switch', async () => {
+  const { stdin, stdout, screen, frames } = makeTty(90, 24)
+  const run = picker({
+    rpc: async () => ({ items: [sampleItems[2]] }),
+    open: async () => {},
+    BASE: 'http://127.0.0.1:3080',
+    list: async () => {},
+    stdin,
+    stdout,
+    screen,
+    env: { NO_COLOR: '1' },
+  })
+  await new Promise(r => setImmediate(r))
+  // It used to flip the subagent switch and leave the query empty, so 'api...'
+  // filtered on 'pi...' with nothing on screen explaining why.
+  stdin.emit('data', 'a')
+  const plain = frames[frames.length - 1].lines.map(stripAnsi)
+  assert.ok(plain.some(line => line.includes('过滤: a')), plain.join('\n'))
+  assert.equal(plain.join('\n').includes('子代理:全部'), false)
+  stdin.emit('data', '\u001b')
   stdin.emit('data', 'q')
   assert.deepEqual(await run, { quit: true })
 })
