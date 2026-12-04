@@ -14,15 +14,70 @@ DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与
 - **顶栏与过程展示**：顶栏布局 `B`（双层工作台）/ `C`（单行静态身份）可选，过程事件 `1`（左轨）/ `2`（聚合步骤树）/ `3`（语义微胶囊）三档风格，Truecolor 分级配色与行级差分渲染。
 - **管道友好**：`list` / `tail` / `copy` / `export` / `send` / `doctor` 均可在非 TTY 下运行，支持 `--json`。
 - **离线帧缓存**：`dsh-trail serve` 后台记录事件帧到 `~/.dsh-trail/cache`，重开终端时先回放再续传。
-- **独立分发**：支持零依赖单文件 Bundle（`dist/dsh-trail.mjs`）和 Node SEA 单二进制。
+- **三种交付形态**：Windows 安装包（NSIS，免管理员）、零依赖单文件 Bundle（1.1 MB，需 Node）、Node SEA 单二进制（34–42 MB，自带运行时）；另有 `install.ps1` / `install.sh` 一行装。
 
 ## 安装
 
-### 预构建二进制（无需 Node.js）
+按你的环境选一条就行。三条路跑的是同一个程序，区别只在**谁来提供 Node 运行时**。
 
-从 Release 下载对应平台归档（`win32` / `linux` / `darwin`，`x64` / `arm64`），解压后放入 `PATH` 即可。
+| 你要的 | 拿这个 | 体积 | 要 Node 吗 |
+|---|---|---|---|
+| 双击安装，进「应用和功能」可卸载 | `dsh-trail-win32-x64-setup.exe` | ~35 MB | 不要 |
+| 免安装，解压即用 | Release 里的平台压缩包 | 34–42 MB | 不要 |
+| 一行命令，装到用户目录并进 PATH | `install.ps1` / `install.sh` | 同上 | 不要 |
+| **只要有 Node 的机器上最省事** | `dsh-trail.mjs` 单文件 | **1.1 MB** | 要 ≥ 22.19 |
+| 改代码 | `git clone` + `npm run build` | — | 要 |
 
-### 从源码构建（需 Node.js >= 22.19.0）
+### 为什么体积差 30 倍
+
+SEA 二进制里 `node.exe` 占 89.6 MB（压缩后约 33 MB），你的程序只有 1.11 MB。**那 34 MB 买的是「目标机器上不用装 Node」**。如果你的机器本来就有 Node，下 `dsh-trail.mjs` 效果完全一样：
+
+```bash
+node dsh-trail.mjs doctor
+```
+
+### Windows 安装包
+
+从 [Releases](https://github.com/Icstick/dsh-trail/releases) 下载 `dsh-trail-win32-x64-setup.exe`，双击。
+
+- 装到 `%LOCALAPPDATA%\Programs\dsh-trail`，**不需要管理员权限**
+- 自动加入用户 PATH（卸载时还原成安装前的值）
+- 在「应用和功能」里注册卸载项，另有开始菜单项
+- 支持静默安装：`dsh-trail-win32-x64-setup.exe /S`
+
+### 一行命令
+
+Windows（PowerShell 5.1 及以上，无需管理员）：
+
+```powershell
+irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1 | iex
+```
+
+Linux / macOS：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.sh | sh
+```
+
+两个脚本都支持指定版本、指定目录、卸载：
+
+```powershell
+# Windows：锁版本 / 换目录 / 卸载
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Version 0.4.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -InstallDir D:\tools\dsh-trail -NoPath
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Uninstall
+```
+
+```bash
+# Linux / macOS：锁版本 / 换前缀 / 卸载
+curl -fsSL .../install.sh | sh -s -- 0.4.0
+curl -fsSL .../install.sh | sh -s -- --prefix "$HOME/.local"
+curl -fsSL .../install.sh | sh -s -- --uninstall
+```
+
+### 从源码
+
+需要 Node.js >= 22.19.0。
 
 ```bash
 git clone https://github.com/Icstick/dsh-trail.git
@@ -32,7 +87,7 @@ npm run build      # 生成 dist/dsh-trail.mjs 与 dist/dsh-trail.cjs
 npm link           # 链接全局 dsh-trail 命令
 ```
 
-本地打包单二进制：
+本地打单二进制（要验证 SEA 这条链路时用）：
 
 ```bash
 npm run build:sea  # 生成 dist/dsh-trail(.exe)

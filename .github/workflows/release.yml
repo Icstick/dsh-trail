@@ -219,9 +219,56 @@ jobs:
           path: dist/dsh-trail.mjs
           if-no-files-found: error
 
+  installer:
+    name: Windows installer
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the win32-x64 archive
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-win32-x64
+          path: pkg-archive
+
+      - name: Unpack it next to the script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive -Path 'pkg-archive\dsh-trail-win32-x64.zip' -DestinationPath 'pkg' -Force
+          Get-ChildItem 'pkg' | Select-Object -ExpandProperty Name
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Build the setup executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $makensis)) { throw "makensis not found at $makensis" }
+          $root = (Get-Location).Path
+          $out = Join-Path $root 'release-assets\dsh-trail-win32-x64-setup.exe'
+          New-Item -ItemType Directory -Path (Split-Path $out) -Force | Out-Null
+          # Absolute paths: NSIS resolves relative ones against the script's own
+          # directory, which is not where the build artifacts live.
+          & $makensis "/DVERSION=$version" "/DSRCDIR=$root\pkg" "/DOUTFILE=$out" "$root\deploy\windows\dsh-trail.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          Get-Item $out | ForEach-Object { Write-Output ("built " + $_.Name + " " + [math]::Round($_.Length/1MB,2) + " MB") }
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-win32-x64-setup
+          path: release-assets/dsh-trail-win32-x64-setup.exe
+          if-no-files-found: error
+
   release:
     name: Checksums & Publish Release
-    needs: build
+    needs: [build, installer]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
