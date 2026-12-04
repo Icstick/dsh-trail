@@ -20,6 +20,10 @@
     ".": {
       "types": "./types/index.d.ts",
       "import": "./dist/api.mjs"
+    },
+    "./core": {
+      "types": "./types/core.d.ts",
+      "import": "./dist/core.mjs"
     }
   },
   "bin": {
@@ -28,7 +32,9 @@
   "files": [
     "dist/dsh-trail.mjs",
     "dist/api.mjs",
+    "dist/core.mjs",
     "types/index.d.ts",
+    "types/core.d.ts",
     "deploy/config.example.toml",
     "README.md",
     "LICENSE"

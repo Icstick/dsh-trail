@@ -8,7 +8,7 @@ import * as api from '../src/api.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
-test('package.json types and exports point to valid types/index.d.ts and dist/api.mjs', () => {
+test('package.json types and exports point at declarations that exist', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   assert.equal(pkg.types, './types/index.d.ts')
   assert.deepEqual(pkg.exports, {
@@ -16,8 +16,18 @@ test('package.json types and exports point to valid types/index.d.ts and dist/ap
       types: './types/index.d.ts',
       import: './dist/api.mjs',
     },
+    './core': {
+      types: './types/core.d.ts',
+      import: './dist/core.mjs',
+    },
   })
-  assert.ok(fs.existsSync(path.join(ROOT, 'types', 'index.d.ts')))
+  // Every export subpath must name files that are actually in the tree.
+  for (const [subpath, entry] of Object.entries(pkg.exports)) {
+    for (const key of ['types', 'import']) {
+      const target = path.join(ROOT, entry[key])
+      assert.ok(fs.existsSync(target), `exports["${subpath}"].${key} points at a missing file: ${entry[key]}`)
+    }
+  }
 })
 
 test('types/index.d.ts has valid TypeScript syntax and zero any type leaks', () => {
