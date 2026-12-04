@@ -9,6 +9,7 @@ import { createEventStream } from '../event-stream.mjs'
 import { createSessionState, blocksOf } from '../session/store.mjs'
 import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown } from '../session/frames.mjs'
 import { normalizePromptOptions, matchEventRequestId } from '../session/prompt.mjs'
+import { assistantFragmentsOf, appendParagraph, turnVerdictOf } from '../session/turn-events.mjs'
 import { isPlainObject, isFiniteNumber, isPromiseLike } from '../predicates.mjs'
 import { isApproval, isQuestion } from '../session/pending.mjs'
 import { formatSessionMarkdown } from '../ui/export-md.mjs'
@@ -873,23 +874,9 @@ export function createClient(options = {}) {
         }
 
         if (ev.type === 'assistant/message') {
-          const textParts = []
-          const reasonParts = []
-          for (const block of blocksOf(ev)) {
-            if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
-              textParts.push(block.text)
-            } else if (block?.type === 'reasoning' && typeof block.text === 'string' && block.text.length > 0) {
-              reasonParts.push(block.text)
-            }
-          }
-          if (textParts.length > 0) {
-            const msgText = textParts.join('\n')
-            committedText = committedText ? committedText + '\n\n' + msgText : msgText
-          }
-          if (reasonParts.length > 0) {
-            const msgReason = reasonParts.join('\n')
-            committedReasoning = committedReasoning ? committedReasoning + '\n\n' + msgReason : msgReason
-          }
+          const { text, reasoning } = assistantFragmentsOf(ev)
+          if (text) committedText = appendParagraph(committedText, text)
+          if (reasoning) committedReasoning = appendParagraph(committedReasoning, reasoning)
           return
         }
 
@@ -903,30 +890,11 @@ export function createClient(options = {}) {
           return
         }
 
-        if (ev.type === 'turn/end' || ev.type === 'turn/completed') {
-          const reason = ev.data?.reason
-          const kind = typeof reason === 'string' ? reason : reason?.kind
-          if (kind === 'error') {
-            const errInfo = reason?.error ?? ev.data?.error
-            const msg = typeof errInfo === 'string' ? errInfo : (errInfo?.message ?? 'turn failed')
-            settleResolve(makeResult('error', { error: String(msg) }))
-          } else if (kind === 'cancelled' || kind === 'canceled' || kind === 'aborted' || kind === 'interrupted') {
-            settleResolve(makeResult('cancelled'))
-          } else {
-            settleResolve(makeResult('completed'))
-          }
-          return
-        }
-
-        if (ev.type === 'turn/error' || ev.type === 'agent/error' || ev.type === 'assistant/error') {
-          const errInfo = ev.data?.error ?? ev.data?.message
-          const msg = typeof errInfo === 'string' ? errInfo : (errInfo?.message ?? 'turn error')
-          settleResolve(makeResult('error', { error: String(msg) }))
-          return
-        }
-
-        if (ev.type === 'turn/cancelled' || ev.type === 'turn/canceled') {
-          settleResolve(makeResult('cancelled'))
+        const verdict = turnVerdictOf(ev)
+        if (verdict) {
+          settleResolve(verdict.status === 'error'
+            ? makeResult('error', { error: verdict.error })
+            : makeResult(verdict.status))
         }
       }
 
