@@ -238,6 +238,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Expand-Archive -Path 'pkg-archive\dsh-trail-win32-x64.zip' -DestinationPath 'pkg' -Force
+          # The archive names the binary after its target (dsh-trail-win32-x64.exe);
+          # the installer script wants one stable name.
+          $exe = Get-ChildItem 'pkg' -Filter 'dsh-trail-*.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'no dsh-trail executable inside the archive' }
+          Move-Item $exe.FullName (Join-Path 'pkg' 'dsh-trail.exe') -Force
           Get-ChildItem 'pkg' | Select-Object -ExpandProperty Name
 
       - name: Install NSIS (only when the image does not ship it)
