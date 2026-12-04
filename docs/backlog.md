@@ -111,6 +111,36 @@
 
 顺序：**H1 → H2 →（H3 暂缓）**。
 
+### I promptAndWait 与 watchSession（2026-12-04）
+
+这两处仍是 `createClient` 里最大的两块：`promptAndWait` **638 行**、`watchSession` **138 行**。共同病根不是「太长」，而是**纯逻辑埋在闭包里，只能通过一条真流间接验证**。
+
+#### I1 watchSession —— 把四种帧映射提出来（先做）
+
+现状：104 行的 async generator 里塞了四种 frame → 归一化对象的映射（snapshot / event / assistant-stream / unknown），外加 seq 去重。
+
+做法：抽 `frameToSnapshot` / `frameToEvent` / `frameToAssistantStream` / `frameToUnknown` 四个纯函数到模块作用域并导出；generator 只留循环与去重。
+收益：约 70 行进纯函数，可直接单测（现在只能靠假流间接覆盖）；generator 缩到 ~35 行。
+验收：1021 条测试不变 + 新增四种帧形状的单测。
+**不动** `return`/`throw` 的 monkey-patch —— `finally` 已经做了清理，patch 只在「生成器没启动就被 return」这一边缘情况下有意义，改它没有测试能证明对错。
+
+#### I2 promptAndWait —— 按职责切五块（后做）
+
+| 块 | 现在的位置 | 去处 |
+|---|---|---|
+| 参数校验（6 条） | L644–681 | `normalizePromptOptions()` 纯函数 |
+| 前置游标 | L775–795 | `readSessionCursor()` |
+| pending 订阅 | L796–851 | `subscribePending()` |
+| 事件筛选（requestId 三种形状嗅探 + 自身回声识别） | L852–1010 | `requestIdOf()` + `createPromptEchoFilter()` |
+| 轮次记录（assistant 文本/推理、tool/call、turn 起止与错误） | L1015–1100 | `createTurnRecorder()` |
+
+先做「参数校验」和「轮次记录」：一个是纯函数，一个是纯状态机，都能用 fixture 直接单测，且都不碰编排。中间三块要动真实时序，留到最后。
+
+#### I3 顺手的小问题（不单独排期）
+
+- `seenSeqs` 在 watchSession 和 promptAndWait 各一份，且无上界；可合并成一个 `createSeqFilter(throughSeq)`。
+- `includeSnapshot !== false` 与 `assistantStream === false` 两种默认值写法混用，统一成 `=== false`（两者都已默认 `true`）。
+
 ### F 不做
 
 - 换框架（Ink / OpenTUI / Ratatui）：OpenTUI 要 Bun + Zig 原生插件，与 SEA 单二进制冲突；Ink 把 2.9 MB 源码依赖带进现在 960 KB 的单文件；Ratatui 等于重写。
