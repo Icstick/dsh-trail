@@ -395,21 +395,55 @@ export function clipTailTo(text, maxCols, ellipsis = '\u2026') {
   if (str.length === 0) return ''
   if (visibleWidth(str) <= maxCols) return str
 
-  const plain = stripAnsi(str)
   const ell = ellipsis === null || ellipsis === undefined ? '' : String(ellipsis)
   const ellWidth = visibleWidth(ell)
   if (ellWidth > maxCols) return clipTo(ell, maxCols)
   const budget = maxCols - ellWidth
-  const segs = segmentGraphemes(plain)
-  let acc = 0
-  let start = segs.length
-  for (let i = segs.length - 1; i >= 0; i -= 1) {
-    const gw = graphemeWidth(segs[i], 0)
-    if (acc + gw > budget) break
-    acc += gw
-    start = i
+
+  const tokens = tokenizeAnsi(str)
+  const entries = []
+  for (const token of tokens) {
+    if (token.type === 'ansi') {
+      entries.push({ type: 'ansi', token })
+    } else {
+      for (const item of GRAPHEME_SEGMENTER.segment(token.raw)) {
+        entries.push({ type: 'grapheme', raw: item.segment, gw: graphemeWidth(item.segment, 0) })
+      }
+    }
   }
-  return ell + segs.slice(start).join('')
+
+  let acc = 0
+  let firstKept = -1
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]
+    if (entry.type === 'ansi') continue
+    if (acc + entry.gw > budget) break
+    acc += entry.gw
+    firstKept = i
+  }
+
+  if (firstKept === -1) return ell
+
+  const style = { sgr: '', osc8: '' }
+  for (let i = 0; i < firstKept; i += 1) {
+    const entry = entries[i]
+    if (entry.type === 'ansi') updateStyleState(style, entry.token)
+  }
+
+  let out = ell + style.osc8 + style.sgr
+  for (let i = firstKept; i < entries.length; i += 1) {
+    const entry = entries[i]
+    if (entry.type === 'ansi') {
+      out += entry.token.raw
+      updateStyleState(style, entry.token)
+    } else {
+      out += entry.raw
+    }
+  }
+
+  if (style.osc8) out += '\x1b]8;;\x07'
+  if (style.sgr) out += '\x1b[0m'
+  return out
 }
 
 /** Pad to a display width using the same width table, or clip when it is wider. */

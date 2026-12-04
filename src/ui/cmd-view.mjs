@@ -103,6 +103,35 @@ const ACTION_LABELS = {
   'scroll:bottom': '滚到底部',
 }
 
+const shortCopyId = (state, sessionId) => {
+  const raw = cleanInline(String(state?.header?.id ?? sessionId ?? '')).replace(/^session-/, '')
+  return raw ? raw.slice(0, 8) : '<id>'
+}
+
+const runCopyAndNotify = (ctx, value, { isCode, state, sessionId }) => {
+  const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
+  const result = copyFn(value, {
+    osc52Available: ctx.osc52Available,
+    write: ctx.clipboardWrite,
+    exec: ctx.clipboardExec,
+  })
+  const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
+  let message
+  if (result.ok) {
+    message = (isCode ? '已复制代码块 ' : '已复制 ') + result.bytes + 'B (' + channelLabel + ')'
+  } else if (result.reason === 'too-long') {
+    message = (isCode ? '代码块过长（' : '内容过长（') + result.bytes + 'B），超出剪贴板上限'
+  } else if (result.reason === 'unavailable' || result.reason === 'write-failed') {
+    message = '复制失败：剪贴板不可用，可改用 dsh-trail copy ' + shortCopyId(state, sessionId)
+  } else {
+    message = isCode ? '没有可复制的代码块' : '没有可复制的文字'
+  }
+  const level = result.ok
+    ? 'success'
+    : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
+  ctx.notifyNote(ctx, message, { level })
+}
+
 export async function runViewCommand(text, ctx) {
   const { state, details, rpc, ui, noteTimer, redraw, sessionId, keymap, formatNoteError, notifyNote } = ctx
 
@@ -308,25 +337,7 @@ export async function runViewCommand(text, ctx) {
         notifyNote(ctx, '没有第 ' + wantedIdx + ' 个代码块（共 ' + blocks.length + ' 个）', { level: 'warn' })
         redraw(); return true
       }
-      const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
-      const copyOpts = {
-        osc52Available: ctx.osc52Available,
-        write: ctx.clipboardWrite,
-        exec: ctx.clipboardExec,
-      }
-      const result = copyFn(blocks[wantedIdx - 1], copyOpts)
-      const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
-      const message = result.ok
-        ? '已复制代码块 ' + result.bytes + 'B (' + channelLabel + ')'
-        : result.reason === 'too-long'
-          ? '代码块过长（' + result.bytes + 'B），超出剪贴板上限'
-          : (result.reason === 'unavailable' || result.reason === 'write-failed')
-            ? '复制失败：OSC52 与系统剪贴板均不可用'
-            : '没有可复制的代码块'
-      const level = result.ok
-        ? 'success'
-        : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
-      notifyNote(ctx, message, { level })
+      runCopyAndNotify(ctx, blocks[wantedIdx - 1], { isCode: true, state, sessionId })
       redraw(); return true
     }
 
@@ -343,25 +354,7 @@ export async function runViewCommand(text, ctx) {
     if (!value.trim()) {
       notifyNote(ctx, '没有可复制的文字' + (id ? '（选中项为空）' : ''), { level: 'warn' })
     } else {
-      const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
-      const copyOpts = {
-        osc52Available: ctx.osc52Available,
-        write: ctx.clipboardWrite,
-        exec: ctx.clipboardExec,
-      }
-      const result = copyFn(value, copyOpts)
-      const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
-      const message = result.ok
-        ? '已复制 ' + result.bytes + 'B (' + channelLabel + ')'
-        : result.reason === 'too-long'
-          ? '内容过长（' + result.bytes + 'B），超出剪贴板上限'
-          : (result.reason === 'unavailable' || result.reason === 'write-failed')
-            ? '复制失败：OSC52 与系统剪贴板均不可用'
-            : '没有可复制的文字'
-      const level = result.ok
-        ? 'success'
-        : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
-      notifyNote(ctx, message, { level })
+      runCopyAndNotify(ctx, value, { isCode: false, state, sessionId })
     }
     redraw(); return true
   }

@@ -192,3 +192,52 @@ test('highlightAnsi preserves SGR background/foreground, OSC 8 links, visibleWid
   assert.ok(meta.includes('\x1b[7m.bar[0]\x1b[0m'))
   assert.equal(highlightAnsi('plain text', 'plain', { highlight: '', reset: '' }), 'plain text')
 })
+
+test('clipTailTo preserves SGR and OSC 8 styles, handles CJK/ZWJ, and enforces maxCols', () => {
+  // Short strings (plain and styled) are returned unchanged
+  const shortStyled = '\x1b[31mhi\x1b[0m'
+  assert.equal(clipTailTo(shortStyled, 5), shortStyled)
+
+  // Single SGR color (closed and unclosed)
+  assert.equal(clipTailTo('\x1b[31mabcdef\x1b[0m', 4), '…\x1b[31mdef\x1b[0m')
+  assert.equal(clipTailTo('\x1b[31mabcdef', 4), '…\x1b[31mdef\x1b[0m')
+
+  // Nested / cumulative SGR and resets before or inside retained tail
+  assert.equal(clipTailTo('\x1b[1m\x1b[31mabcdef\x1b[0m', 4), '…\x1b[1m\x1b[31mdef\x1b[0m')
+  assert.equal(clipTailTo('\x1b[31mab\x1b[0mcdef', 4), '…def')
+  assert.equal(clipTailTo('\x1b[31mabc\x1b[32mde\x1b[0m', 4), '…\x1b[31mc\x1b[32mde\x1b[0m')
+  assert.equal(clipTailTo('abc\x1b[32mdef\x1b[0m', 4), '…\x1b[32mdef\x1b[0m')
+
+  // OSC 8 hyperlinks (closed and unclosed) and combined OSC 8 + SGR
+  const linked = '\x1b]8;;https://example.test\x07abcdef\x1b]8;;\x07'
+  assert.equal(clipTailTo(linked, 4), '…\x1b]8;;https://example.test\x07def\x1b]8;;\x07')
+  const unclosedLink = '\x1b]8;;https://example.test\x07\x1b[36mabcdef'
+  assert.equal(
+    clipTailTo(unclosedLink, 4),
+    '…\x1b]8;;https://example.test\x07\x1b[36mdef\x1b]8;;\x07\x1b[0m',
+  )
+  assert.equal(
+    clipTailTo('\x1b]8;;https://example.test\x07ab\x1b]8;;\x07cdef', 4),
+    '…def',
+  )
+
+  // CJK and ZWJ graphemes under ANSI styling never split mid-grapheme
+  const cjkStyled = '\x1b[36m你好世界\x1b[0m'
+  const cjkOut4 = clipTailTo(cjkStyled, 4)
+  assert.equal(cjkOut4, '…\x1b[36m界\x1b[0m')
+  assert.ok(visibleWidth(cjkOut4) <= 4)
+
+  const zwjStyled = '\x1b[35mxy👨‍👩‍👧‍👦b\x1b[0m'
+  assert.equal(clipTailTo(zwjStyled, 4), '…\x1b[35m👨‍👩‍👧‍👦b\x1b[0m')
+  const zwjOut3 = clipTailTo(zwjStyled, 3)
+  assert.equal(zwjOut3, '…\x1b[35mb\x1b[0m')
+  assert.ok(visibleWidth(zwjOut3) <= 3)
+
+  // Zero and narrow maxCols
+  assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 0), '')
+  assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', -3), '')
+  assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 1), '…')
+  assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 2), '…')
+  assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 1, ''), '')
+  assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 2, ''), '\x1b[31m好\x1b[0m')
+})

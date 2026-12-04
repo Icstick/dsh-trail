@@ -126,7 +126,8 @@ test('detectColorCapability follows precedence for FORCE_COLOR, NO_COLOR, colorM
   assert.equal(detectColorCapability({}, nonTty, '16'), 'basic16')
   assert.equal(detectColorCapability({}, tty, 'none'), 'none')
   assert.equal(detectColorCapability({ COLORTERM: 'truecolor' }, tty, 'auto'), 'truecolor')
-  assert.equal(detectColorCapability({ NO_COLOR: '1' }, tty, 'truecolor'), 'none')
+  assert.equal(detectColorCapability({ NO_COLOR: '1' }, tty, 'truecolor'), 'truecolor')
+  assert.equal(detectColorCapability({ NO_COLOR: '1', COLORTERM: 'truecolor' }, tty, 'auto'), 'none')
   assert.equal(detectColorCapability({ FORCE_COLOR: '3', NO_COLOR: '1' }, tty, 'none'), 'truecolor')
 })
 
@@ -173,6 +174,11 @@ test('NO_COLOR via env disables paint and empties every palette key including re
   assert.equal(theme.capability, 'none')
   assert.equal(theme.paint('accent', 'hello'), 'hello')
   assert.equal(stripAnsi(theme.paint('heading', 'title')), 'title')
+
+  const autoTheme = createTheme('violet-frost', { env: { NO_COLOR: '1' }, stream: { isTTY: true }, colorMode: 'auto' })
+  assert.equal(autoTheme.capability, 'none')
+  const explicitTheme = createTheme('violet-frost', { env: { NO_COLOR: '1' }, stream: { isTTY: true }, colorMode: 'truecolor' })
+  assert.equal(explicitTheme.capability, 'truecolor')
 
   const pal = paletteOf(theme)
   for (const role of SEMANTIC_ROLES) {

@@ -391,3 +391,83 @@ test('tool-wait and >1.5s stalled streams omit stale c/s and sparkline in Layout
   assert.equal(staleBPlain.includes('c/s'), false)
   assert.equal(staleBPlain.includes(SPARK_FRAMES[2]), false)
 })
+
+test('D8: narrow <120 cols (80 & 100) surfaces active background jobs/subagents in Layout B Row 1 and Layout C divider while keeping Layout C top bar static', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const bgEvents = [
+    { type: 'job/registered', data: { jobId: 'j1', kind: 'shell' } },
+    { type: 'subagent/start', data: { subagentId: 'a1', name: 'auditor' } },
+    { type: 'subagent/start', data: { subagentId: 'a2', name: 'verifier' } },
+  ]
+  const activeState = makeState({
+    id: 'session-d8narrow1234',
+    title: '窄屏后台任务摘要验证超长中文标题'.repeat(2),
+    cwd: 'D:\\workspace\\very\\deep\\dsh-trail',
+    gitBranch: 'feat/v0.5-phase1-cleanup',
+    events: bgEvents,
+  })
+  const idleState = makeState({
+    id: 'session-d8narrow1234',
+    title: '窄屏后台任务摘要验证超长中文标题'.repeat(2),
+    cwd: 'D:\\workspace\\very\\deep\\dsh-trail',
+    gitBranch: 'feat/v0.5-phase1-cleanup',
+    events: [],
+  })
+
+  for (const width of [80, 100]) {
+    // Layout B Row 1 keeps active job/subagent badge visible at 80 and 100 cols
+    const rowsB = renderTopStatusBar(activeState, { connected: false, running: true, spin: 1 }, width, { layout: 'B', palette: pal })
+    const plainB1 = stripAnsi(rowsB[0])
+    assert.equal(visibleWidth(rowsB[0]), width)
+    assert.ok(plainB1.includes('\u2699\uFE0E 1 job \u00b7 2 agent'), `width=${width} Layout B Row 1 missing bg badge: ${plainB1}`)
+    assert.equal(/\u2699(?!\uFE0E)/.test(rowsB[0]), false, 'gear symbol keeps U+FE0E selector')
+
+    // Layout C top bar remains 100% static regardless of active jobs/agents or streaming ticks
+    const topCIdle = renderTopStatusBar(idleState, { connected: true, running: false }, width, { layout: 'C', palette: pal })
+    const topCBgIdle = renderTopStatusBar(activeState, { connected: true, running: false }, width, { layout: 'C', palette: pal })
+    const topCBgRunning = renderTopStatusBar(activeState, {
+      connected: true,
+      running: true,
+      spin: 3,
+      turnStartedAt: 1000,
+      streamStartedAt: 1000,
+      streamUpdatedAt: 2000,
+      streamChars: 240,
+    }, width, { layout: 'C', palette: pal, now: 2000 })
+    assert.equal(topCIdle[0], topCBgIdle[0], `width=${width} Layout C top bar must ignore bg counts`)
+    assert.equal(topCIdle[0], topCBgRunning[0], `width=${width} Layout C top bar must stay static during turns`)
+
+    // Layout C bottom divider surfaces compact bg summary when idle (both with and without lastTurnDurationMs) and when running
+    const divIdleNoTurn = renderBottomDivider(activeState, { connected: true, running: false }, width, { layout: 'C', palette: pal, keymap: createKeymap() })
+    assert.equal(divIdleNoTurn.ruleLabelRole, 'warning')
+    assert.ok(divIdleNoTurn.ruleLabel.includes('\u2699\uFE0E 1 \u25c8 2'), `width=${width} idle divider missing bg summary: ${divIdleNoTurn.ruleLabel}`)
+    assert.ok(visibleWidth(divIdleNoTurn.ruleLabel) <= width)
+    assert.ok(visibleWidth(divIdleNoTurn.ruleRight) <= width)
+
+    const divIdleWithTurn = renderBottomDivider(activeState, { connected: true, running: false, lastTurnDurationMs: 2500 }, width, { layout: 'C', palette: pal, keymap: createKeymap() })
+    assert.ok(divIdleWithTurn.ruleLabel.includes('空闲 \u00b7 2.5s'))
+    assert.ok(divIdleWithTurn.ruleLabel.includes('\u2699\uFE0E 1 \u25c8 2'))
+    assert.ok(visibleWidth(divIdleWithTurn.ruleLabel) <= width)
+
+    const divRunning = renderBottomDivider(activeState, {
+      connected: true,
+      running: true,
+      spin: 2,
+      turnStartedAt: 1000,
+      streamStartedAt: 1000,
+      streamUpdatedAt: 2000,
+      streamChars: 148,
+      queueSize: 1,
+    }, width, { layout: 'C', palette: pal, now: 2000, keymap: createKeymap() })
+    assert.ok(divRunning.ruleLabel.includes('运行中'))
+    assert.ok(divRunning.ruleLabel.includes('\u2699\uFE0E 1 \u25c8 2'))
+    assert.ok(visibleWidth(divRunning.ruleLabel) <= width)
+    assert.equal(/\u2699(?!\uFE0E)/.test(divRunning.ruleLabel), false, 'divider gear symbol keeps U+FE0E selector')
+  }
+
+  // Jobs-only and agents-only compact badges on narrow Layout C divider
+  const jobsOnly = makeState({ events: [{ type: 'job/registered', data: { jobId: 'j1' } }] })
+  const agentsOnly = makeState({ events: [{ type: 'subagent/start', data: { subagentId: 'a1' } }] })
+  assert.equal(renderBottomDivider(jobsOnly, { running: false }, 80, { layout: 'C' }).ruleLabel, '\u2699\uFE0E 1')
+  assert.equal(renderBottomDivider(agentsOnly, { running: false }, 80, { layout: 'C' }).ruleLabel, '\u25c8 1')
+})

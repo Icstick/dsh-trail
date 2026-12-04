@@ -196,11 +196,13 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 
 工具：`list_sessions`、`read_session`、`list_pending`、`export_markdown`、`doctor`、`create_session`、`send_prompt`、`answer_pending`。
 
-权限默认是 `mcpPermission = "read-only"`：前五个只读工具直接放行，后三个（建会话、发消息、应答审批与提问）要过授权——
-客户端支持 elicitation 时逐次弹确认，否则拒绝并提示把配置改成 `allow-prompt-and-readwrite`。写放行是整台 Host 的范围，
-给别人的 agent 用之前先想清楚要不要开。
+### 安全与权限边界
 
-进程只走 stdio，不监听端口；stdout 只写协议帧，日志一律走 stderr。
+- **工具分层与参数校验**：5 个只读工具（`list_sessions`、`read_session`、`list_pending`、`export_markdown`、`doctor`，其中 `doctor` 可离线运行）与 3 个写工具（`create_session`、`send_prompt`、`answer_pending`）严格区分。所有 8 个工具的 `inputSchema` 均设置 `additionalProperties: false`，调用前在授权和连接 Host 之前先执行运行时参数校验（拒绝未知字段、空串、越界数值及互斥参数）。
+- **默认只读与 `mcpPermission` 校验**：`config.toml` 中 `mcpPermission` 仅接受 `"read-only"`（默认）或 `"allow-prompt-and-readwrite"`，配置其他值会在配置校验阶段直接拒绝加载。默认的 `"read-only"` 模式下，只读工具直接放行，写工具必须先通过授权才会连接 Host；设为 `"allow-prompt-and-readwrite"` 将跳过确认直接放行写工具，作用域覆盖当前配置指向的整台 Host，只应在可信客户端环境开启。
+- **写操作 `ask` / Elicitation 逐次审批**：在 `"read-only"` 模式下调用写工具时，服务端先生成剥离终端控制序列的单行摘要，并检查客户端在 `initialize` 时声明的 `capabilities.elicitation`。若客户端不支持 elicitation（或拒绝 `elicitation/create`），直接返回 `ERR_WRITE_DENIED_NO_ELICITATION` 并拒绝执行；若支持，则通过 `elicitation/create` 请求人工逐次确认（默认超时 30s，需返回 `action: "accept"` 且 `approved: true`），拒绝、未勾选、取消或超时均拦截执行。
+- **stdio `stdout` JSON-RPC 纯净性**：进程仅走 `stdin` / `stdout` 换行分隔的 JSON-RPC 2.0，不监听任何网络端口。`dsh-trail mcp` 启动时将 `console.log` / `console.info` / `console.debug` 与连接警告统一重定向到 `stderr`，`doctor` 工具使用独立内存接收器隔离输出，确保 `stdout` 仅写 JSON-RPC 协议帧，不被日志或诊断文本污染；远程传输仍受非回环明文 `http:` / `ws:` 策略拦截保护。
+- **禁止任意 Shell 执行**：MCP 服务端仅暴露上述 8 个结构化会话与诊断工具，不提供任意 shell 命令执行、任意本地文件读写或任意 HTTP/RPC 透传接口。
 
 ## 配置
 

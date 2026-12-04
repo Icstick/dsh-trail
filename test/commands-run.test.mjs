@@ -1288,17 +1288,36 @@ test('regression F8-3 & F8-1: /copy reports clipboard unavailability separately 
   ]
 
   await runCommand('/copy code 1', ctx)
-  assert.equal(toasts.at(-1).msg, '复制失败：OSC52 与系统剪贴板均不可用')
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy test')
   assert.equal(toasts.at(-1).opts.level, 'error')
 
   await runCommand('/copy', ctx)
-  assert.equal(toasts.at(-1).msg, '复制失败：OSC52 与系统剪贴板均不可用')
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy test')
   assert.equal(toasts.at(-1).opts.level, 'error')
 
-  // write-failed via custom copy fn also reports clipboard unavailability
+  // write-failed via custom copy fn also reports clipboard unavailability with CLI fallback
   ctx.copy = () => ({ ok: false, reason: 'write-failed', channel: 'none' })
   await runCommand('/copy code 1', ctx)
-  assert.equal(toasts.at(-1).msg, '复制失败：OSC52 与系统剪贴板均不可用')
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy test')
+
+  // D7: header.id shortId takes precedence; absent id falls back to <id>
+  ctx.state.header = { id: 'session-ffa83ac91234' }
+  await runCommand('/copy', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy ffa83ac9')
+  assert.equal(toasts.at(-1).opts.level, 'error')
+  await runCommand('/copy code 1', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy ffa83ac9')
+  assert.equal(toasts.at(-1).opts.level, 'error')
+
+  ctx.state.header = null
+  ctx.sessionId = ''
+  await runCommand('/copy', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy <id>')
+  assert.equal(toasts.at(-1).opts.level, 'error')
+  await runCommand('/copy code 1', ctx)
+  assert.equal(toasts.at(-1).msg, '复制失败：剪贴板不可用，可改用 dsh-trail copy <id>')
+  assert.equal(toasts.at(-1).opts.level, 'error')
+  ctx.sessionId = 'session-test'
 
   // too-long keeps its specific warning
   ctx.copy = () => ({ ok: false, reason: 'too-long', bytes: 99999, channel: 'none' })
@@ -1398,11 +1417,12 @@ test('/layout, /style, /events, and /help live appearance commands validate args
     return curSpark
   }
 
-  // /help documents /layout and /style
+  // /help documents /layout, /style, and /copy CLI fallback
   assert.equal(await runCommand('/help', ctx), true)
   const helpLabels = ctx.ui.list.rows.map(r => r.label).join('\n')
   assert.match(helpLabels, /\/layout/)
   assert.match(helpLabels, /\/style/)
+  assert.match(helpLabels, /\/copy.*dsh-trail copy/)
   ctx.ui.list = null
 
   // Direct /layout variants and aliases

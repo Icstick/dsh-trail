@@ -9,7 +9,9 @@
 | [../README.md](../README.md) | 用户使用指南：安装、独立可执行文件、连接方式、TUI 快捷键与命令、MCP 服务端、配置参考与安全边界 |
 | [../CHANGELOG.md](../CHANGELOG.md) | 各版本变更记录与发布说明 |
 | [state.md](state.md) | 当前实现现状：0.4.0 新增、模块结构、测试覆盖与已知边界 |
+| [visual-rules.md](visual-rules.md) | TUI 六条视觉规则：三级表面、焦点边框、强调色三用、符号单格宽度、四级色彩降级与预设体系 |
 | [backlog.md](backlog.md) | 待做清单：渲染底座（帧预算 / 滚动区域）、视觉规则、文件与 git 面板三期、债、不做清单 |
+| [roadmap-v0.5.md](roadmap-v0.5.md) | v0.5.0 全线详尽实施计划：Phase 1–6 分阶段拆分、文件落点、风险与验收判据 |
 | [daemon-plan.md](daemon-plan.md) | `serve` 常驻缓存与多端设计：排他锁、`Named Pipe`/`UDS` + `nonce` 控制端点、流式缓存压缩与 `deploy/` 托管模板 |
 
 2026-12-02 那一批一次性文档（TUI 调研对照、Gemini 蓝图核对、workbench-polish 验收指引、W 机通读记录、旧 backlog）在 0.4.0 发版时清掉了，结论并入 `state.md` 与 `backlog.md`；原文见 `git show 61758ab:docs/<文件名>`。

@@ -785,7 +785,7 @@ export function normalizeCapability(value) {
 export function detectColorCapability(env = process.env, stream = process.stdout, colorMode = 'auto') {
   const e = env ?? {}
 
-  // 1. Explicit FORCE_COLOR overrides !stream?.isTTY and NO_COLOR.
+  // 1. Explicit FORCE_COLOR overrides !stream?.isTTY, colorMode, and NO_COLOR.
   if (e.FORCE_COLOR !== undefined && String(e.FORCE_COLOR).trim() !== '') {
     const fc = String(e.FORCE_COLOR).trim().toLowerCase()
     if (fc === '0' || fc === 'false') return 'none'
@@ -794,10 +794,7 @@ export function detectColorCapability(env = process.env, stream = process.stdout
     if (fc === '3') return 'truecolor'
   }
 
-  // 2. NO_COLOR (non-empty disables all colour).
-  if (e.NO_COLOR !== undefined && e.NO_COLOR !== '') return 'none'
-
-  // 3. Explicit colorMode (skip when 'auto' or omitted).
+  // 2. Explicit colorMode (skip when 'auto' or omitted) overrides NO_COLOR.
   if (typeof colorMode === 'string') {
     const mode = colorMode.trim().toLowerCase()
     if (mode && mode !== 'auto') {
@@ -805,6 +802,9 @@ export function detectColorCapability(env = process.env, stream = process.stdout
       if (explicit) return explicit
     }
   }
+
+  // 3. NO_COLOR (non-empty disables all colour).
+  if (e.NO_COLOR !== undefined && e.NO_COLOR !== '') return 'none'
 
   // 4. Dumb terminal.
   const term = String(e.TERM ?? '').trim().toLowerCase()

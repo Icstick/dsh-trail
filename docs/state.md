@@ -18,6 +18,12 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **渲染管线**：`screen.mjs` / `width.mjs` 改真彩色分级；`clipTo` 改成 O(列) 的惰性 grapheme 扫描——大观测下的 CI 超时由此而来。
 - **CI**：`ci.yml` 覆盖 `feat/**`、`fix/**`、`release/**`，Ubuntu 上跑压力套件；`release.yml` 对带 `-` 的 tag 标 Prerelease。
 
+### v0.5.0 Phase 1 收口（小债与文档清理）
+
+- **B1 视觉规则文档**：沉淀为 [visual-rules.md](visual-rules.md)（三级表面、焦点边框、强调色三用、符号单格宽度、`truecolor → ansi256 → basic16 → none` 四级降级、6 套预设 + 3 套 `artPack` 与预留 `contrast` 旋钮）。
+- **D14 MCP 安全与权限边界**：在 [../README.md](../README.md)「作为 MCP 服务端」单列「安全与权限边界」小节，补齐 `read-only` / `ask`（elicitation）审批链、`mcpPermission` 校验、`stdout` JSON-RPC 纯净性与禁止任意 shell 执行。
+- **D13 / D12 / D7 / D8**：`detectColorCapability` 使显式 `colorMode` 优先于环境 `NO_COLOR`；`clipTailTo()` 保留截取点活跃的 ANSI SGR 与 OSC 8 样式；`/copy` 剪贴板不可用时提示可执行兜底命令 `dsh-trail copy <id>`；`<120` 列窄屏在顶栏 Layout B 与 Layout C 底部分割线保留紧凑后台任务计数摘要。
+
 ## 0.3.0 新增（2026-12-02）
 
 分支 `feat/workbench-polish`：先做验收反馈的六件，再照真实屏幕的几何修了四处显示问题，最后精修状态栏、侧栏与动效。根因与判据见 [../CHANGELOG.md](../CHANGELOG.md)。
@@ -35,7 +41,7 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **后台噪声折叠**：`background.mjs` 识别 `[work-state]` / `[acp:observation]` 等后台系统注入；可通过 `[details] system` 或 `/details system hidden|collapsed|full`（默认 `collapsed`）即时切换，宽屏侧栏受 `sidepanelWorkState`（默认 `true`）控制展示进展摘要。
 - **消息单元与导航**：每条消息有 id，可 `Ctrl+P` / `Ctrl+N` 游走（正文标 `▸`，视口跟随）、`/fold` 折叠、`/copy` 或 `/copy code [序号]` 复制；`/trajectory` 轮次面板 `Enter` 跳到那一轮。
 - **排版与宽度引擎**：`width.mjs` 使用 `Intl.Segmenter` 按 Grapheme 字素簇计算宽度（正确处理 EAW、ZWJ、VS15/VS16、肤色修饰符与 Tab），支持 CJK 避头尾禁则（`NO_START` / `NO_END`）与软折行、ANSI/OSC 8 安全裁剪与对齐（`clipTo` / `padTo`），修复 `00m` SGR 重置匹配；`home-input.mjs` / `picker.mjs` / `bottom.mjs` 编辑光标全面 Grapheme 化，中文输入不撑裂边框。
-- **色彩能力与主题预设**：`palette.mjs` 与 `theme.mjs` 支持 **4 级色彩自动检测**（`truecolor` / `ansi256` / `basic16` / `none`，遵守 `NO_COLOR`、`FORCE_COLOR`、`COLORTERM`、`WT_SESSION` 与 `config.colorMode`），提供 **6 套现代预设**（`midnight`、`nord-mist`、`catppuccin-mocha`、`paper-light`、`violet-frost`、`mono`）及旧预设名兼容（`default` / `dark` / `light` / `mono`），覆盖 37 个语义角色；`screen.mjs` 零硬编码 SGR。
+- **色彩能力与主题预设**：`palette.mjs` 与 `theme.mjs` 支持 **4 级色彩自动检测**（`truecolor` / `ansi256` / `basic16` / `none`，遵守 `FORCE_COLOR`、`colorMode`、`NO_COLOR`、`COLORTERM`、`WT_SESSION`），提供 **6 套现代预设**（`midnight`、`nord-mist`、`catppuccin-mocha`、`paper-light`、`violet-frost`、`mono`）及旧预设名兼容（`default` / `dark` / `light` / `mono`），覆盖 37 个语义角色；`screen.mjs` 零硬编码 SGR。设计约束见 [visual-rules.md](visual-rules.md)。
 - **统一 Markdown 与复制友好代码块**：`markdown.mjs` 实现流式与已落盘消息统一渲染（标题、嵌套列表、引用块、水平线、CJK 对齐表格、仅允许 `http:`/`https:` 的安全 OSC 8 链接）；代码着色拆分为独立可选模块 `src/ui/syntax.mjs`（受 `syntaxHighlight` 控制，零改动源码字符）；代码块采用无右/底框的复制友好样式（受 `codeBlockPrefix` 控制，可切换零前缀纯净复制）。
 - **克制卡片与浮层路由**：`layers.mjs` 统一键盘分发；`list-layer.mjs` 支持有界滚动视窗与上下溢出计数；`card.mjs` 与 `pending-layer.mjs` 仅在模态 `pending` 审批/提问卡与 `list-layer` 面板使用圆角卡片框 `╭─ … ─╮`，`completion` 与 `toast.mjs` 保持紧凑轻量；`screen.mjs` 为分屏 `│` 与侧栏增加边距隔离并保持每格独立滚动与度量。
 - **行首符号与多端独立视图**：`symbols.mjs` 为 `⚙ ⚖ ✦ ✖` 固定 U+FE0E；两客户端同看一会话时，折叠（`ui.folded`）、光标（`ui.anchor`）、滚动（`pane.scroll`）全在本地，0 次 RPC。
@@ -113,8 +119,8 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 | 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，离线单测仍可跑 |
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
-| 复制依赖终端支持 OSC52 | 不支持的终端里 `/copy` 静默失败 | 兜底是 `dsh-trail copy <id> [seq]` 打到 stdout，接 `clip` / `pbcopy` / `xclip` |
-| `NO_COLOR` 压过显式 `colorMode` | 带 `NO_COLOR=1` 的环境里，3 条颜色探测用例红（功能本身不受影响，只是测试拿不到 truecolor） | 测试应当在用例里清掉 `NO_COLOR`，或让显式配置优先；记在 [backlog.md](backlog.md) |
+| 复制依赖终端支持 OSC52 | 不支持的终端里 OSC52 不可用 | Phase 1（D7）已补充失败提示，引导改用 `dsh-trail copy <id> [seq]` 输出到 stdout 接 `clip` / `pbcopy` / `xclip` |
+| `NO_COLOR` 压过显式 `colorMode` | 0.4.0 基线里带 `NO_COLOR=1` 时 3 条颜色探测用例受环境左右 | Phase 1（D13）已修正优先级为 `FORCE_COLOR` → 显式 `colorMode` → `NO_COLOR` |
 | 文件 / git 面板未做 | 只有 `@` 路径补全，没有 `/files`、diff 之外的 git 视图 | 边界与分期见 [backlog.md](backlog.md) 的 C 线 |
 
 ## 测试
@@ -127,9 +133,7 @@ npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2）�
 
 ### 单元测试套件清单（101 个文件 / 1021 个用例）
 
-`test/` 顶层 78 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 8 个运行时支撑，合计 101 文件 / 49,039 行。
-
-`NO_COLOR=1` 的 shell 里，三条颜色探测用例会红（`/mascot preview` 的 truecolor、`theme = "auto"` 亮底与无回包两条）：测试传了 `colorMode: "truecolor"`，能力探测仍让 `NO_COLOR` 压过配置。`Remove-Item Env:\NO_COLOR` 后 24/24 全绿；CI 上没有这个变量，所以是绿的。
+`test/` 顶层 78 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 8 个运行时支撑，合计 101 文件 / 49,039 行。（`0.4.0` 基线里 `NO_COLOR=1` 下有 3 条显式 `colorMode` 用例受环境影响，已在 Phase 1 D13 修正。）
 
 | 套件 | 覆盖 |
 |---|---|

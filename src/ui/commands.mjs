@@ -23,7 +23,7 @@ export const COMMANDS = [
   { name: '/queue', description: '排队管理 [rm|steer|edit <序号>]' },
   { name: '/fork', description: '分叉会话 [atSeq]' },
   { name: '/fold', description: '折叠消息（/unfold 展开）' },
-  { name: '/copy', description: '复制消息或代码块 [code [序号]]' },
+  { name: '/copy', description: '复制消息或代码块 [code [序号]]（无 OSC52 可改用 dsh-trail copy）' },
   { name: '/export', description: '导出会话 [文件] [--format md|html|json] [--tools]' },
   { name: '/trajectory', description: '本轮轨迹' },
   { name: '/mascot', description: '看板娘姿态 [auto|idle|slacking|working|duo|preview]' },

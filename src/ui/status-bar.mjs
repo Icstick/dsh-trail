@@ -386,7 +386,7 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
     const titleBudget = Math.max(0, availForTitleAndDir - dirNeed)
     if (titleBudget >= 2) {
       fittedTitle = clipTo(title, titleBudget, { ellipsis: '\u2026' })
-    } else if (fittedSid && width - rW - minMidGap - dotW - 1 < sidW) {
+    } else if (fittedSid && width - rW - minMidGap - dotW - 1 < sidW + 2) {
       fittedSid = ''
       fittedTitle = clipTo(title, Math.max(1, width - rW - minMidGap - dotW - 1), { ellipsis: '\u2026' })
     } else {
@@ -690,45 +690,59 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
   }
 
   const timing = resolveTimingStats(state, extra, now)
+  const bgCounts = countActiveBackground(state)
+  const bgSummary = [
+    bgCounts.jobs > 0 ? S.tool + ' ' + bgCounts.jobs : '',
+    bgCounts.agents > 0 ? '\u25c8 ' + bgCounts.agents : '',
+  ].filter(Boolean).join(' ')
   const runGlyph = extra?.spin === undefined || extra?.spin === null ? '\u27f3' : spinGlyph(extra.spin)
   const maxLabelW = width > 0 ? Math.max(8, width - 4) : Infinity
+
+  const pickFitting = candidates => {
+    for (const cand of candidates) {
+      if (cand && visibleWidth(cand) <= maxLabelW) return cand
+    }
+    return candidates[candidates.length - 1] ?? ''
+  }
 
   let liveText = ''
   let liveRole = 'systemMuted'
   if (extra?.running) {
     liveRole = 'warning'
     const labelVerb = (hasActiveToolCall(state) && !timing.activelyStreaming) ? '工具执行中' : '运行中'
-    const buildRunning = ({ withSpark = true, withQueue = true, withRate = true, withElapsed = true } = {}) => {
+    const buildRunning = ({ withSpark = true, withBg = true, withQueue = true, withRate = true, withElapsed = true } = {}) => {
       const parts = [runGlyph + ' ' + labelVerb]
       if (withElapsed && timing.elapsedMs !== null) parts.push(formatDuration(timing.elapsedMs))
       if (withRate && timing.rateCps !== null) parts.push(timing.rateCps + 'c/s')
+      if (withBg && bgSummary) parts.push(bgSummary)
       if (withQueue && extra?.queueSize > 0) parts.push('队列 ' + extra.queueSize)
       const base = parts.join(' \u00b7 ')
       const spark = withSpark && timing.activelyStreaming ? sparklineGlyph(extra?.spin, showSparkline) : ''
       return spark ? base + ' ' + spark : base
     }
-    const candidates = [
-      buildRunning({ withSpark: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
-      buildRunning({ withSpark: false, withQueue: width >= 90, withRate: true, withElapsed: true }),
-      buildRunning({ withSpark: false, withQueue: false, withRate: true, withElapsed: true }),
-      buildRunning({ withSpark: false, withQueue: false, withRate: false, withElapsed: true }),
-      buildRunning({ withSpark: false, withQueue: false, withRate: false, withElapsed: false }),
-    ]
-    liveText = candidates[candidates.length - 1]
-    for (const cand of candidates) {
-      if (visibleWidth(cand) <= maxLabelW) {
-        liveText = cand
-        break
-      }
-    }
+    liveText = pickFitting([
+      buildRunning({ withSpark: true, withBg: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
+      buildRunning({ withSpark: false, withBg: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
+      buildRunning({ withSpark: false, withBg: true, withQueue: false, withRate: true, withElapsed: true }),
+      buildRunning({ withSpark: false, withBg: true, withQueue: false, withRate: false, withElapsed: true }),
+      buildRunning({ withSpark: false, withBg: true, withQueue: false, withRate: false, withElapsed: false }),
+      buildRunning({ withSpark: false, withBg: false, withQueue: false, withRate: false, withElapsed: false }),
+    ])
   } else if (timing.lastTurnDurationMs !== null) {
-    liveText = '空闲 \u00b7 ' + formatDuration(timing.lastTurnDurationMs)
-      + (extra?.queueSize > 0 ? ' \u00b7 队列 ' + extra.queueSize : '')
-    if (visibleWidth(liveText) > maxLabelW) {
-      liveText = '空闲 \u00b7 ' + formatDuration(timing.lastTurnDurationMs)
-    }
-  } else if (extra?.queueSize > 0) {
-    liveText = '队列 ' + extra.queueSize
+    const idleBase = '空闲 \u00b7 ' + formatDuration(timing.lastTurnDurationMs)
+    const queuePart = extra?.queueSize > 0 ? '队列 ' + extra.queueSize : ''
+    liveText = pickFitting([
+      [idleBase, bgSummary, queuePart].filter(Boolean).join(' \u00b7 '),
+      [idleBase, bgSummary].filter(Boolean).join(' \u00b7 '),
+      idleBase,
+    ])
+    if (bgSummary) liveRole = 'warning'
+  } else if (bgSummary || extra?.queueSize > 0) {
+    const queuePart = extra?.queueSize > 0 ? '队列 ' + extra.queueSize : ''
+    liveText = pickFitting([
+      [bgSummary, queuePart].filter(Boolean).join(' \u00b7 '),
+      bgSummary || queuePart,
+    ])
     liveRole = 'warning'
   }
 
