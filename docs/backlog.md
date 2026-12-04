@@ -1,4 +1,4 @@
-# 待做清单（2026-12-03 收敛）
+# 待做清单（2026-12-04 收敛）
 
 > 来源：2026-12-02 的一次性文档（TUI 生态调研对照、灯那边 Gemini 蓝图核对、`feat/workbench-polish` 验收指引、W 机通读记录）与 `plan-20261202-backlog.md`。那批文档已完成使命，内容在这里收口，原文留在 git 历史里（`git show 61758ab:docs/tui-research-review-20261202.md` 等）。
 
@@ -11,66 +11,26 @@
 | 顶栏 `B`/`C` 布局、过程事件三档、统一会话索引、真彩色分级 | 0.4.0 |
 | D1 `state.md` 数字 / D3 MCP 写进 README / D11 审批卡提示 | 0.3.x–0.4.0 |
 
+## v0.5 分支已收口（2026-12-04 · Phases 1–5，待 Phase 6 发版验收）
+
+| 项 | 分支 / 落点 |
+|---|---|
+| **D7 / D8 / D12 / D13 / D14 / B1** | `feat/v0.5-phase1-cleanup`（`docs/visual-rules.md`、`README.md`、`width.mjs`、`theme.mjs`、`status-bar.mjs`、`cmd-view.mjs`） |
+| **A6** 帧预算合并器 / **A7** 硬件滚动区域 | `feat/v0.5-phase2-render`（`frame-scheduler.mjs`、`screen.mjs`、`session-view.mjs`、`VirtualScreen`） |
+| **B3** Toast 淡入淡出 & 流式呼吸游标 / **B6** `contrast` 旋钮 | `feat/v0.5-phase3-visual`（`toast.mjs`、`spin.mjs`、`view.mjs`、`config.mjs`、`theme.mjs`、`/contrast`） |
+| **C 期一/二/三** 只读 `/files`、`pane.kind` 分屏、`/git` 面板 | `feat/v0.5-phase4-panels`（`file-browser.mjs`、`file-pane.mjs`、`git-panel.mjs`、`git-pane.mjs`、`pane.mjs`、`session-split.mjs`） |
+| **D2** 五大文件模块化拆分 | `feat/v0.5-phase5-refactor`（`view-*`、`render-*`、`api-*`、`screen-*`、`home-*` 共 12 个同级子模块，0 循环依赖） |
+
+> 只读面板边界（C 线已按此实现）：本机回环可执行全量目录/文件/只读 git 预览；远程 Host 自动降级为 browse-only（标题标注「· 远端（只列不读）」，不执行写操作或远端命令）。
+
 ## 待做
 
-### A 渲染底座
-
-| # | 项 | 现状 | 判据 |
-|---|---|---|---|
-| **A6** | 帧预算合并器 | `requestRedraw` 只做同 tick 合并，没有时间预算 | 连续 10 次 redraw 只出一帧；流式高频 delta 不把 CPU 拉满 |
-| **A7** | 滚动区域（`CSI S` / `CSI L`） | 行差分对「追加后整屏上移」的帧为零收益——所有行都变。200×60 整屏仍约 8.6 KB | 滚一格 ≤ 500 B |
-
-### B 视觉
-
-| # | 项 | 现状 |
+| # | 项 | 现状与前置依赖 |
 |---|---|---|
-| **B1** | 六条视觉规则表 | 三级表面（canvas / panel / raised）、焦点只改边框色、强调色三用等规则散在各处，没有成文 |
-| **B3** | Toast 淡入淡出、流式游标两帧呼吸 | 未做；A3 ticker 已就位，成本低 |
-| **B6** | `contrast` 旋钮（0.9 / 1.0 / 1.15） | 未做 |
-
-### C 文件与 git 面板
-
-边界先说清：面板看的是**会话工作目录**，那是 Host 那台机器上的目录。
-
-| Host 形态 | 能做什么 |
-|---|---|
-| 回环（与 Host 同机） | 列目录、读内容、预览、git 只读 |
-| 远程（SSH / 直连） | 只能列候选名、插入 `@路径`——`fileReferences/list` 不给内容也不给 mtime |
-
-所以面板天然两档：**本机 full / 远端 browse-only**，UI 上要直说（标题后缀「· 远端（只列不读）」）。
-
-| 期 | 内容 | 判据 |
-|---|---|---|
-| 期一 | 全屏文件浏览 `/files`：`j/k` 移动、`Enter` 进目录或预览、`Backspace` 上级、`i` 插入 `@路径`、`y` 复制路径；预览复用 `syntax.mjs`，超 2000 行截断 | 真 TTY 里从会话打开、翻三级目录、插回输入框 |
-| 期二 | 让它成为第二种 pane，进分屏 | 一格会话 + 一格文件，同屏滚动互不干扰 |
-| 期三 | git 面板：分支 / `status --porcelain=v2` / 最近 20 提交 / 选中看 diff | 改一个文件后状态刷新正确；diff 有红绿 |
-
-期二的工作量在把 pane 从「会话」泛化成「视图」：`pane.mjs` / `session-split.mjs` / `session-screen.mjs` 现在都假设 `pane.state` 是会话状态，要引入 `pane.kind`；`buildLines / buildUnits` 接口不动。
-
-**不做**：写操作（删除 / 重命名 / 新建）、git 写操作、远端跑 git。都要接审批链或新开一条「远端执行」面，等 Host 侧有稳定接口再说。
-
-### D 债
-
-| # | 项 | 现状 |
-|---|---|---|
-| **D2** | 大文件拆分 | `view.mjs` 1939 行、`api.mjs` 1514、`render-events.mjs` 1397、`screen.mjs` 1269、`home-menu.mjs` 1142 |
-| **D4** | 六平台 CI 真跑 | v0.3.1 跑通过一次；0.4.0 的 release 还要再跑一次才算数 |
-| **D5** | 会话搜索是客户端过滤 | Host 侧 `session/search` 被禁用 |
-| **D6** | 不能删会话 | Host 没暴露删除 RPC |
-| **D7** | `/copy` 在无 OSC 52 的终端里静默失败 | 兜底是 `dsh-trail copy` 打到 stdout；可加一句提示 |
-| **D8** | 侧栏只在 ≥120 列出现 | 窄屏没有后台任务摘要 |
-| **D9** | 集成测试依赖真 Host | CI 跑不了，只能本地 |
-| **D12** | `clipTailTo()` 截断时剥掉颜色 | `width.mjs` 先 `stripAnsi` 再重组，彩色尾部掉色 |
-| **D13** | 3 条颜色探测用例受 `NO_COLOR` 左右 | 测试传了 `colorMode: "truecolor"`，能力探测仍让 `NO_COLOR` 压过配置；显式配置应当优先 |
-| **D14** | `MCP` 入口是否需要单列一节说明安全边界 | README 已有「作为 MCP 服务端」，权限面还值得再写透 |
-
-### E 排序
-
-1. **A6 / A7**（渲染预算）——所有视觉改动的地基。
-2. **D4**（0.4.0 发版后真跑六平台）。
-3. **C 期一**（`/files`）看效果，再决定期二。
-4. **D2 / D12 / D13**（一次清一间）。
-5. **B1 / B3 / B6** 随手。
+| **D4** | 六平台 CI 真跑 | 对应 [roadmap-v0.5.md](roadmap-v0.5.md) Phase 6；待切出 `v0.5.0-rc.1` / `v0.5.0` release tag 时由 `.github/workflows/release.yml` 跨平台实跑 |
+| **D5** | 会话搜索是客户端过滤 | 外部依赖：Host 侧 `session/search` 被禁用 |
+| **D6** | 不能删会话 | 外部依赖：Host 没暴露删除 RPC |
+| **D9** | 集成测试依赖真 Host | 外部依赖：CI 环境无运行中 Host，只能本地联调 |
 
 ### F 不做
 
@@ -78,9 +38,9 @@
 - 单元格级渲染管线：行模型够用；只在「同一行反复局部更新」成为主要场景时再谈。
 - 树状数组视口：实测 6,000 行单帧 p50 0.2 ms，问题不存在。
 - 主题编辑器 / 插件系统 / 自定义布局 DSL。
-- 远端任意命令执行。
+- 远端任意命令执行与只读面板写操作。
 
 ### G 已定与实施路线图
 
-- **2026-12-04 确认**：A / B / C / D 全线待做项全部纳入，**A7 滚动区域与 A6 帧预算一并推进**，**C 线按期一（全屏 `/files`）→ 期二（`pane.kind` 分屏）→ 期三（`git` 只读面板）顺序落地**。
+- **2026-12-04 确认并执行**：Phases 1–5 已在堆叠开发分支 `feat/v0.5-phase1-cleanup` → `feat/v0.5-phase5-refactor` 上完成落地并验证；仅剩 Phase 6（发版验收与 D4 六平台 CI）及外部 Host 依赖项（D5 / D6 / D9）。
 - 分阶段文件落点、设计边界与验收判据见详细计划：[roadmap-v0.5.md](roadmap-v0.5.md)。

@@ -4,6 +4,15 @@ All notable changes to `dsh-trail` are documented in this file.
 
 ## [Unreleased]
 
+### 新增与改进
+- **渲染底座（A6 / A7）**：新增 16ms 帧预算合并器 `frame-scheduler.mjs`（区分交互/resize `urgent` 帧与流式高频节流）；`screen.mjs` 实现受守卫保护的硬件滚动区域（`DECSTBM` + `CSI S/T`，200×60 单行追加滚动输出 127 B ≤ 500 B），并升级 E2E `VirtualScreen` 支持滚动指令。
+- **视觉精修（B1 / B3 / B6）**：沉淀 `docs/visual-rules.md` 视觉规范；Toast 支持 150ms 淡入 / 250ms 淡出与流式正文呼吸游标 `▍`；新增 `contrast` 对比度旋钮（`0.9 / 1.0 / 1.15`）、`/contrast` 命令与首页外观持久化。
+- **只读文件与 Git 面板（C 期一/二/三）**：新增 `/files [subpath]` 文件浏览器（本机多级目录导航 + `syntax.mjs` 预览 + 二进制/体积/越界护栏，远端自动降级为「· 远端（只列不读）」）、`pane.kind` 泛化分屏（`s` 升格分屏、`/split files`、`/split git`、`i` 插入 `@路径`）、`/git` 只读面板（分支、`status --porcelain=v2`、最近 20 条提交与 `diff.mjs` 红绿预览）。
+
+### 重构与修复
+- **小债清理（D7 / D8 / D12 / D13 / D14）**：显式 `colorMode` 优先于环境 `NO_COLOR`；`clipTailTo()` 保留 ANSI SGR 与 OSC 8 样式；`/copy` 不可用时提示 `dsh-trail copy <shortId>` 兜底命令；`<120` 列窄屏保留紧凑后台任务计数；`README.md` 增补 MCP「安全与权限边界」。
+- **大文件拆分（D2）**：将 `view.mjs`、`render-events.mjs`、`api.mjs`、`screen.mjs`、`home-menu.mjs` 拆分为 12 个同级子模块（111 个 `src/**/*.mjs` 零循环依赖，对外导出与 `types/index.d.ts` 零破坏）。
+
 ## [0.4.0] - 2026-12-03
 
 正式版：把 0.3.x 之后的会话索引、顶置状态栏、过程事件风格、diff 渲染与真彩色收口到一处。预发布在 `release/v0.4.0-rc.1` 分支上验过（未打 tag），正式版由该分支合入 `master` 后发布。

@@ -18,11 +18,14 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **渲染管线**：`screen.mjs` / `width.mjs` 改真彩色分级；`clipTo` 改成 O(列) 的惰性 grapheme 扫描——大观测下的 CI 超时由此而来。
 - **CI**：`ci.yml` 覆盖 `feat/**`、`fix/**`、`release/**`，Ubuntu 上跑压力套件；`release.yml` 对带 `-` 的 tag 标 Prerelease。
 
-### v0.5.0 Phase 1 收口（小债与文档清理）
+### v0.5.0 开发进展（Phases 1–5 已收口，待 Phase 6 发版验收）
 
-- **B1 视觉规则文档**：沉淀为 [visual-rules.md](visual-rules.md)（三级表面、焦点边框、强调色三用、符号单格宽度、`truecolor → ansi256 → basic16 → none` 四级降级、6 套预设 + 3 套 `artPack` 与预留 `contrast` 旋钮）。
-- **D14 MCP 安全与权限边界**：在 [../README.md](../README.md)「作为 MCP 服务端」单列「安全与权限边界」小节，补齐 `read-only` / `ask`（elicitation）审批链、`mcpPermission` 校验、`stdout` JSON-RPC 纯净性与禁止任意 shell 执行。
-- **D13 / D12 / D7 / D8**：`detectColorCapability` 使显式 `colorMode` 优先于环境 `NO_COLOR`；`clipTailTo()` 保留截取点活跃的 ANSI SGR 与 OSC 8 样式；`/copy` 剪贴板不可用时提示可执行兜底命令 `dsh-trail copy <id>`；`<120` 列窄屏在顶栏 Layout B 与 Layout C 底部分割线保留紧凑后台任务计数摘要。
+- **Phase 1（`feat/v0.5-phase1-cleanup`）**：完成 **B1**（[visual-rules.md](visual-rules.md)）、**D14**（[../README.md](../README.md) MCP 安全与权限边界）、**D13**（显式 `colorMode` 优先于 `NO_COLOR`）、**D12**（`clipTailTo()` 保留 ANSI SGR 与 OSC 8 样式）、**D7**（`/copy` 兜底提示 `dsh-trail copy <shortId>`）与 **D8**（`<120` 列窄屏在顶栏 Layout B 与 Layout C 底部分割线保留紧凑后台任务计数）。
+- **Phase 2（`feat/v0.5-phase2-render`）**：完成 **A6**（`frame-scheduler.mjs` 16ms 帧预算合并器，区分 `urgent` 交互帧与流式高频节流）与 **A7**（`screen.mjs` 受守卫保护的 `DECSTBM` + `CSI S/T` 硬件滚动区域，200×60 单行追加滚动输出 **127 B ≤ 500 B**；E2E `VirtualScreen` 同步支持滚动序列）。
+- **Phase 3（`feat/v0.5-phase3-visual`）**：完成 **B3**（Toast 150ms 淡入 / 250ms 淡出与流式正文呼吸游标 `▍`）与 **B6**（`contrast` 旋钮 `0.9 / 1.0 / 1.15`、`/contrast` 命令与首页外观持久化）。
+- **Phase 4（`feat/v0.5-phase4-panels`）**：完成 **C 期一/二/三** 只读 `/files` 文件浏览器（本机多级目录导航 + `syntax.mjs` 预览 + 二进制/体积/越界护栏，远端只列不读）、`pane.kind` 泛化分屏（`s` 升格分屏、`/split files`、`/split git`、`i` 插入 `@路径`）及 `/git` 只读面板（分支、`status --porcelain=v2`、最近 20 条提交与 `diff.mjs` 红绿预览）。
+- **Phase 5（`feat/v0.5-phase5-refactor`）**：完成 **D2** 五大文件模块化拆分（`view.mjs` / `render-events.mjs` / `api.mjs` / `screen.mjs` / `home-menu.mjs` 拆出 12 个同级子模块；111 个 `src/**/*.mjs` 零循环依赖，导出与 `types/index.d.ts` 完全兼容）。
+- **最新离线验证基线（Phase 5 收口）**：`npm run check` 通过、`npm test` **1061/1061** 通过、`NO_COLOR=1 npm test` **1061/1061** 通过、`npm run test:pressure` **4/4** 通过、全量 E2E（16 个文件）**334/334** 通过、`npm run build` 通过；剩余 Phase 6 发版与六平台 CI（D4）及外部 Host 依赖项（D5 / D6 / D9）。
 
 ## 0.3.0 新增（2026-12-02）
 
