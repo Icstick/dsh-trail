@@ -6,8 +6,7 @@
 // live here rather than inside watchSession's closure so they can be tested
 // without a live stream.
 
-const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+import { isPlainObject, isFiniteNumber } from '../predicates.mjs'
 
 /**
  * A snapshot frame: the header, the projections and the back catalogue.

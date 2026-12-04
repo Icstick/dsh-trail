@@ -17,6 +17,8 @@ import { abortableSleep } from './connect/sleep.mjs'
 import { createEventStream } from './event-stream.mjs'
 import { createSessionState, blocksOf } from './session/store.mjs'
 import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown } from './session/frames.mjs'
+import { normalizePromptOptions, matchEventRequestId } from './session/prompt.mjs'
+import { isPlainObject, isFiniteNumber, isPromiseLike } from './predicates.mjs'
 import { createPending, isApproval, isQuestion } from './session/pending.mjs'
 import { formatSessionMarkdown } from './ui/export-md.mjs'
 import { serve } from './daemon/serve.mjs'
@@ -63,9 +65,7 @@ export {
   runDoctor,
 }
 
-const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
-const isPromiseLike = value => value !== null && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function'
+
 
 function makeAbortError(reason) {
   const err = new Error('The operation was aborted')
@@ -587,34 +587,18 @@ export function createClient(options = {}) {
     if (!contentText.trim()) throw new TypeError('promptAndWait needs non-empty text')
 
     const {
-      mode = 'queue',
-      requestId = randomUUID(),
-      timeoutMs = null,
+      mode,
+      requestId,
+      timeoutMs,
       signal,
-      maxMessages = 200,
-      assistantStream = true,
-      snapshotFallbackMs = 150,
-      pendingBehavior: rawPendingBehavior,
+      maxMessages,
+      assistantStream,
+      snapshotFallbackMs,
+      pendingBehavior,
       onPending,
-      cancelOnTimeout = false,
-      cancelOnAbort = false,
-    } = options ?? {}
-
-    if (mode !== 'queue' && mode !== 'steer') {
-      throw new TypeError('promptAndWait mode must be "queue" or "steer"')
-    }
-    assertNonEmptyString(requestId, 'promptAndWait requestId')
-    if (timeoutMs != null && timeoutMs !== Infinity && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
-      throw new RangeError('promptAndWait timeoutMs must be a positive finite number or null')
-    }
-
-    const pendingBehavior = rawPendingBehavior ?? (typeof onPending === 'function' ? 'callback' : 'return')
-    if (pendingBehavior !== 'reject' && pendingBehavior !== 'return' && pendingBehavior !== 'callback') {
-      throw new TypeError('promptAndWait pendingBehavior must be "reject", "return", or "callback"')
-    }
-    if (pendingBehavior === 'callback' && typeof onPending !== 'function') {
-      throw new TypeError('promptAndWait pendingBehavior="callback" requires an onPending function')
-    }
+      cancelOnTimeout,
+      cancelOnAbort,
+    } = normalizePromptOptions(options)
 
     const startedAt = Date.now()
     const stats = { events: 0, toolCalls: 0, steps: 0, deltas: 0, durationMs: 0 }
@@ -803,27 +787,6 @@ export function createClient(options = {}) {
         assistantStream,
         signal: opController.signal,
       })
-
-      const matchEventRequestId = (ev, targetId) => {
-        if (!isPlainObject(ev)) return 'none'
-        const target = String(targetId)
-        let sawAny = false
-        const check = val => {
-          if (val == null) return false
-          const s = String(val)
-          if (s.length === 0) return false
-          sawAny = true
-          return s === target
-        }
-        if (check(ev.data?.requestId)) return 'match'
-        if (check(ev.requestId)) return 'match'
-        if (Array.isArray(ev.data?.inserted)) {
-          for (const entry of ev.data.inserted) {
-            if (check(entry?.requestId)) return 'match'
-          }
-        }
-        return sawAny ? 'other' : 'none'
-      }
 
       const resetTurnAccumulation = () => {
         sawTurnActivityAfterPrompt = false
