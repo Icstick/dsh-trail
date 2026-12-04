@@ -16,6 +16,7 @@ import { openStream, followSession } from './connect/stream.mjs'
 import { abortableSleep } from './connect/sleep.mjs'
 import { createEventStream } from './event-stream.mjs'
 import { createSessionState, blocksOf } from './session/store.mjs'
+import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown } from './session/frames.mjs'
 import { createPending, isApproval, isQuestion } from './session/pending.mjs'
 import { formatSessionMarkdown } from './ui/export-md.mjs'
 import { serve } from './daemon/serve.mjs'
@@ -429,90 +430,28 @@ export function createClient(options = {}) {
           if (internalController.signal.aborted) break
           if (!isPlainObject(frame)) continue
           if (frame.type === 'snapshot') {
-            const cursor = isFiniteNumber(frame.cursor) ? frame.cursor : -1
-            const records = Array.isArray(frame.records) ? frame.records : []
-            const events = []
-            for (const rec of records) {
-              const ev = isPlainObject(rec) && 'event' in rec ? rec.event : rec
-              if (!isPlainObject(ev)) continue
-              events.push(ev)
-              if (isFiniteNumber(ev.seq)) seenSeqs.add(ev.seq)
-            }
-            if (includeSnapshot !== false) {
-              yield {
-                kind: 'snapshot',
-                type: 'snapshot',
-                sessionId,
-                seq: cursor >= 0 ? cursor : null,
-                cursor,
-                hasMore: Boolean(frame.hasMore),
-                header: frame.header ?? null,
-                projections: frame.projections?.values ?? frame.projections ?? null,
-                events,
-                raw: frame,
-              }
-            }
+            const snapshot = frameToSnapshot(frame, sessionId)
+            for (const seq of snapshot.seqs) seenSeqs.add(seq)
+            if (includeSnapshot !== false) yield snapshot.value
             continue
           }
           if (frame.type === 'event') {
-            const ev = isPlainObject(frame.event) ? frame.event : null
-            if (!ev) continue
-            const seq = isFiniteNumber(ev.seq)
-              ? ev.seq
-              : (isFiniteNumber(frame.seq) ? frame.seq : null)
+            const { value, seq } = frameToEvent(frame, sessionId)
+            if (!value) continue
             if (seq !== null) {
               if (throughSeq != null && seq <= throughSeq) continue
               if (seenSeqs.has(seq)) continue
               seenSeqs.add(seq)
             }
-            yield {
-              kind: 'event',
-              type: typeof ev.type === 'string' && ev.type ? ev.type : 'unknown',
-              sessionId,
-              seq,
-              time: isFiniteNumber(ev.time) ? ev.time : null,
-              data: isPlainObject(ev.data) ? ev.data : {},
-              event: ev,
-              raw: frame,
-            }
+            yield value
             continue
           }
           if (frame.type === 'assistant-stream') {
             if (assistantStream === false) continue
-            const inner = isPlainObject(frame.frame) ? frame.frame : {}
-            const chunk = isPlainObject(inner.chunk) ? inner.chunk : null
-            const textDelta = inner.type === 'chunk' && chunk?.type === 'text-delta' && typeof chunk.text === 'string'
-              ? chunk.text
-              : ''
-            const reasoningDelta = inner.type === 'chunk' && chunk?.type === 'reasoning-delta' && typeof chunk.text === 'string'
-              ? chunk.text
-              : ''
-            const seq = isFiniteNumber(frame.seq) ? frame.seq : null
-            yield {
-              kind: 'assistant-stream',
-              type: typeof inner.type === 'string' && inner.type ? 'assistant-stream/' + inner.type : 'assistant-stream',
-              sessionId,
-              seq,
-              attemptId: inner.attemptId != null ? String(inner.attemptId) : null,
-              turn: isFiniteNumber(inner.turn) ? inner.turn : null,
-              step: isFiniteNumber(inner.step) ? inner.step : null,
-              streamType: typeof inner.type === 'string' ? inner.type : null,
-              chunk,
-              textDelta,
-              reasoningDelta,
-              frame: inner,
-              raw: frame,
-            }
+            yield frameToAssistantStream(frame, sessionId)
             continue
           }
-          const seq = isFiniteNumber(frame.seq) ? frame.seq : null
-          yield {
-            kind: 'unknown',
-            type: typeof frame.type === 'string' && frame.type ? frame.type : 'unknown',
-            sessionId,
-            seq,
-            raw: frame,
-          }
+          yield frameToUnknown(frame, sessionId)
         }
       } finally {
         try { internalController.abort() } catch {}
