@@ -14,6 +14,7 @@ import { createConnectionManager } from './connect/attach.mjs'
 import { createRpc } from './connect/rpc.mjs'
 import { openStream, followSession } from './connect/stream.mjs'
 import { abortableSleep } from './connect/sleep.mjs'
+import { createEventStream } from './event-stream.mjs'
 import { createSessionState, blocksOf } from './session/store.mjs'
 import { createPending, isApproval, isQuestion } from './session/pending.mjs'
 import { formatSessionMarkdown } from './ui/export-md.mjs'
@@ -250,182 +251,26 @@ export function createClient(options = {}) {
   }
 
   // Client-scoped $events tracking for pending approvals/questions
-  let eventsClientId = null
-  const pendingById = new Map()
-  const eventListeners = new Set()
-  let eventsStreamCtrl = null
-  let eventsReadyPromise = null
-  let eventsStreamActive = false
-  let eventsStreamDoneWaiters = new Set()
-
-  const notifyEventsStreamDone = () => {
-    for (const wake of [...eventsStreamDoneWaiters]) {
-      try { wake() } catch {}
-    }
-    eventsStreamDoneWaiters.clear()
-  }
-
-  const stopEventsStream = () => {
-    eventsStreamActive = false
-    if (eventsStreamCtrl) {
-      try { eventsStreamCtrl.abort() } catch {}
-      eventsStreamCtrl = null
-    }
-    eventsReadyPromise = null
-    eventsClientId = null
-    pendingById.clear()
-    eventListeners.clear()
-    notifyEventsStreamDone()
-  }
-
-  const startEventsLoop = () => {
-    if (typeof conn.openStream !== 'function') return Promise.resolve(null)
-    if (eventsStreamActive && eventsReadyPromise) return eventsReadyPromise
-
-    const ctrl = new AbortController()
-    eventsStreamCtrl = ctrl
-    eventsStreamActive = true
-    eventsClientId = null
-
-    let resolvedReady = false
-    let resolveReady
-    const readyPromise = new Promise(resolve => { resolveReady = resolve })
-    eventsReadyPromise = readyPromise
-
-    const finishReady = () => {
-      if (!resolvedReady) {
-        resolvedReady = true
-        resolveReady(eventsStreamCtrl === ctrl ? eventsClientId : null)
-      }
-    }
-
-    void (async () => {
-      try {
-        const stream = conn.openStream({
-          base: conn.base,
-          cookie: conn.cookie ?? '',
-          ...(conn.authority === undefined ? {} : { authority: conn.authority }),
-          endpoint: '$events',
-          args: {},
-          signal: ctrl.signal,
-        })
-        for await (const frame of stream) {
-          if (closed || ctrl.signal.aborted) break
-          if (!isPlainObject(frame)) continue
-          if (frame.type === 'ready') {
-            eventsClientId = frame.clientId != null ? String(frame.clientId) : null
-            finishReady()
-          } else if (frame.type === 'waterfall') {
-            const item = normalizePendingItem(frame, 'events')
-            if (!item) continue
-            pendingById.set(item.requestId, item)
-            for (const listener of [...eventListeners]) {
-              if (listener.sessionId == null || listener.sessionId === item.sessionId) {
-                try { listener.onWaterfall?.(item) } catch {}
-              }
-            }
-          } else if (frame.type === 'cancel') {
-            const id = frame.eventId != null ? String(frame.eventId) : ''
-            if (id) {
-              pendingById.delete(id)
-              for (const listener of [...eventListeners]) {
-                try { listener.onCancel?.(id) } catch {}
-              }
-            }
-          }
-        }
-      } catch {
-        // Handled in finally for the active controller
-      } finally {
-        if (eventsStreamCtrl === ctrl) {
-          eventsStreamActive = false
-          eventsStreamCtrl = null
-          if (eventsReadyPromise === readyPromise) eventsReadyPromise = null
-          eventsClientId = null
-        }
-        finishReady()
-        notifyEventsStreamDone()
-      }
-    })()
-
-    return readyPromise
-  }
-
-  const waitForSignalOrPromise = (promise, signal) => {
-    if (closed) return Promise.reject(makeClosedError())
-    if (signal?.aborted) return Promise.reject(makeAbortError(signal.reason))
-    return new Promise((resolve, reject) => {
-      let settled = false
-      const onClose = () => {
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(makeClosedError())
-      }
-      const onAbort = () => {
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(makeAbortError(signal?.reason))
-      }
-      const cleanup = () => {
-        closeController.signal.removeEventListener('abort', onClose)
-        signal?.removeEventListener('abort', onAbort)
-      }
-      closeController.signal.addEventListener('abort', onClose, { once: true })
-      signal?.addEventListener('abort', onAbort, { once: true })
-      Promise.resolve(promise).then(
-        val => {
-          if (settled) return
-          settled = true
-          cleanup()
-          resolve(val)
-        },
-        err => {
-          if (settled) return
-          settled = true
-          cleanup()
-          reject(err)
-        },
-      )
-    })
-  }
-
-  const ensureEvents = async ({ signal, settleMs = 50 } = {}) => {
-    assertOpen()
-    if (signal?.aborted) throw makeAbortError(signal.reason)
-    if (typeof conn.openStream !== 'function') return { clientId: null }
-
-    const readyPromise = startEventsLoop()
-    const readyClientId = await waitForSignalOrPromise(readyPromise, signal)
-
-    if (settleMs > 0 && eventsStreamActive && !closed && !signal?.aborted) {
-      await new Promise((resolve, reject) => {
-        let settled = false
-        let timer = null
-        const finish = (err = null) => {
-          if (settled) return
-          settled = true
-          untrackTimer(timer)
-          eventsStreamDoneWaiters.delete(onStreamDone)
-          closeController.signal.removeEventListener('abort', onClose)
-          signal?.removeEventListener('abort', onAbort)
-          if (err) reject(err)
-          else resolve()
-        }
-        const onStreamDone = () => finish()
-        const onClose = () => finish(makeClosedError())
-        const onAbort = () => finish(makeAbortError(signal?.reason))
-
-        eventsStreamDoneWaiters.add(onStreamDone)
-        closeController.signal.addEventListener('abort', onClose, { once: true })
-        signal?.addEventListener('abort', onAbort, { once: true })
-        timer = trackTimer(setTimeout(() => finish(), settleMs))
-      })
-    }
-
-    return { clientId: eventsClientId ?? readyClientId ?? null }
-  }
+  // The $events stream — its websocket, its pending map and its listeners — lives
+  // in its own module. The names below are the same ones the rest of the closure
+  // used before, so this extraction moved one seam and nothing else.
+  const events = createEventStream({
+    conn,
+    isClosed: () => closed,
+    closeSignal: closeController.signal,
+    assertOpen,
+    makeClosedError,
+    makeAbortError,
+    trackTimer,
+    untrackTimer,
+    isPlainObject,
+    normalizePendingItem,
+  })
+  const eventListeners = events.listeners
+  const pendingById = events.pending
+  const ensureEvents = events.ensure
+  const stopEventsStream = events.stop
+  const startEventsLoop = events.start
 
   const connect = async signal => {
     assertOpen()
@@ -771,10 +616,10 @@ export function createClient(options = {}) {
       }
     }
 
-    let resolvedClientId = explicitClientId != null ? String(explicitClientId) : eventsClientId
+    let resolvedClientId = explicitClientId != null ? String(explicitClientId) : events.clientId()
     if (!resolvedClientId && typeof conn.openStream === 'function') {
       const { clientId: ensuredClientId } = await ensureEvents({ signal, settleMs: 0 })
-      resolvedClientId = eventsClientId ?? ensuredClientId
+      resolvedClientId = events.clientId() ?? ensuredClientId
     }
     if (!resolvedClientId) {
       throw makeTaggedError('no active $events clientId available for respondPending', 'ERR_NO_EVENTS_CLIENT')
