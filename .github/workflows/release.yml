@@ -222,6 +222,10 @@ jobs:
   installer:
     name: Windows installer
     needs: build
+    # Packaging the setup executable only needs the win32-x64 artifact. Do not let
+    # a flaky test on another platform's runner hold it hostage — if that leg did
+    # not produce its artifact, this job fails on the download anyway.
+    if: ${{ !cancelled() }}
     runs-on: windows-2022
     steps:
       - name: Checkout repository
