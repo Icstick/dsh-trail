@@ -114,8 +114,6 @@ export function conciseToolAction(name) {
   return clipFlat(base || clean, 14) || 'tool'
 }
 
-export const shortToolVerb = conciseToolAction
-
 const parseArgs = raw => {
   if (!raw) return null
   if (typeof raw === 'object') return raw
@@ -387,8 +385,6 @@ export function renderThinkingBlock({
   }
   return out
 }
-
-export const renderReasoningBlock = renderThinkingBlock
 
 /**
  * Render a Style 2 (tree) aggregated process group (header + optional child branches + inline diff).

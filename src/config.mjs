@@ -288,11 +288,11 @@ export function validateConfig(parsed) {
   }
 
   const mcpPermission = parsed.mcpPermission === undefined ? DEFAULTS.mcpPermission : parsed.mcpPermission
-  if (mcpPermission !== 'read-only' && mcpPermission !== 'allow-prompt-and-readwrite') {
+  if (!MCP_PERMISSIONS.includes(mcpPermission)) {
     throw new Error(
-      'config: mcpPermission must be "read-only" or "allow-prompt-and-readwrite" (got '
-      + formatInvalidConfigValue(mcpPermission)
-      + ')',
+      'config: mcpPermission must be one of '
+      + MCP_PERMISSIONS.map(value => '"' + value + '"').join(' or ')
+      + ' (got ' + formatInvalidConfigValue(mcpPermission) + ')',
     )
   }
 
