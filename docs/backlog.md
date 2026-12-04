@@ -155,7 +155,7 @@
 | H1 `./core` 子路径 | ✅ `dist/core.mjs` **276 KB**（完整入口 929 KB）；api.mjs 1,262 → 72 行；守卫测试挡回归 |
 | H2 文案集中 | ⬜ 未做 |
 
-已知 flaky：`verify.test.mjs` 的 V3 在整包并行跑时偶发超时（单独跑 125 ms，负载下 5 s 被掐）。不是代码问题，跑第二遍就过；记一笔免得下次当成回归。
+已知 flaky：`verify.test.mjs` 里的 V3 / V5 在整包并行跑时偶发超时（单独跑整个文件 7/7 全过，V3 约 125 ms；负载下会拖到 5 s 被掐）。不是代码问题，单跑或重跑即过；记一笔免得下次当成回归。真要治，是给这两条放宽等待上限或者标记 `concurrency: false`。
 
 **I2d 为什么停在这里**：`processEvent` 的 180 行里，15 个 `let`（`promptSent`、`sawTurnActivityAfterPrompt`、`activeTurnNum`、`currentTurn`、`committedText`…）被累加、判定、结算三处同时读写。拆"轮次记录"不是搬函数，是重新设计这三者的边界；而它只有真跑一轮才验证得彻底。没有妹妹在现场验，改坏了要等下一次会话才发现——所以留给她回来时一起做，比现在盲改稳。
 
