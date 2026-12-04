@@ -9,7 +9,8 @@ import { createEventStream } from '../event-stream.mjs'
 import { createSessionState, blocksOf } from '../session/store.mjs'
 import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown } from '../session/frames.mjs'
 import { normalizePromptOptions, matchEventRequestId } from '../session/prompt.mjs'
-import { assistantFragmentsOf, appendParagraph, turnVerdictOf } from '../session/turn-events.mjs'
+import { turnVerdictOf } from '../session/turn-events.mjs'
+import { createTurnRecorder } from '../session/turn-recorder.mjs'
 import { isPlainObject, isFiniteNumber, isPromiseLike } from '../predicates.mjs'
 import { isApproval, isQuestion } from '../session/pending.mjs'
 import { formatSessionMarkdown } from '../ui/export-md.mjs'
@@ -548,7 +549,7 @@ export function createClient(options = {}) {
     } = normalizePromptOptions(options)
 
     const startedAt = Date.now()
-    const stats = { events: 0, toolCalls: 0, steps: 0, deltas: 0, durationMs: 0 }
+    const recorder = createTurnRecorder()
     if (signal?.aborted) {
       return {
         sessionId: String(sessionId),
@@ -579,8 +580,6 @@ export function createClient(options = {}) {
     const excludedTurns = new Set()
     let currentTurn = null
     let lastSeq = null
-    let committedText = ''
-    let committedReasoning = ''
     let streamText = ''
     let streamReasoning = ''
     let outcome = null
@@ -591,17 +590,20 @@ export function createClient(options = {}) {
     let onExternalAbort = null
     let onClientClose = null
 
-    const makeResult = (status, extra = {}) => ({
-      sessionId: String(sessionId),
-      requestId: String(requestId),
-      status,
-      text: committedText || streamText,
-      reasoning: committedReasoning || streamReasoning,
-      turn: currentTurn,
-      seq: lastSeq,
-      stats: { ...stats, durationMs: Math.max(0, Date.now() - startedAt) },
-      ...extra,
-    })
+    const makeResult = (status, extra = {}) => {
+      const recorded = recorder.snapshot()
+      return {
+        sessionId: String(sessionId),
+        requestId: String(requestId),
+        status,
+        text: recorded.text || streamText,
+        reasoning: recorded.reasoning || streamReasoning,
+        turn: currentTurn,
+        seq: lastSeq,
+        stats: { ...recorded.stats, durationMs: Math.max(0, Date.now() - startedAt) },
+        ...extra,
+      }
+    }
 
     const settleResolve = res => {
       if (outcome) return
@@ -740,14 +742,9 @@ export function createClient(options = {}) {
         activeTurnNum = null
         currentTurn = null
         lastSeq = null
-        committedText = ''
-        committedReasoning = ''
         streamText = ''
         streamReasoning = ''
-        stats.events = 0
-        stats.toolCalls = 0
-        stats.steps = 0
-        stats.deltas = 0
+        recorder.reset()
       }
 
       const processEvent = ev => {
@@ -867,26 +864,24 @@ export function createClient(options = {}) {
         }
 
         if (seq !== null) lastSeq = seq
-        stats.events += 1
+        recorder.noteEvent()
         if (evTurn !== null) {
           currentTurn = evTurn
           if (activeTurnNum == null) activeTurnNum = evTurn
         }
 
         if (ev.type === 'assistant/message') {
-          const { text, reasoning } = assistantFragmentsOf(ev)
-          if (text) committedText = appendParagraph(committedText, text)
-          if (reasoning) committedReasoning = appendParagraph(committedReasoning, reasoning)
+          recorder.noteAssistant(ev)
           return
         }
 
         if (ev.type === 'tool/call' || ev.type === 'tool/ptc-dispatch') {
-          stats.toolCalls += 1
+          recorder.noteToolCall()
           return
         }
 
         if (ev.type === 'turn/start' || ev.type === 'turn/started') {
-          stats.steps += 1
+          recorder.noteStep()
           return
         }
 
@@ -983,13 +978,13 @@ export function createClient(options = {}) {
                 }
               }
               if (inner.type === 'start') {
-                stats.steps += 1
+                recorder.noteStep()
                 if (innerTurn !== null) {
                   currentTurn = innerTurn
                   activeTurnNum = innerTurn
                 }
               } else if (inner.type === 'chunk') {
-                stats.deltas += 1
+                recorder.noteDelta()
                 if (innerTurn !== null && activeTurnNum == null) activeTurnNum = innerTurn
                 if (inner.chunk?.type === 'text-delta' && typeof inner.chunk.text === 'string') {
                   streamText += inner.chunk.text
