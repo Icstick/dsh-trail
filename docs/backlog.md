@@ -141,6 +141,23 @@
 - `seenSeqs` 在 watchSession 和 promptAndWait 各一份，且无上界；可合并成一个 `createSeqFilter(throughSeq)`。
 - `includeSnapshot !== false` 与 `assistantStream === false` 两种默认值写法混用，统一成 `=== false`（两者都已默认 `true`）。
 
+#### 进度（2026-12-04 · 分支 `refactor/core-and-prompt`）
+
+| 刀 | 状态 |
+|---|---|
+| I1 watchSession 帧映射 | ✅ `frames.mjs` + 9 条测试；generator 104 → 41 行 |
+| I2a 参数校验 | ✅ `normalizePromptOptions()`，6 条校验搬出闭包 |
+| I2c requestId 嗅探 | ✅ `matchEventRequestId()`，三种形状 + `match/other/none` 三态 |
+| I3 小问题 | ⏸ **不做**：两处 `seenSeqs` 的规则不同（`throughSeq` vs `baselineSeq`），合并要带一堆开关，收益为负 |
+| I2b 轮次记录 | ⬜ 未做 |
+| I2d 前置游标 / pending 订阅 / 收尾 | ⬜ 未做 |
+| H1 `./core` 子路径 | ⬜ 未做 |
+| H2 文案集中 | ⬜ 未做 |
+
+**I2b / I2d 为什么停在这里**：`processEvent` 的 180 行里，15 个 `let`（`promptSent`、`sawTurnActivityAfterPrompt`、`activeTurnNum`、`currentTurn`、`committedText`…）被累加、判定、结算三处同时读写。拆"轮次记录"不是搬函数，是重新设计这三者的边界；而它只有真跑一轮才验证得彻底。没有妹妹在现场验，改坏了要等下一次会话才发现——所以留给她回来时一起做，比现在盲改稳。
+
+H1 同理：要先读 `scripts/build-bundle.mjs` 的三个入口、再切 `types/index.d.ts`（907 行）给 `./core` 用，是机械但成块的工作。
+
 ### F 不做
 
 - 换框架（Ink / OpenTUI / Ratatui）：OpenTUI 要 Bun + Zig 原生插件，与 SEA 单二进制冲突；Ink 把 2.9 MB 源码依赖带进现在 960 KB 的单文件；Ratatui 等于重写。
