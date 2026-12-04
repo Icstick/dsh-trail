@@ -7,3 +7,4 @@ dist/
 *.blob
 # Scratch dirs from older runs that wrote inside the tree.
 test/.tmp-*
+/promo-output/
