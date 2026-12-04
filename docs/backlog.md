@@ -138,7 +138,7 @@
 
 #### I3 顺手的小问题（不单独排期）
 
-- `seenSeqs` 在 watchSession 和 promptAndWait 各一份，且无上界；可合并成一个 `createSeqFilter(throughSeq)`。
+- ~~`seenSeqs` 合并成一个 `createSeqFilter(throughSeq)`~~ —— **不做**。两处共用的只有"一个 Set + has/add"这 3 行，门槛判断（`throughSeq` vs `baselineSeq` + 快照播种）必须留在调用点，合并只多一层间接。
 - `includeSnapshot !== false` 与 `assistantStream === false` 两种默认值写法混用，统一成 `=== false`（两者都已默认 `true`）。
 
 #### 进度（2026-12-04 · 分支 `refactor/core-and-prompt`）
@@ -149,12 +149,15 @@
 | I2a 参数校验 | ✅ `normalizePromptOptions()`，6 条校验搬出闭包 |
 | I2c requestId 嗅探 | ✅ `matchEventRequestId()`，三种形状 + `match/other/none` 三态 |
 | I3 小问题 | ⏸ **不做**：两处 `seenSeqs` 的规则不同（`throughSeq` vs `baselineSeq`），合并要带一堆开关，收益为负 |
-| I2b 轮次记录 | ⬜ 未做 |
-| I2d 前置游标 / pending 订阅 / 收尾 | ⬜ 未做 |
+| I2b 轮次记录 | ✅ `turn-events.mjs`（事件说什么）+ `turn-recorder.mjs`（本轮攒了什么），13 条单测 |
+| I2d 前置游标 / pending 订阅 / 收尾 | ⏸ 不做：动真实时序，只有跑真轮次才验得彻底 |
+| — | 注：`promptAndWait` 里最难的**排队轮次隔离**（8 个标志在累加/判定/结算三处读写）原样保留，不拆 |
 | H1 `./core` 子路径 | ✅ `dist/core.mjs` **276 KB**（完整入口 929 KB）；api.mjs 1,262 → 72 行；守卫测试挡回归 |
 | H2 文案集中 | ⬜ 未做 |
 
-**I2b / I2d 为什么停在这里**：`processEvent` 的 180 行里，15 个 `let`（`promptSent`、`sawTurnActivityAfterPrompt`、`activeTurnNum`、`currentTurn`、`committedText`…）被累加、判定、结算三处同时读写。拆"轮次记录"不是搬函数，是重新设计这三者的边界；而它只有真跑一轮才验证得彻底。没有妹妹在现场验，改坏了要等下一次会话才发现——所以留给她回来时一起做，比现在盲改稳。
+已知 flaky：`verify.test.mjs` 的 V3 在整包并行跑时偶发超时（单独跑 125 ms，负载下 5 s 被掐）。不是代码问题，跑第二遍就过；记一笔免得下次当成回归。
+
+**I2d 为什么停在这里**：`processEvent` 的 180 行里，15 个 `let`（`promptSent`、`sawTurnActivityAfterPrompt`、`activeTurnNum`、`currentTurn`、`committedText`…）被累加、判定、结算三处同时读写。拆"轮次记录"不是搬函数，是重新设计这三者的边界；而它只有真跑一轮才验证得彻底。没有妹妹在现场验，改坏了要等下一次会话才发现——所以留给她回来时一起做，比现在盲改稳。
 
 H1 同理：要先读 `scripts/build-bundle.mjs` 的三个入口、再切 `types/index.d.ts`（907 行）给 `./core` 用，是机械但成块的工作。
 
