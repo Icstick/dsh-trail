@@ -16,6 +16,7 @@ import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 import { SPIN_FRAMES } from '../src/ui/spin.mjs'
+import { VirtualScreen } from './e2e/harness/tui-runner.mjs'
 
 const fakeStream = (columns, rows) => {
   const chunks = []
@@ -718,5 +719,149 @@ test('renderComposer preserves pre-styled SGR in ruleLabel and caps width with o
   const plainRows = stripAnsi(stream.text.replace(/\x1b\[\d+;\d+H\x1b\[\?25h$/u, '')).split('\r\n')
   for (const r of plainRows) {
     assert.ok(visibleWidth(r) <= 50)
+  }
+})
+
+test('hardware scroll region (DECSTBM + CSI S): 200x60 append-1-line scroll <= 500B with VirtualScreen parity against fullRepaint', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const { screen, stream } = screenOf(200, 60)
+  const { screen: refScreen, stream: refStream } = screenOf(200, 60)
+  const vs = new VirtualScreen(200, 60)
+  const refVs = new VirtualScreen(200, 60)
+
+  const initialLines = Array.from({ length: 120 }, (_, i) => `\x1b[38;2;180;210;240m[${String(i).padStart(3, '0')}]\x1b[0m transcript line ${i} — payload`)
+  const frameOpts = {
+    topBarLines: ['dsh-trail · session #a1b2c3d4', 'model: deepseek-chat · 200x60'],
+    input: 'draft input',
+    cursor: 5,
+    footer: 'READY',
+    palette: pal,
+  }
+
+  screen.draw(initialLines, frameOpts)
+  vs.feed(stream.text)
+  stream.clear()
+
+  const appendedLines = [...initialLines, '\x1b[38;2;120;240;160m[120]\x1b[0m newly appended streaming line']
+  screen.draw(appendedLines, frameOpts)
+  const deltaBytes = Buffer.byteLength(stream.text, 'utf8')
+  assert.ok(deltaBytes <= 500, `expected single-line scroll output <= 500 bytes, got ${deltaBytes}`)
+  assert.match(stream.text, /\x1b\[\d+;\d+r\x1b\[\d+;1H\x1b\[1S\x1b\[r/, 'emits DECSTBM + CSI 1 S + DECSTBM reset')
+  vs.feed(stream.text)
+
+  refScreen.draw(appendedLines, { ...frameOpts, fullRepaint: true })
+  refVs.feed(refStream.text)
+
+  const vsSnap = vs.snapshot()
+  const refSnap = refVs.snapshot()
+  assert.deepEqual(vsSnap.rows, refSnap.rows)
+  assert.deepEqual(vsSnap.plainRows, refSnap.plainRows)
+  assert.deepEqual(vsSnap.cursor, refSnap.cursor)
+  assert.deepEqual(vs.grid, refVs.grid)
+})
+
+test('hardware scroll region supports scroll-down (CSI T) and multi-line shift (d=3) with VirtualScreen parity', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const { screen, stream } = screenOf(100, 24)
+  const { screen: refScreen, stream: refStream } = screenOf(100, 24)
+  const vs = new VirtualScreen(100, 24)
+  const refVs = new VirtualScreen(100, 24)
+
+  const lines = Array.from({ length: 80 }, (_, i) => `row-${String(i).padStart(2, '0')} content`)
+  const frameOpts = { input: '', footer: 'F', palette: pal }
+
+  screen.draw(lines, frameOpts)
+  vs.feed(stream.text)
+  stream.clear()
+
+  // Multi-line scroll up (append 3 lines => d=3)
+  const plusThree = [...lines, 'row-80 content', 'row-81 content', 'row-82 content']
+  screen.draw(plusThree, frameOpts)
+  assert.match(stream.text, /\x1b\[1;\d+r\x1b\[\d+;1H\x1b\[3S\x1b\[r/, 'emits CSI 3 S for d=3')
+  vs.feed(stream.text)
+  stream.clear()
+
+  refScreen.draw(plusThree, { ...frameOpts, fullRepaint: true })
+  refVs.feed(refStream.text)
+  refStream.clear()
+  assert.deepEqual(vs.grid, refVs.grid)
+
+  // Scroll up in history (viewport shifts down => CSI 3 T)
+  screen.scroll(3, screen.lastTotal, screen.lastBody)
+  screen.draw(plusThree, frameOpts)
+  assert.match(stream.text, /\x1b\[1;\d+r\x1b\[1;1H\x1b\[3T\x1b\[r/, 'emits CSI 3 T when scrolling viewport up')
+  vs.feed(stream.text)
+
+  refScreen.scrollFromBottom = screen.scrollFromBottom
+  refScreen.draw(plusThree, { ...frameOpts, fullRepaint: true })
+  refVs.feed(refStream.text)
+  assert.deepEqual(vs.grid, refVs.grid)
+  assert.deepEqual(vs.snapshot().cursor, refVs.snapshot().cursor)
+})
+
+test('hardware scroll region falls back cleanly on sidePanel, outerBorder, drawPanes, drawStacked, fullRepaint, modalDim, and resets on exit()', () => {
+  const lines1 = Array.from({ length: 40 }, (_, i) => 'L' + i)
+  const lines2 = [...lines1, 'L40']
+
+  // 1. side panel disables DECSTBM
+  {
+    const { screen, stream } = screenOf(80, 20)
+    const side = { width: 20, body: ['SIDE'] }
+    screen.draw(lines1, { input: '', side })
+    stream.clear()
+    screen.draw(lines2, { input: '', side })
+    assert.equal(/\x1b\[\d*;\d*r/.test(stream.text), false, 'no DECSTBM with side panel')
+    assert.equal(screen.prevBodyMeta, null)
+  }
+
+  // 2. outerBorder disables DECSTBM
+  {
+    const { screen, stream } = screenOf(80, 20)
+    screen.draw(lines1, { input: '', outerBorder: true })
+    stream.clear()
+    screen.draw(lines2, { input: '', outerBorder: true })
+    assert.equal(/\x1b\[\d*;\d*r/.test(stream.text), false, 'no DECSTBM with outerBorder')
+    assert.equal(screen.prevBodyMeta, null)
+  }
+
+  // 3. drawPanes (vertical and horizontal/drawStacked) disable DECSTBM and clear prevBodyMeta
+  {
+    const { screen, stream } = screenOf(80, 20)
+    screen.draw(lines1, { input: '' })
+    assert.ok(screen.prevBodyMeta !== null)
+    stream.clear()
+    screen.drawPanes({ panes: [{ lines: lines1 }, { lines: lines2 }], input: '' })
+    assert.equal(/\x1b\[\d*;\d*r/.test(stream.text), false, 'no DECSTBM in drawPanes')
+    assert.equal(screen.prevBodyMeta, null)
+
+    screen.draw(lines1, { input: '' })
+    stream.clear()
+    screen.drawPanes({ orientation: 'horizontal', panes: [{ lines: lines1 }, { lines: lines2 }], input: '' })
+    assert.equal(/\x1b\[\d*;\d*r/.test(stream.text), false, 'no DECSTBM in drawStacked')
+    assert.equal(screen.prevBodyMeta, null)
+  }
+
+  // 4. fullRepaint and modalDim skip DECSTBM
+  {
+    const { screen, stream } = screenOf(80, 20)
+    screen.draw(lines1, { input: '' })
+    stream.clear()
+    screen.draw(lines2, { input: '', fullRepaint: true })
+    assert.equal(/\x1b\[\d*;\d*r/.test(stream.text), false, 'no DECSTBM on fullRepaint')
+
+    const lines3 = [...lines2, 'L41']
+    stream.clear()
+    screen.draw(lines3, { input: '', modalDim: true })
+    assert.equal(/\x1b\[\d*;\d*r/.test(stream.text), false, 'no DECSTBM on modalDim')
+  }
+
+  // 5. exit() emits \x1b[r before leaving alt-screen
+  {
+    const { screen, stream } = screenOf(80, 20)
+    screen.enter()
+    stream.clear()
+    screen.exit()
+    assert.ok(stream.text.includes('\x1b[r'), 'exit resets scroll region with \\x1b[r')
+    assert.ok(stream.text.indexOf('\x1b[r') < stream.text.indexOf('\x1b[?1049l'), '\\x1b[r precedes ?1049l')
   }
 })

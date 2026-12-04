@@ -529,12 +529,14 @@ export class Screen {
     // Row cache: index 0 is the outer top border, 1..rows are body/composer rows.
     this.rowCache = []
     this.rowGeometry = ''
+    this.prevBodyMeta = null
   }
 
   /** Forget the last frame so the next draw repaints every row. */
   invalidate() {
     this.rowCache = []
     this.rowGeometry = ''
+    this.prevBodyMeta = null
   }
 
   /**
@@ -573,6 +575,7 @@ export class Screen {
     if (geometry !== this.rowGeometry || frame?.fullRepaint) {
       this.rowGeometry = geometry
       this.rowCache = []
+      this.prevBodyMeta = null
     }
     let out = ''
     let rowNum = 1
@@ -584,6 +587,20 @@ export class Screen {
       }
       rowNum = 2
     }
+    const buildRowMeta = (r, content, closeSrc = content, opts = {}) => {
+      const close = closeCellEscapes(closeSrc, sgrReset)
+      const framed = borderOn && !opts.raw
+      const gutter = framed ? (opts.gutter || '\u2502') : ''
+      const leftCap = framed ? (opts.leftGutter || '\u2502') : ''
+      const left = framed ? borderCol + leftCap + sgrReset : ''
+      const right = framed
+        ? ESC + r + ';' + columns + 'H' + borderCol + gutter + sgrReset
+        : ''
+      const key = left + content + close + right + gutter + leftCap + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
+      return { key, close, left, right }
+    }
+    const rowKey = (content, closeSrc = content, opts = {}) =>
+      buildRowMeta(0, content, closeSrc, opts).key
     /**
      * One row, skipped when it is byte-identical to what the last frame left on
      * screen. Absolute positioning is what makes the skip safe: a skipped row is
@@ -595,15 +612,7 @@ export class Screen {
       // the bottom rows overlapping. A layout that overshoots is a bug, but it
       // must not corrupt the screen on the way out.
       if (r > rows) return ''
-      const close = closeCellEscapes(closeSrc, sgrReset)
-      const framed = borderOn && !opts.raw
-      const gutter = opts.gutter || '\u2502'
-      const leftCap = opts.leftGutter || '\u2502'
-      const left = framed ? borderCol + leftCap + sgrReset : ''
-      const right = framed
-        ? ESC + r + ';' + columns + 'H' + borderCol + gutter + sgrReset
-        : ''
-      const key = left + content + close + right + gutter + leftCap + (opts.noNewline ? '\u0000' : '') + (opts.raw ? '\u0001' : '')
+      const { key, close, left, right } = buildRowMeta(r, content, closeSrc, opts)
       if (this.rowCache[r] === key) return ''
       this.rowCache[r] = key
       // Erase BEFORE the content, never after: a row that fills every column
@@ -613,7 +622,7 @@ export class Screen {
       return ESC + r + ';1H' + CLEAR_LINE + left + content + close + right
         + (opts.noNewline ? '' : '\r\n')
     }
-    return { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, out, rowNum, emitRow }
+    return { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, out, rowNum, emitRow, rowKey }
   }
 
   enter() {
@@ -637,7 +646,7 @@ export class Screen {
     // A turn left running when the client quits must not leave the tab spinning.
     if (this.progressKey !== undefined && this.progressKey !== '0') this.setProgress(0)
     this.disposeResize?.()
-    this.stream.write(RESET + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '<u' + ESC + '?25h' + ESC + '?1049l' + '\x1b]2;\x07')
+    this.stream.write(RESET + ESC + 'r' + ESC + '?2004l' + ESC + '?1000l' + ESC + '?1006l' + ESC + '<u' + ESC + '?25h' + ESC + '?1049l' + '\x1b]2;\x07')
   }
 
   /**
@@ -829,9 +838,10 @@ export class Screen {
     }
     if (frame.orientation === 'horizontal') return this.drawStacked(panes, frame)
 
+    this.prevBodyMeta = null
     const pal = resolvePalette(frame, this.palette)
     const ctx = this._beginBox(frame, pal)
-    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow, rowKey } = ctx
 
     const topBarLines = _resolveTopBar(frame, innerRows)
     _emitTopBar(ctx, topBarLines)
@@ -983,9 +993,10 @@ export class Screen {
 
   /** Panes stacked top to bottom, separated by a rule. */
   drawStacked(panes, frame = {}) {
+    this.prevBodyMeta = null
     const pal = resolvePalette(frame, this.palette)
     const ctx = this._beginBox(frame, pal)
-    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow, rowKey } = ctx
 
     const topBarLines = _resolveTopBar(frame, innerRows)
     _emitTopBar(ctx, topBarLines)
@@ -1129,7 +1140,7 @@ export class Screen {
   draw(lines, frame = {}) {
     const pal = resolvePalette(frame, this.palette)
     const ctx = this._beginBox(frame, pal)
-    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow } = ctx
+    const { columns, rows, innerCols, innerRows, colOffset, rowOffset, borderOn, sgrReset, box, emitRow, rowKey } = ctx
 
     const topBarLines = _resolveTopBar(frame, innerRows)
     _emitTopBar(ctx, topBarLines)
@@ -1179,28 +1190,89 @@ export class Screen {
 
     const lead = frame.align === 'top' ? 0 : Math.max(0, bodyRows - win.rows.length)
     const borderStyle = pal.border || pal.dim || ''
-    const edge = edgePlan(win)
-    for (let index = 0; index < bodyRows; index += 1) {
-      const line = index < lead ? '' : (win.rows[index - lead] ?? '')
-      if (showSide) {
-        const cell = padTo(clipTo(line, bodyInner), bodyColumns)
-        const sideInner = Math.max(1, sideCols - 2)
-        const sideText = clipTo(side.body?.[index] ?? '', sideInner)
-        // Lock both physical row and │ column so Windows Terminal DirectWrite wide
-        // symbols (e.g. ⚙︎ or … in CJK prose) can never shift │ or auto-wrap/scroll.
-        const rowContent = cell
-          + ESC + (bodyColumns + 1 + colOffset) + 'G'
-          + closeCellEscapes(cell, sgrReset)
-          + borderStyle + '\u2502' + sgrReset + ' '
-          + sideText
-        out += emitRow(rowNum, rowContent, sideText)
-      } else {
-        const safeLine = borderOn ? clipTo(line, innerCols) : line
-        const gutter = edge?.get(index)
-        out += emitRow(rowNum, safeLine, safeLine, gutter ? { gutter } : undefined)
+    const edge = borderOn ? edgePlan(win) : null
+    const topRow = rowNum
+    const bottomRow = rowNum + bodyRows - 1
+    const eligibleForNext = !showSide && !borderOn && bodyRows >= 3 && !frame?.modalDim && bottomRow <= rows
+    let nextBodyKeys = null
+
+    if (!showSide && !borderOn) {
+      const bodyLines = new Array(bodyRows)
+      nextBodyKeys = new Array(bodyRows)
+      const blankKey = rowKey('', '')
+      for (let index = 0; index < bodyRows; index += 1) {
+        const line = index < lead ? '' : (win.rows[index - lead] ?? '')
+        bodyLines[index] = line
+        nextBodyKeys[index] = rowKey(line, line)
       }
-      rowNum += 1
+
+      const prevMeta = this.prevBodyMeta
+      if (
+        eligibleForNext
+        && prevMeta
+        && prevMeta.topRow === topRow
+        && prevMeta.bottomRow === bottomRow
+        && prevMeta.keys.length === bodyRows
+        && !frame?.fullRepaint
+      ) {
+        const shift = detectBodyScrollShift(nextBodyKeys, prevMeta.keys, blankKey, bodyRows)
+        if (shift) {
+          const { dir, count } = shift
+          if (dir === 'up') {
+            out += ESC + topRow + ';' + bottomRow + 'r'
+              + ESC + bottomRow + ';1H'
+              + ESC + count + 'S'
+              + ESC + 'r'
+            for (let r = topRow; r <= bottomRow - count; r += 1) {
+              this.rowCache[r] = this.rowCache[r + count]
+            }
+            for (let r = bottomRow - count + 1; r <= bottomRow; r += 1) {
+              this.rowCache[r] = undefined
+            }
+          } else {
+            out += ESC + topRow + ';' + bottomRow + 'r'
+              + ESC + topRow + ';1H'
+              + ESC + count + 'T'
+              + ESC + 'r'
+            for (let r = bottomRow; r >= topRow + count; r -= 1) {
+              this.rowCache[r] = this.rowCache[r - count]
+            }
+            for (let r = topRow; r < topRow + count; r += 1) {
+              this.rowCache[r] = undefined
+            }
+          }
+        }
+      }
+
+      for (let index = 0; index < bodyRows; index += 1) {
+        const line = bodyLines[index]
+        out += emitRow(rowNum, line, line)
+        rowNum += 1
+      }
+    } else {
+      for (let index = 0; index < bodyRows; index += 1) {
+        const line = index < lead ? '' : (win.rows[index - lead] ?? '')
+        if (showSide) {
+          const cell = padTo(clipTo(line, bodyInner), bodyColumns)
+          const sideInner = Math.max(1, sideCols - 2)
+          const sideText = clipTo(side.body?.[index] ?? '', sideInner)
+          // Lock both physical row and │ column so Windows Terminal DirectWrite wide
+          // symbols (e.g. ⚙︎ or … in CJK prose) can never shift │ or auto-wrap/scroll.
+          const rowContent = cell
+            + ESC + (bodyColumns + 1 + colOffset) + 'G'
+            + closeCellEscapes(cell, sgrReset)
+            + borderStyle + '\u2502' + sgrReset + ' '
+            + sideText
+          out += emitRow(rowNum, rowContent, sideText)
+        } else {
+          const safeLine = borderOn ? clipTo(line, innerCols) : line
+          const gutter = edge?.get(index)
+          out += emitRow(rowNum, safeLine, safeLine, gutter ? { gutter } : undefined)
+        }
+        rowNum += 1
+      }
     }
+    this.prevBodyMeta = eligibleForNext ? { topRow, bottomRow, keys: nextBodyKeys } : null
     for (const line of layerLines) {
       const clipped = clipTo(line, innerCols)
       out += emitRow(rowNum, clipped, clipped)
@@ -1266,4 +1338,29 @@ function leadingIndentInfo(text, columns) {
   }
   const indent = Math.min(cells, maxIndent)
   return { indent, contPrefix: ' '.repeat(indent) }
+}
+
+function matchesBodyShift(nextKeys, prevKeys, blankKey, count, nextOffset, prevOffset) {
+  let hasNonEmpty = false
+  for (let i = 0; i < count; i += 1) {
+    const k = nextKeys[i + nextOffset]
+    if (k !== prevKeys[i + prevOffset]) return false
+    if (k !== blankKey) hasNonEmpty = true
+  }
+  return hasNonEmpty
+}
+
+function detectBodyScrollShift(nextKeys, prevKeys, blankKey, bodyRows) {
+  if (nextKeys.every((k, i) => k === prevKeys[i])) return null
+  const maxShift = Math.min(Math.floor(bodyRows / 2), bodyRows - 2)
+  for (let d = 1; d <= maxShift; d += 1) {
+    const overlap = bodyRows - d
+    if (matchesBodyShift(nextKeys, prevKeys, blankKey, overlap, 0, d)) {
+      return { dir: 'up', count: d }
+    }
+    if (matchesBodyShift(nextKeys, prevKeys, blankKey, overlap, d, 0)) {
+      return { dir: 'down', count: d }
+    }
+  }
+  return null
 }

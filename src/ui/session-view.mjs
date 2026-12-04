@@ -38,6 +38,7 @@ import { clipFlat } from './width.mjs'
 import { createPromptHistory } from './prompt-history.mjs'
 import { createCompletionLayer } from './completion-layer.mjs'
 import { createSplitController } from './session-split.mjs'
+import { createFrameScheduler } from './frame-scheduler.mjs'
 
 export async function openSession({
   sessionId,
@@ -151,7 +152,7 @@ export async function openSession({
         ...options,
       }),
       rpc,
-      onUpdate: () => notify(),
+      onUpdate: pane => notify(pane),
       onTurnEnd: pane => {
         if (useBellOnTurnEnd) ringBell()
         if (panes.length > 1 && panes[focus] !== pane) {
@@ -234,19 +235,26 @@ export async function openSession({
   })
 
   let restored = false
-  let redrawQueued = false
-  const requestRedraw = () => {
-    if (finished || redrawQueued) return
-    redrawQueued = true
-    setImmediate(() => {
-      redrawQueued = false
-      if (!finished) redraw()
-    })
+  const scheduler = createFrameScheduler(() => { if (!finished) redraw() }, { budgetMs: 16 })
+  const requestRedraw = opts => { if (!finished) scheduler.request(opts) }
+  const requestUrgentRedraw = () => requestRedraw({ urgent: true })
+  const paneNotifyMeta = new WeakMap()
+  const isUrgentPaneUpdate = pane => {
+    if (!pane) return false
+    const prev = paneNotifyMeta.get(pane)
+    const next = {
+      connected: Boolean(pane.extra?.connected),
+      running: Boolean(pane.extra?.running),
+      note: pane.extra?.note ?? '',
+    }
+    paneNotifyMeta.set(pane, next)
+    if (!prev) return next.connected || next.running || Boolean(next.note)
+    return prev.connected !== next.connected || prev.running !== next.running || prev.note !== next.note
   }
   // From here on the panes have somewhere to report to.
-  notify = () => requestRedraw()
+  notify = pane => requestRedraw({ urgent: isUrgentPaneUpdate(pane) })
 
-  const toast = createToast(() => requestRedraw())
+  const toast = createToast(requestUrgentRedraw)
   // What happened while nothing was watching, from the cache: shown once as a
   // transient pill rather than lingering in the status bar.
   if (digest) toast.show(digest, { level: 'info', durationMs: 4000, paneIndex: 0 })
@@ -300,7 +308,7 @@ export async function openSession({
       ui.search = null
     }
     if (prevFocus !== index) toast.clearForPane(prevFocus)
-    requestRedraw()
+    requestUrgentRedraw()
   }
 
   // The registry rides along for the life of the view: it answers /workspace and
@@ -310,7 +318,7 @@ export async function openSession({
     BASE,
     cookie,
     ...(authority === undefined ? {} : { authority }),
-    onChange: () => requestRedraw(),
+    onChange: () => requestRedraw({ urgent: false }),
   })
 
   const { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher } = createSplitController({
@@ -342,7 +350,7 @@ export async function openSession({
     isFinished: () => finished,
     createPaneFor,
     openInPane,
-    requestRedraw,
+    requestRedraw: requestUrgentRedraw,
     getMruTimestamp: id => mruTimestamps.get(id) ?? 0,
   })
 
@@ -367,7 +375,7 @@ export async function openSession({
     for (const p of panes) paneCaches.get(p)?.clear()
     screen.memo.clear()
     screen.invalidate()
-    requestRedraw()
+    requestUrgentRedraw()
   }
 
   const setTheme = presetName => {
@@ -388,7 +396,7 @@ export async function openSession({
   const setOuterBorder = (nextVal = null) => {
     currentOuterBorder = typeof nextVal === 'boolean' ? nextVal : !currentOuterBorder
     setConfigField('outerBorder', currentOuterBorder)
-    requestRedraw()
+    requestUrgentRedraw()
     return currentOuterBorder
   }
 
@@ -431,14 +439,14 @@ export async function openSession({
     const norm = typeof nextMode === 'string' ? nextMode.trim().toLowerCase() : 'idle'
     mascotMode = MASCOT_MODES.includes(norm) ? norm : 'idle'
     setConfigField('mascotMode', mascotMode)
-    requestRedraw()
+    requestUrgentRedraw()
     return mascotMode
   }
 
   const adjustSplitRatio = (delta = SPLIT_RATIO_STEP) => {
     if (!split || panes.length < 2) {
       toast.show('当前未开启分屏', { level: 'warn', paneIndex: focus })
-      requestRedraw()
+      requestUrgentRedraw()
       return false
     }
     const { columns, rows } = screen.size()
@@ -451,7 +459,7 @@ export async function openSession({
     const minBound = orientation === 'horizontal' ? MIN_HORIZONTAL_PANE_HEIGHT : MIN_VERTICAL_PANE_WIDTH
     if (avail <= minBound * 2) {
       toast.show('终端尺寸过小，无法继续调整分屏比例', { level: 'warn', paneIndex: focus })
-      requestRedraw()
+      requestUrgentRedraw()
       return false
     }
     const next = clampSplitRatio(splitRatio + delta, avail, minBound)
@@ -461,14 +469,14 @@ export async function openSession({
     for (const p of panes) paneCaches.get(p)?.clear()
     const pct0 = Math.round(splitRatio * 100)
     toast.show('分屏比例 ' + pct0 + '% / ' + (100 - pct0) + '%', { level: 'info', paneIndex: focus })
-    requestRedraw()
+    requestUrgentRedraw()
     return true
   }
 
   const resetSplitRatio = () => {
     if (!split || panes.length < 2) {
       toast.show('当前未开启分屏', { level: 'warn', paneIndex: focus })
-      requestRedraw()
+      requestUrgentRedraw()
       return false
     }
     splitRatio = DEFAULT_SPLIT_RATIO
@@ -476,7 +484,7 @@ export async function openSession({
     screen.memo.clear()
     for (const p of panes) paneCaches.get(p)?.clear()
     toast.show('分屏比例已重置为 50% / 50%', { level: 'info', paneIndex: focus })
-    requestRedraw()
+    requestUrgentRedraw()
     return true
   }
 
@@ -510,7 +518,7 @@ export async function openSession({
     goHome: () => requestExit('home'),
   }
 
-  const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => requestRedraw() })
+  const bottom = createBottom({ layers, keymap, state: ui, onRedraw: requestUrgentRedraw })
 
   screenView = createScreenView({
     screen,
@@ -558,7 +566,10 @@ export async function openSession({
     state: () => state,
     extra: () => extra,
   })
-  const redraw = screenView.draw
+  const redraw = () => {
+    scheduler.markDrawn()
+    screenView.draw()
+  }
 
   // A turn in flight is the only thing on this screen that moves by itself, so it
   // gets a clock. One tick sets the spinner frame and asks for a repaint; row
@@ -576,7 +587,7 @@ export async function openSession({
       for (const pane of panes) {
         if (pane?.extra?.running) pane.extra.spin = phase
       }
-      requestRedraw()
+      requestRedraw({ urgent: false })
     }, ANIM_TICK_MS)
     animTimer.unref?.()
   }
@@ -627,7 +638,7 @@ export async function openSession({
     if (!option) return
     if (item.selected.has(option.label)) item.selected.delete(option.label)
     else { item.selected.clear(); item.selected.add(option.label) }
-    requestRedraw()
+    requestUrgentRedraw()
   }
 
   let resolveExit = null
@@ -637,6 +648,7 @@ export async function openSession({
   const restore = () => {
     finished = true
     stopAnimation()
+    scheduler.dispose()
     if (restored) return
     restored = true
     screen.onResize = null
@@ -700,7 +712,7 @@ export async function openSession({
     getSessionId: () => panes[focus]?.sessionId,
     getCwd: () => state?.header?.cwd,
     getWorkspaces: () => workspaces?.state?.items,
-    onUpdate: () => requestRedraw(),
+    onUpdate: requestUrgentRedraw,
   })
   const refreshCompletions = completions.refresh
 
@@ -714,7 +726,7 @@ export async function openSession({
       if (!ui.popupOverride) return false
       if (normalizeKey(rawKey) === '\u001b') {
         ui.popupOverride = null
-        requestRedraw()
+        requestUrgentRedraw()
         return true
       }
       return false
@@ -731,7 +743,7 @@ export async function openSession({
     toggleOption,
     isSplit: () => split,
   }))
-  layers.push(createCompletionLayer({ ui, refreshCompletions, requestRedraw, submit }))
+  layers.push(createCompletionLayer({ ui, refreshCompletions, requestRedraw: requestUrgentRedraw, submit }))
 
   // The home screen creates a Session and hands the typed line over, so the first
   // prompt is sent for the user rather than left sitting in the composer.
@@ -747,7 +759,7 @@ export async function openSession({
   }
 
   screen.enter()
-  screen.onResize = () => requestRedraw()
+  screen.onResize = requestUrgentRedraw
   // Entering the alternate screen clears it; draw once immediately or the first
   // frame stays blank until something else happens to request a redraw.
   redraw()
@@ -776,7 +788,7 @@ export async function openSession({
     layout, ui, pending, layers, details, bottom, config: safeConfig, isApproval, keymap,
     getProcessStyle: () => currentProcessStyle,
     answerApproval, answerPending, settlePending, toggleOption,
-    refreshCompletions, redraw, requestRedraw, noteTimer, restore, toast,
+    refreshCompletions, redraw, requestRedraw: requestUrgentRedraw, noteTimer, restore, toast,
     onExit: requestExit,
     submit, cancel, scrollBy, moveAnchor: screenView.moveAnchor,
     jumpSearch: screenView.jumpSearch,
@@ -785,7 +797,7 @@ export async function openSession({
 
   const liveTick = setInterval(() => {
     if (!finished && panes.some(p => p.extra?.running && p.extra?.turnStartedAt != null)) {
-      requestRedraw()
+      requestRedraw({ urgent: false })
     }
   }, 1000)
   liveTick.unref?.()
@@ -806,8 +818,8 @@ export async function openSession({
     ui,
     panes,
     pending,
-    onReady: () => requestRedraw(),
-    onRedraw: () => requestRedraw(),
+    onReady: () => requestRedraw({ urgent: false }),
+    onRedraw: () => requestRedraw({ urgent: false }),
     onCard: note => {
       toast.show(note, { level: 'warn', paneIndex: focus })
       if (useBellOnPending) ringBell()
@@ -835,6 +847,7 @@ export async function openSession({
       try { pane.stop() } catch {}
     }
     toast.dispose()
+    scheduler.dispose()
     restore()
   }
 }

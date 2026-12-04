@@ -56,6 +56,8 @@ export class VirtualScreen {
     this.rows = Math.max(1, Number(rows) || 30)
     this.cursorRow = 1
     this.cursorCol = 1
+    this.scrollTop = 1
+    this.scrollBottom = this.rows
     this.pendingWrap = false
     this.lastCellPos = null
     this.savedCursor = null
@@ -104,13 +106,42 @@ export class VirtualScreen {
     this.lastCellPos = null
   }
 
+  _scrollRegionUp(topRow, bottomRow, count = 1) {
+    const topIdx = clampInt(topRow, 1, this.rows) - 1
+    const botIdx = clampInt(bottomRow, 1, this.rows) - 1
+    if (topIdx > botIdx) return
+    const height = botIdx - topIdx + 1
+    const shift = Math.min(Math.max(1, count), height)
+    for (let r = topIdx; r <= botIdx - shift; r += 1) {
+      this.grid[r] = this.grid[r + shift]
+    }
+    for (let r = botIdx - shift + 1; r <= botIdx; r += 1) {
+      this.grid[r] = makeBlankRow(this.columns)
+    }
+    this.lastCellPos = null
+  }
+
+  _scrollRegionDown(topRow, bottomRow, count = 1) {
+    const topIdx = clampInt(topRow, 1, this.rows) - 1
+    const botIdx = clampInt(bottomRow, 1, this.rows) - 1
+    if (topIdx > botIdx) return
+    const height = botIdx - topIdx + 1
+    const shift = Math.min(Math.max(1, count), height)
+    for (let r = botIdx; r >= topIdx + shift; r -= 1) {
+      this.grid[r] = this.grid[r - shift]
+    }
+    for (let r = topIdx; r < topIdx + shift; r += 1) {
+      this.grid[r] = makeBlankRow(this.columns)
+    }
+    this.lastCellPos = null
+  }
+
   _newline() {
     this.lastCellPos = null
-    if (this.cursorRow < this.rows) {
+    if (this.cursorRow === this.scrollBottom) {
+      this._scrollRegionUp(this.scrollTop, this.scrollBottom, 1)
+    } else if (this.cursorRow < this.rows) {
       this.cursorRow += 1
-    } else {
-      this.grid.shift()
-      this.grid.push(makeBlankRow(this.columns))
     }
   }
 
@@ -358,6 +389,8 @@ export class VirtualScreen {
             this._clearAll()
             this.cursorRow = 1
             this.cursorCol = 1
+            this.scrollTop = 1
+            this.scrollBottom = this.rows
             this.pendingWrap = false
             this._resetAttrs()
             this.activeOsc8 = ''
@@ -477,6 +510,48 @@ export class VirtualScreen {
         this._applySgr(body)
         break
       }
+      case 'r': {
+        if (this.rows < 2) {
+          this.scrollTop = 1
+          this.scrollBottom = this.rows
+        } else {
+          const top = clampInt(p0 || 1, 1, this.rows)
+          const bottom = clampInt(p1 || this.rows, 1, this.rows)
+          if (top < bottom) {
+            this.scrollTop = top
+            this.scrollBottom = bottom
+          }
+        }
+        this.cursorRow = 1
+        this.cursorCol = 1
+        this.pendingWrap = false
+        this.lastCellPos = null
+        break
+      }
+      case 'S': {
+        this._scrollRegionUp(this.scrollTop, this.scrollBottom, p0 || 1)
+        this.pendingWrap = false
+        break
+      }
+      case 'T': {
+        this._scrollRegionDown(this.scrollTop, this.scrollBottom, p0 || 1)
+        this.pendingWrap = false
+        break
+      }
+      case 'L': {
+        if (this.cursorRow >= this.scrollTop && this.cursorRow <= this.scrollBottom) {
+          this._scrollRegionDown(this.cursorRow, this.scrollBottom, p0 || 1)
+        }
+        this.pendingWrap = false
+        break
+      }
+      case 'M': {
+        if (this.cursorRow >= this.scrollTop && this.cursorRow <= this.scrollBottom) {
+          this._scrollRegionUp(this.cursorRow, this.scrollBottom, p0 || 1)
+        }
+        this.pendingWrap = false
+        break
+      }
       case 's': {
         this.savedCursor = {
           row: this.cursorRow,
@@ -592,6 +667,8 @@ export class VirtualScreen {
           this._clearAll()
           this.cursorRow = 1
           this.cursorCol = 1
+          this.scrollTop = 1
+          this.scrollBottom = this.rows
           this.pendingWrap = false
           this.savedCursor = null
           this._resetAttrs()
@@ -674,6 +751,8 @@ export class VirtualScreen {
     this.columns = newCols
     this.rows = newRows
     this.grid = nextGrid
+    this.scrollTop = 1
+    this.scrollBottom = newRows
     this.cursorRow = clampInt(this.cursorRow, 1, newRows)
     this.cursorCol = clampInt(this.cursorCol, 1, newCols)
     this.pendingWrap = false

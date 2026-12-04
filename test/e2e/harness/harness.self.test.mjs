@@ -1057,6 +1057,68 @@ test('VirtualScreen regression: chunk-split VS15/VS16 width transitions and 1-co
   assert.ok(visibleWidth(snap.plainRows[0]) <= 1)
 })
 
+test('VirtualScreen DECSTBM (CSI r) and scroll/line ops (CSI S, T, L, M) preserve margins and updateSeq', () => {
+  const vs = new VirtualScreen(20, 6)
+  vs.feed('\x1b[?2026h')
+  for (let r = 1; r <= 6; r += 1) {
+    vs.feed(`\x1b[${r};1HR${r}`)
+  }
+  vs.feed('\x1b[?2026l')
+  assert.equal(vs.getUpdateSeq(), 1)
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', 'R2', 'R3', 'R4', 'R5', 'R6'])
+
+  // Set scroll region [2..5] => moves cursor to (1,1)
+  vs.feed('\x1b[2;5r')
+  assert.equal(vs.scrollTop, 2)
+  assert.equal(vs.scrollBottom, 5)
+  assert.deepEqual(vs.snapshot().cursor, { row: 1, col: 1 })
+
+  // CSI 2 S: scroll up 2 inside [2..5]; R1 and R6 untouched
+  vs.feed('\x1b[?2026h\x1b[2S\x1b[?2026l')
+  assert.equal(vs.getUpdateSeq(), 2)
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', 'R4', 'R5', '', '', 'R6'])
+
+  // CSI 1 T: scroll down 1 inside [2..5]; R1 and R6 untouched
+  vs.feed('\x1b[?2026h\x1b[1T\x1b[?2026l')
+  assert.equal(vs.getUpdateSeq(), 3)
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', '', 'R4', 'R5', '', 'R6'])
+
+  // Fill region cleanly, then test CSI L (Insert Line) and CSI M (Delete Line)
+  vs.feed('\x1b[2;1H\x1b[KA\x1b[3;1H\x1b[KB\x1b[4;1H\x1b[KC\x1b[5;1H\x1b[KD')
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', 'A', 'B', 'C', 'D', 'R6'])
+
+  // Cursor at row 3 (inside [2..5]): CSI 2 L inserts 2 blank lines at row 3
+  vs.feed('\x1b[3;2H\x1b[2L')
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', 'A', '', '', 'B', 'R6'])
+
+  // Cursor at row 3: CSI 2 M deletes 2 lines at row 3
+  vs.feed('\x1b[3;1H\x1b[2M')
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', 'A', 'B', '', '', 'R6'])
+
+  // Cursor outside region (row 1 or row 6): IL and DL are no-ops
+  vs.feed('\x1b[1;1H\x1b[1L\x1b[6;1H\x1b[1M')
+  assert.deepEqual(vs.snapshot().plainRows, ['R1', 'A', 'B', '', '', 'R6'])
+
+  // DECSTBM clamping & invalid region handling: bottom > rows clamps; top >= bottom ignored
+  vs.feed('\x1b[3;99r')
+  assert.equal(vs.scrollTop, 3)
+  assert.equal(vs.scrollBottom, 6)
+  vs.feed('\x1b[5;2r')
+  assert.equal(vs.scrollTop, 3)
+  assert.equal(vs.scrollBottom, 6)
+
+  // CSI r (no params) resets margins to 1..rows and homes cursor; resize also resets margins
+  vs.feed('\x1b[r')
+  assert.equal(vs.scrollTop, 1)
+  assert.equal(vs.scrollBottom, 6)
+  assert.deepEqual(vs.snapshot().cursor, { row: 1, col: 1 })
+
+  vs.feed('\x1b[2;4r')
+  vs.resize(20, 8)
+  assert.equal(vs.scrollTop, 1)
+  assert.equal(vs.scrollBottom, 8)
+})
+
 test('loopback host approval events emit canonical data.id and data.outcome matching view.mjs', async () => {
   const host = await createLoopbackHost()
   try {
