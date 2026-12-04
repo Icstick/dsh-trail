@@ -120,8 +120,17 @@ test('subcommand and argument completions work for /theme, /border, /split, /wor
   assert.equal(completionFor('/theme n')[0].replace, '/theme nord-mist')
 
   assert.deepEqual(texts(completionFor('/border ')), ['on', 'off'])
-  assert.deepEqual(texts(completionFor('/split ')), ['new', 'vertical', 'horizontal'])
+  assert.deepEqual(texts(completionFor('/split ')), ['files', 'git', 'new', 'vertical', 'horizontal'])
   assert.deepEqual(texts(completionFor('/split v')), ['vertical'])
+  assert.deepEqual(texts(completionFor('/split f')), ['files'])
+  assert.equal(applyCompletion('/split ', completionFor('/split ')[0]), '/split files ')
+  assert.deepEqual(texts(completionFor('/split g')), ['git'])
+  assert.equal(applyCompletion('/split ', completionFor('/split ')[1]), '/split git')
+  assert.ok(COMMANDS.some(c => c.name === '/files'))
+  assert.ok(COMMANDS.some(c => c.name === '/git'))
+  assert.ok(NO_ARG_COMMANDS.has('/git'))
+  assert.equal(NO_ARG_COMMANDS.has('/files'), false)
+  assert.equal(applyCompletion('/gi', completionFor('/gi')[0]), '/git')
 
   const wsItems = completionFor('/workspace ', { workspaces: [{ title: 'Alpha', path: 'D:/alpha' }] })
   assert.ok(wsItems.some(i => i.text === 'new') && wsItems.some(i => i.text === '1. Alpha'))

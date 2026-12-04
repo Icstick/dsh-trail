@@ -831,5 +831,29 @@ export async function runViewCommand(text, ctx) {
     redraw(); return true
   }
 
+  if (text === '/files' || text.startsWith('/files ')) {
+    const subpath = text.slice(6).trim()
+    if (typeof ctx.openFilesView === 'function') {
+      ctx.openFilesView(subpath)
+    } else {
+      notifyNote(ctx, '当前视图不支持文件浏览器', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/git' || text.startsWith('/git ')) {
+    const arg = text.slice(4).trim()
+    if (arg) {
+      notifyNote(ctx, '用法：/git（只读面板，不接受参数）', { level: 'warn' })
+      redraw(); return true
+    }
+    if (typeof ctx.openGitView === 'function') {
+      ctx.openGitView()
+    } else {
+      notifyNote(ctx, '当前视图不支持 Git 面板', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
   return false
 }

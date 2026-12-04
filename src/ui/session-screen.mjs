@@ -13,7 +13,7 @@ import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
 import { titleOf, eventText } from '../render/text.mjs'
 import { renderEmptySessionArt, resolveMascotPose } from './ascii-art.mjs'
-import { computeVerticalPaneWidths, DEFAULT_SPLIT_RATIO } from './screen.mjs'
+import { computeVerticalPaneWidths, computeHorizontalPaneHeights, DEFAULT_SPLIT_RATIO } from './screen.mjs'
 import { extractEventCodeBlocks, extractStreamingCodeBlocks } from './cmd-view.mjs'
 
 export function createScreenView(ctx) {
@@ -54,6 +54,9 @@ export function createScreenView(ctx) {
     getMascotMode = null,
     isLocalHost = true,
     getIsLocalHost = null,
+    activePanel = null,
+    getActivePanel = null,
+    getActiveSessionPane = null,
     version = '0.4.0',
     hasPendingFor = null,
   } = ctx
@@ -77,6 +80,14 @@ export function createScreenView(ctx) {
   const isShowBranchOn = () => (typeof getShowBranch === 'function' ? getShowBranch() !== false : showBranch !== false)
   const isShowSparklineOn = () => (typeof getShowSparkline === 'function' ? getShowSparkline() !== false : showSparkline !== false)
   const isLocalHostOn = () => (typeof getIsLocalHost === 'function' ? getIsLocalHost() !== false : isLocalHost !== false)
+  const curActivePanel = () => (typeof getActivePanel === 'function' ? getActivePanel() : (activePanel ?? null))
+  const isToolPane = pane => Boolean(pane && (pane.kind === 'files' || pane.kind === 'git'))
+  const curSessionPane = () => {
+    if (typeof getActiveSessionPane === 'function') return getActiveSessionPane()
+    const cur = panes[ctx.focus()]
+    if (cur && !isToolPane(cur)) return cur
+    return panes.find(p => p && !isToolPane(p)) ?? cur ?? null
+  }
   const fallbackCaches = new WeakMap()
   const fallbackFolded = new WeakMap()
   let lastTitle = null
@@ -109,6 +120,7 @@ export function createScreenView(ctx) {
   }
 
   const paneTitle = pane => {
+    if (isToolPane(pane)) return cleanInline(String(pane?.title ?? ''))
     const t = titleOf(pane?.state)
     return t && t !== '(untitled)' ? t : String(pane?.state?.header?.title ?? '')
   }
@@ -120,16 +132,24 @@ export function createScreenView(ctx) {
     const width = borderOn ? rawWidth - 2 : rawWidth
     const rows = borderOn ? rawRows - 2 : rawRows
     const pal = currentPalette()
+    if (curActivePanel()) {
+      const each = Math.max(1, width)
+      return { each, widths: [each], panel: null, visible: [] }
+    }
     const visible = ctx.split() ? panes : [panes[ctx.focus()]].filter(Boolean)
+    const statusPane = curSessionPane()
+    const statusState = ctx.state() ?? statusPane?.state ?? null
+    const statusExtra = ctx.extra() ?? statusPane?.extra ?? null
     const rawMascot = curMascotMode()
     const mascotPose = (artPackOf(pal) === 'atelier' ? isAsciiArtOn() : rawMascot !== 'idle')
-      ? resolveMascotPose({ mode: rawMascot, running: Boolean(ctx.extra?.()?.running) })
+      ? resolveMascotPose({ mode: rawMascot, running: Boolean(statusExtra?.running) })
       : null
     // The side panel only earns its space when there is one pane and a wide
     // terminal; splitting already spends the width on a second transcript.
     const topBarRows = curStatusBarLayout() === 'B' ? 2 : 1
-    const panel = visible.length === 1
-      ? sidePanel(ctx.state(), ctx.extra(), width, {
+    const singleSession = visible.length === 1 && !isToolPane(visible[0])
+    const panel = singleSession && statusState
+      ? sidePanel(statusState, statusExtra, width, {
         palette: pal,
         sidepanelWorkState,
         maxRows: Math.max(4, rows - topBarRows - 2),
@@ -181,7 +201,8 @@ export function createScreenView(ctx) {
   ])
 
   const hasContent = pane => {
-    const events = pane?.state?.events ?? []
+    if (!pane?.state) return false
+    const events = pane.state.events ?? []
     if (events.some(event =>
       CONTENT_EVENT_TYPES.has(event?.type) ||
       ((event?.type === 'user/message' || event?.type === 'agent/inbox/spliced') && classifyInboxOrUserEvent(event) === 'user')
@@ -239,10 +260,122 @@ export function createScreenView(ctx) {
       ? layers.entries({ width: columns, maxRows, palette: pal, panes, split: ctx.split() })
       : undefined
     const bodyPal = (layerEntries ?? []).some(entry => entry.modal) ? dimPalette(pal) : null
+    const layerInput = layerEntries ?? layers.lines()
+    const layerRowsCount = typeof screen.layerRows === 'function'
+      ? screen.layerRows(layerInput, columns, contentRows, baseChrome, inputExtra).length
+      : (Array.isArray(layerInput) ? layerInput.length : 0)
+    const totalBodyRows = Math.max(1, contentRows - baseChrome - layerRowsCount - inputExtra)
+
+    const statusPane = curSessionPane()
+    const emptyFallbackState = { header: {}, projections: {}, events: [], streaming: new Map() }
+    const statusState = ctx.state() ?? statusPane?.state ?? emptyFallbackState
+    const statusExtra = ctx.extra() ?? statusPane?.extra ?? {}
+    const topBarLines = renderTopStatusBar(statusState, statusExtra, columns, {
+      layout: layoutMode,
+      palette: pal,
+      sessionId: statusPane?.sessionId,
+      showSessionId: isShowSessionIdOn(),
+      showBranch: isShowBranchOn(),
+      showSparkline: isShowSparklineOn(),
+      isLocalHost: isLocalHostOn(),
+      now,
+    })
+    const divider = renderBottomDivider(statusState, statusExtra, columns, {
+      layout: layoutMode,
+      palette: pal,
+      showSparkline: isShowSparklineOn(),
+      ui,
+      keymap,
+      now,
+    })
+    const ruleRight = (toastLine && prefixHintText) ? prefixHintText : divider.ruleRight
+    const cursorVal = typeof cursor === 'function' ? cursor() : (cursor ?? ui.cursor)
+    const promptStr = ui.editing ? '\u270e ' : ui.steer ? '\u21e2 ' : '\u276f '
+    const placeholderStr = (!ui.editing && !ui.steer) ? '输入消息 · @ 文件 · / 命令 · Tab 补全' : ''
+
+    const panelObj = curActivePanel()
+    if (panelObj) {
+      const panelRes = typeof panelObj.renderLines === 'function'
+        ? panelObj.renderLines(columns, bodyPal ?? pal, { height: totalBodyRows, focused: true })
+        : { lines: [], scroll: 0 }
+      const panelLines = Array.isArray(panelRes)
+        ? panelRes
+        : (Array.isArray(panelRes?.lines) ? panelRes.lines : [])
+      const running = Boolean(statusExtra?.running)
+      const anyRunning = running || panes.some(pane => Boolean(pane?.extra?.running))
+      screen.setProgress?.(anyRunning ? 3 : 0)
+      const fTitle = cleanInline(String(panelObj.title ?? panelRes?.title ?? '')) || paneTitle(statusPane)
+      const nextTitle = 'dsh-trail' + (fTitle ? ' \u00b7 ' + (running ? '\u27f3 ' : '') + fTitle : '')
+      if (nextTitle !== lastTitle) {
+        lastTitle = nextTitle
+        screen.setTitle?.(nextTitle)
+      }
+      screen.scrollFromBottom = 0
+      screen.draw(panelLines, {
+        align: 'top',
+        transientTail: 0,
+        turnLines: [],
+        side: null,
+        outerBorder: borderOn,
+        outerTitle: 'dsh-trail',
+        outerBadge: 'dsh-trail v' + version,
+        topBarLines,
+        input: ui.input,
+        cursor: cursorVal,
+        prompt: promptStr,
+        placeholder: placeholderStr,
+        ruleLabel: divider.ruleLabel,
+        ruleRight,
+        ruleLabelRole: divider.ruleLabelRole,
+        composing: ui.steer,
+        toast: effectiveToast,
+        palette: pal,
+        theme: activeTheme,
+        capability: currentCap(),
+        modalDim: Boolean(bodyPal),
+        ...(layerEntries ? { layerEntries } : { layerLines: layers.lines() }),
+      })
+      return
+    }
+
+    const horizHeights = (visible.length > 1 && ctx.orientation() === 'horizontal')
+      ? computeHorizontalPaneHeights(totalBodyRows, visible.length, ratio)
+      : null
 
     const rendered = visible.map((pane, idx) => {
       const paneWidth = wrapWidthFor(idx, widths, visible, each)
       const isFocused = pane === panes[focus]
+      if (isToolPane(pane)) {
+        let paneBodyRows = totalBodyRows
+        if (visible.length > 1) {
+          if (horizHeights) {
+            const h = horizHeights[idx] ?? totalBodyRows
+            paneBodyRows = h >= 2 ? h - 1 : h
+          } else {
+            paneBodyRows = totalBodyRows >= 2 ? totalBodyRows - 1 : totalBodyRows
+          }
+        }
+        const res = typeof pane.renderLines === 'function'
+          ? pane.renderLines(paneWidth, bodyPal ?? pal, { height: paneBodyRows, focused: isFocused })
+          : { lines: [], scroll: 0 }
+        const rawLines = Array.isArray(res) ? res : (Array.isArray(res?.lines) ? res.lines : [])
+        const lines = rawLines.length < paneBodyRows
+          ? [...rawLines, ...Array.from({ length: paneBodyRows - rawLines.length }, () => '')]
+          : rawLines.slice(0, paneBodyRows)
+        return {
+          id: pane.id,
+          sessionId: pane.sessionId ?? null,
+          title: paneTitle(pane),
+          running: false,
+          spin: undefined,
+          elapsedMs: null,
+          hasPending: false,
+          lines,
+          turnLines: [],
+          scroll: 0,
+          transientTail: 0,
+        }
+      }
       const content = hasContent(pane)
       let lines = []
       let transientTail = 0
@@ -303,29 +436,8 @@ export function createScreenView(ctx) {
     })
 
     const focusedPane = panes[focus]
-    const topBarLines = renderTopStatusBar(ctx.state(), ctx.extra(), columns, {
-      layout: layoutMode,
-      palette: pal,
-      sessionId: focusedPane?.sessionId,
-      showSessionId: isShowSessionIdOn(),
-      showBranch: isShowBranchOn(),
-      showSparkline: isShowSparklineOn(),
-      isLocalHost: isLocalHostOn(),
-      now,
-    })
-    const divider = renderBottomDivider(ctx.state(), ctx.extra(), columns, {
-      layout: layoutMode,
-      palette: pal,
-      showSparkline: isShowSparklineOn(),
-      ui,
-      keymap,
-      now,
-    })
-    const ruleRight = (toastLine && prefixHintText) ? prefixHintText : divider.ruleRight
-
-    const cursorVal = typeof cursor === 'function' ? cursor() : (cursor ?? ui.cursor)
-    const fTitle = paneTitle(focusedPane)
-    const running = Boolean(focusedPane?.extra?.running)
+    const fTitle = paneTitle(focusedPane) || paneTitle(statusPane)
+    const running = Boolean(focusedPane?.extra?.running ?? statusExtra?.running)
     const anyRunning = running || panes.some(pane => Boolean(pane?.extra?.running))
     // Tell the terminal itself, not just the status line: one spinner in the tab
     // beats a caption nobody looks at while a long turn runs.
@@ -354,8 +466,8 @@ export function createScreenView(ctx) {
       topBarLines,
       input: ui.input,
       cursor: cursorVal,
-      prompt: ui.editing ? '\u270e ' : ui.steer ? '\u21e2 ' : '\u276f ',
-      placeholder: (!ui.editing && !ui.steer) ? '输入消息 · @ 文件 · / 命令 · Tab 补全' : '',
+      prompt: promptStr,
+      placeholder: placeholderStr,
       ruleLabel: divider.ruleLabel,
       ruleRight,
       ruleLabelRole: divider.ruleLabelRole,
@@ -380,7 +492,7 @@ export function createScreenView(ctx) {
   /** Units of the focused pane that drew something, with the width they drew at. */
   const visibleUnits = () => {
     const pane = panes[ctx.focus()]
-    if (!pane) return { pane: null, each: 20, units: [] }
+    if (!pane || !pane.state || isToolPane(pane)) return { pane: null, each: 20, units: [] }
     const { each, widths, visible } = bodyWidth()
     const visibleIdx = visible.indexOf(pane)
     const wrapW = wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
@@ -402,7 +514,7 @@ export function createScreenView(ctx) {
   /** Put unit `index` at the top of the viewport. */
   const scrollToUnit = (units, index, wrapWidth = null) => {
     const pane = panes[ctx.focus()]
-    if (!pane) return false
+    if (!pane || !pane.state || isToolPane(pane)) return false
     const { each, widths, visible } = bodyWidth()
     const visibleIdx = visible.indexOf(pane)
     const wrapW = wrapWidth ?? wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
@@ -445,8 +557,9 @@ export function createScreenView(ctx) {
   }
 
   const jumpToSeq = seq => {
-    const pane = panes[ctx.focus()]
-    if (!pane) return false
+    const focused = panes[ctx.focus()]
+    const pane = (focused && focused.state && !isToolPane(focused)) ? focused : curSessionPane()
+    if (!pane || !pane.state) return false
     const { each, widths, visible } = bodyWidth()
     const visibleIdx = visible.indexOf(pane)
     const wrapW = wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)

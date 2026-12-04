@@ -1625,3 +1625,151 @@ test('openSession forwards top-level artPack option even without config.artPack'
   input.emit('data', '\u0004')
   await done
 })
+
+test('openSession supports /files fullscreen, dir navigation, i mention insertion, s promote to split, /split git, and remote browse-only mode', async () => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'dsh-sv-panels-'))
+  try {
+    mkdirSync(join(repoDir, 'nested', 'deep'), { recursive: true })
+    writeFileSync(join(repoDir, 'nested', 'deep', 'sample.js'), 'export const x = 42\n', 'utf8')
+
+    // 1. Local workspace: /files -> navigate -> i insert @mention -> /files -> s promote to split -> /split git -> Ctrl+B x
+    {
+      const { stream, input } = createFakeTty(110, 30)
+      const mocks = baseMocks({
+        rpcHandler: async method => {
+          if (method === 'session/state') return { queue: [] }
+          return {}
+        },
+      })
+      const followWithCwd = async function* (opts) {
+        yield {
+          type: 'snapshot',
+          header: { id: opts.sessionId, title: '面板集成', cwd: repoDir },
+          cursor: 0,
+          hasMore: false,
+          records: [],
+        }
+        await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+      }
+
+      const done = openSession({
+        sessionId: 'session-panels',
+        BASE: 'http://127.0.0.1:3080',
+        cookie: 'c=1',
+        rpc: mocks.rpc,
+        config: { colorMode: 'none' },
+        followSession: followWithCwd,
+        openStream: mocks.openStream,
+        isLocalHost: true,
+        stream,
+        input,
+      })
+      await flush()
+
+      // Seed composer draft, then run /files? No, submit clears input; test draft preservation via split + Ctrl+B w!
+      input.emit('data', '/files\r')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('文件浏览'))
+      assert.ok(stripAnsi(stream.text).includes('nested/'))
+
+      // Drill into nested -> deep -> sample.js -> insert @mention
+      input.emit('data', '\r') // into nested
+      await flush()
+      input.emit('data', '\r') // into deep
+      await flush()
+      input.emit('data', '\r') // open sample.js preview
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('export const x = 42'))
+
+      stream.clear()
+      input.emit('data', 'i')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('@nested/deep/sample.js'))
+
+      // Open /files again, press s to promote to split
+      stream.clear()
+      input.emit('data', '\u0015/files\r')
+      await flush()
+      stream.clear()
+      input.emit('data', 's')
+      await flush()
+      const afterPromote = stripAnsi(stream.text)
+      assert.ok(afterPromote.includes(' \u2502 '), 'promoted to vertical split')
+      assert.ok(afterPromote.includes('文件浏览'))
+
+      // Switch focus back to session pane (Ctrl+B w), type draft, switch to files pane, press i
+      input.emit('data', '\u0002w')
+      await flush()
+      input.emit('data', 'check')
+      await flush()
+      input.emit('data', '\u0002w')
+      await flush()
+      stream.clear()
+      input.emit('data', 'i')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('check @nested/'))
+
+      // /split git replaces the tool pane with Git pane; Ctrl+B x closes it cleanly
+      stream.clear()
+      input.emit('data', '\u0015/split git\r')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('Git'))
+      input.emit('data', '\u0002x')
+      await flush()
+
+      input.emit('data', '\u0004')
+      await done
+    }
+
+    // 2. Remote host (isLocalHost: false): /files shows browse-only, /git shows unavailable without crashing
+    {
+      const { stream, input } = createFakeTty(100, 28)
+      const mocks = baseMocks({
+        rpcHandler: async method => {
+          if (method === 'fileReferences/list') {
+            return [{ path: 'src/remote.mjs', kind: 'file' }]
+          }
+          return {}
+        },
+      })
+      const done = openSession({
+        sessionId: 'session-remote',
+        BASE: 'https://remote.example.com:3080',
+        cookie: 'c=1',
+        rpc: mocks.rpc,
+        config: { colorMode: 'none' },
+        followSession: mocks.followSession,
+        openStream: mocks.openStream,
+        isLocalHost: false,
+        stream,
+        input,
+      })
+      await flush()
+
+      input.emit('data', '/files\r')
+      await flush()
+      const remoteFilesPlain = stripAnsi(stream.text)
+      assert.ok(remoteFilesPlain.includes('远端（只列不读）'))
+      assert.ok(remoteFilesPlain.includes('src/remote.mjs'))
+
+      // Enter refuses read with toast
+      stream.clear()
+      input.emit('data', '\r')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('无法读取文件内容'))
+
+      // Esc closes /files, then /git shows remote unavailable cleanly
+      input.emit('data', '\u001b')
+      await flush()
+      stream.clear()
+      input.emit('data', '/git\r')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('远端（只读不可用）'))
+
+      input.emit('data', '\u0004')
+      await done
+    }
+  } finally {
+    try { rmSync(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) } catch {}
+  }
+})

@@ -54,6 +54,7 @@ export function createPane({
   let lastProjectionsAt = null
   let projectionsTimer = null
   const pane = {
+    kind: 'session',
     sessionId,
     state: createSessionState({ now: clock }),
     extra: initialExtra(),
@@ -294,6 +295,7 @@ export function createPane({
   }
 
   return {
+    kind: 'session',
     get sessionId() { return pane.sessionId },
     get state() { return pane.state },
     get extra() { return pane.extra },

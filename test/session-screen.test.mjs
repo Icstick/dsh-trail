@@ -1006,3 +1006,90 @@ test('narrow vertical and horizontal split-panes (< 20 cols per pane) align wrap
   assert.equal(hNarrow.each, screen.layoutMetrics.cellWidth)
   assert.equal(hNarrow.each, 20)
 })
+
+test('createScreenView renders fullscreen activePanel and split tool panes safely with null state/sessionId', () => {
+  const sessionPane = makePane('session-main', { title: '主会话' })
+  const toolPane = {
+    kind: 'files',
+    id: 'files-1',
+    sessionId: null,
+    state: null,
+    extra: { connected: true, running: false, note: '' },
+    scroll: 0,
+    get title() { return '文件浏览 · ./src' },
+    renderLines(width, pal, { height, focused }) {
+      return {
+        lines: [
+          `HEADER w=${width} h=${height} f=${focused}`,
+          '▸ alpha.mjs',
+          '  beta.mjs',
+        ],
+        scroll: 0,
+      }
+    },
+  }
+
+  let activePanel = {
+    kind: 'git',
+    id: 'git-fs',
+    sessionId: null,
+    state: null,
+    extra: { connected: true, running: false, note: '' },
+    scroll: 0,
+    title: 'Git · main',
+    renderLines(width, pal, { height, focused }) {
+      return {
+        lines: [
+          `[状态] [提交]  main (w=${width},h=${height},f=${focused})`,
+          '  M  src/app.mjs',
+        ],
+        scroll: 0,
+      }
+    },
+  }
+
+  const stream = fakeStream(100, 22)
+  const screen = new Screen(stream)
+  let curFocus = 0
+  let curSplit = false
+  const panes = [sessionPane]
+  const view = createScreenView({
+    screen,
+    keymap: createKeymap(),
+    details: createDetails(),
+    theme: createTheme('midnight', { capability: 'none' }),
+    capability: 'none',
+    panes,
+    layers: createLayers(),
+    ui: { input: '', cursor: 0, folded: new Set(), anchor: null },
+    getActivePanel: () => activePanel,
+    getActiveSessionPane: () => sessionPane,
+    focus: () => curFocus,
+    split: () => curSplit,
+    orientation: () => 'vertical',
+    prefix: () => false,
+    state: () => sessionPane.state,
+    extra: () => sessionPane.extra,
+  })
+
+  // 1. Fullscreen activePanel renders top-aligned with session top bar
+  view.draw()
+  const fsPlain = stripAnsi(stream.text)
+  assert.ok(fsPlain.includes('[状态] [提交]  main'))
+  assert.ok(fsPlain.includes('M  src/app.mjs'))
+  assert.ok(fsPlain.includes('主会话'))
+
+  // 2. Split view with focused tool pane (state: null, sessionId: null)
+  activePanel = null
+  panes.push(toolPane)
+  curSplit = true
+  curFocus = 1
+  stream.clear()
+  view.draw()
+  const splitPlain = stripAnsi(stream.text)
+  assert.ok(splitPlain.includes('文件浏览 · ./src [焦点]'))
+  assert.ok(splitPlain.includes('▸ alpha.mjs'))
+  assert.equal(view.moveAnchor(-1), null)
+  assert.equal(view.cycleCodeBlock(1), null)
+  assert.equal(view.jumpToSeq(1), false)
+})

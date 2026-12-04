@@ -39,6 +39,9 @@ import { createPromptHistory } from './prompt-history.mjs'
 import { createCompletionLayer } from './completion-layer.mjs'
 import { createSplitController } from './session-split.mjs'
 import { createFrameScheduler } from './frame-scheduler.mjs'
+import { createFilePane } from './file-pane.mjs'
+import { createGitPane } from './git-pane.mjs'
+import { copyWithFallback } from './clipboard.mjs'
 
 export async function openSession({
   sessionId,
@@ -164,7 +167,7 @@ export async function openSession({
       },
       onTrim: trimmed => evictUnitCacheSeqs(cache, trimmed),
       measureAddedRows: ({ added, state: paneState }) => {
-        if (!screenView || added <= 0) return added
+        if (!screenView || added <= 0 || !paneState) return added
         const { each } = screenView.bodyWidth()
         const units = buildUnits(paneState, {
           width: each,
@@ -205,8 +208,17 @@ export async function openSession({
   mruTimestamps.set(sessionId, Date.now())
   if (secondId) mruTimestamps.set(secondId, Date.now())
   let prefix = false
+  const isSessionPane = p => Boolean(p) && (p.kind === undefined || p.kind === 'session')
+  let lastSessionPane = panes[0]
+  const activeSessionPane = () => {
+    const cur = panes[focus]
+    if (isSessionPane(cur)) return cur
+    if (lastSessionPane && panes.includes(lastSessionPane) && isSessionPane(lastSessionPane)) return lastSessionPane
+    return panes.find(isSessionPane) ?? panes[0] ?? null
+  }
   let state = panes[0].state
   let extra = panes[0].extra
+  let activePanel = null
 
   let fallbackFolded = new Set()
   const ui = {
@@ -278,6 +290,29 @@ export async function openSession({
    * the old one would keep feeding the status bar the previous Session's numbers.
    */
   const openInPane = pane => nextSessionId => {
+    if (!pane) return
+    if (!isSessionPane(pane)) {
+      const idx = panes.indexOf(pane)
+      if (idx < 0) return
+      if (nextSessionId) mruTimestamps.set(nextSessionId, Date.now())
+      toast.clearForPane(idx)
+      try { pane.stop?.() } catch {}
+      const nextPane = createPaneFor(nextSessionId)
+      panes[idx] = nextPane
+      nextPane.start()
+      if (focus === idx) {
+        lastSessionPane = nextPane
+        state = nextPane.state
+        extra = nextPane.extra
+        ui.anchor = null
+        ui.selectedCodeBlock = null
+      }
+      if (ui.search && activeSessionPane()?.sessionId !== ui.search.sessionId) {
+        ui.search = null
+      }
+      requestUrgentRedraw()
+      return
+    }
     const prevId = pane.sessionId
     if (nextSessionId) mruTimestamps.set(nextSessionId, Date.now())
     paneCaches.get(pane)?.clear()
@@ -288,7 +323,8 @@ export async function openSession({
     if (panes[focus] === pane || ui.search?.sessionId === prevId) {
       ui.search = null
     }
-    if (panes[focus] === pane) {
+    if (panes[focus] === pane || activeSessionPane() === pane) {
+      lastSessionPane = pane
       ui.anchor = null
       ui.selectedCodeBlock = null
       state = pane.state
@@ -296,17 +332,26 @@ export async function openSession({
     }
   }
 
-  const setFocus = index => {
+  const setFocus = (index, { preserveInput = false } = {}) => {
     const prevFocus = focus
+    const prevPane = panes[prevFocus]
     focus = index
-    state = panes[focus].state
-    extra = panes[focus].extra
-    if (panes[focus]?.sessionId) mruTimestamps.set(panes[focus].sessionId, Date.now())
-    ui.input = ''
-    ui.cursor = 0
-    if (prevFocus !== index) ui.anchor = null
-    ui.selectedCodeBlock = null
-    if (ui.search && panes[index]?.sessionId !== ui.search.sessionId) {
+    const nextPane = panes[focus]
+    const sp = activeSessionPane()
+    if (isSessionPane(nextPane)) lastSessionPane = nextPane
+    state = sp?.state ?? null
+    extra = sp?.extra ?? null
+    if (sp?.sessionId) mruTimestamps.set(sp.sessionId, Date.now())
+    const switchedSession = isSessionPane(prevPane) && isSessionPane(nextPane) && prevPane !== nextPane
+    if (!preserveInput && switchedSession) {
+      ui.input = ''
+      ui.cursor = 0
+    }
+    if (switchedSession) {
+      ui.anchor = null
+      ui.selectedCodeBlock = null
+    }
+    if (ui.search && sp?.sessionId !== ui.search.sessionId) {
       ui.search = null
     }
     if (prevFocus !== index) toast.clearForPane(prevFocus)
@@ -323,7 +368,24 @@ export async function openSession({
     onChange: () => requestRedraw({ urgent: false }),
   })
 
-  const { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher } = createSplitController({
+  const syncFocusedRefs = () => {
+    const prevSession = lastSessionPane
+    const prevSessionId = prevSession?.sessionId
+    const nextSession = activeSessionPane()
+    if (nextSession && isSessionPane(nextSession)) lastSessionPane = nextSession
+    state = nextSession?.state ?? null
+    extra = nextSession?.extra ?? null
+    const nextSessionId = nextSession?.sessionId
+    if (prevSession !== nextSession || prevSessionId !== nextSessionId) {
+      ui.anchor = null
+      ui.selectedCodeBlock = null
+    }
+    if (ui.search && nextSessionId !== ui.search.sessionId) {
+      ui.search = null
+    }
+  }
+
+  const { openSplit, openToolSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher } = createSplitController({
     panes,
     rpc,
     ui,
@@ -334,26 +396,13 @@ export async function openSession({
     setFocus,
     setOrientation: value => { orientation = value },
     setSplit: value => { split = value },
-    syncFocusedRefs: () => {
-      const prevPane = panes.find(p => p.state === state)
-      const prevSessionId = prevPane?.sessionId
-      state = panes[focus].state
-      extra = panes[focus].extra
-      const nextPane = panes[focus]
-      const nextSessionId = nextPane?.sessionId
-      if (prevPane !== nextPane || prevSessionId !== nextSessionId) {
-        ui.anchor = null
-        ui.selectedCodeBlock = null
-      }
-      if (ui.search && nextSessionId !== ui.search.sessionId) {
-        ui.search = null
-      }
-    },
+    syncFocusedRefs,
     isFinished: () => finished,
     createPaneFor,
     openInPane,
     requestRedraw: requestUrgentRedraw,
     getMruTimestamp: id => mruTimestamps.get(id) ?? 0,
+    activeSessionPane,
   })
 
   const promptHistory = createPromptHistory()
@@ -516,8 +565,130 @@ export async function openSession({
     return true
   }
 
+  const panelCwd = () => activeSessionPane()?.state?.header?.cwd || process.cwd()
+
+  const closePanelInstance = panel => {
+    if (!panel) return
+    if (activePanel === panel) {
+      try { activePanel.stop?.() } catch {}
+      activePanel = null
+      requestUrgentRedraw()
+      return
+    }
+    const idx = panes.indexOf(panel)
+    if (idx >= 0 && panes.length > 1) {
+      panes.splice(idx, 1)
+      try { panel.stop?.() } catch {}
+      toast.clearForPane(idx)
+      focus = Math.min(focus, panes.length - 1)
+      syncFocusedRefs()
+      if (panes.length === 1) split = false
+      requestUrgentRedraw()
+    }
+  }
+
+  const promotePanelToSplit = panel => {
+    if (!panel || activePanel !== panel) return
+    activePanel = null
+    openToolSplit(panel)
+  }
+
+  const insertMentionIntoComposer = mention => {
+    const token = String(mention ?? '')
+    if (!token) return
+    if (activePanel) {
+      try { activePanel.stop?.() } catch {}
+      activePanel = null
+    }
+    if (!isSessionPane(panes[focus])) {
+      const sp = activeSessionPane()
+      const targetIdx = sp ? panes.indexOf(sp) : -1
+      if (targetIdx >= 0 && targetIdx !== focus) {
+        setFocus(targetIdx, { preserveInput: true })
+      }
+    }
+    const existing = String(ui.input ?? '')
+    const needsSpace = existing.length > 0 && !/[\s\n]$/u.test(existing)
+    const next = existing + (needsSpace ? ' ' : '') + token
+    ui.input = next
+    ui.cursor = next.length
+    ui.completions = []
+    ui.completionIndex = 0
+    requestUrgentRedraw()
+  }
+
+  const makeFilePane = (subpath = '') => {
+    const p = createFilePane({
+      cwd: panelCwd(),
+      isLocal: resolvedIsLocalHost,
+      rpc,
+      sessionId: activeSessionPane()?.sessionId ?? null,
+      initialPath: subpath,
+      onUpdate: () => requestUrgentRedraw(),
+      onInsertMention: mention => insertMentionIntoComposer(mention),
+      onCopy: text => {
+        const res = copyWithFallback(text, { stream })
+        toast.show(
+          res.ok ? ('已复制路径: ' + clipFlat(text, 40)) : ('复制路径: ' + clipFlat(text, 40)),
+          { level: res.ok ? 'info' : 'warn', paneIndex: focus },
+        )
+      },
+      onPromoteSplit: () => promotePanelToSplit(p),
+      onClose: () => closePanelInstance(p),
+      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: focus }),
+    })
+    return p
+  }
+
+  const makeGitPane = () => {
+    const p = createGitPane({
+      cwd: panelCwd(),
+      isLocal: resolvedIsLocalHost,
+      onUpdate: () => requestUrgentRedraw(),
+      onCopy: text => { copyWithFallback(text, { stream }) },
+      onPromoteSplit: () => promotePanelToSplit(p),
+      onClose: () => closePanelInstance(p),
+      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: focus }),
+    })
+    return p
+  }
+
+  const openFilesView = (subpath = '') => {
+    try { activePanel?.stop?.() } catch {}
+    activePanel = makeFilePane(subpath)
+    activePanel.start()
+    requestUrgentRedraw()
+  }
+
+  const openGitView = () => {
+    try { activePanel?.stop?.() } catch {}
+    activePanel = makeGitPane()
+    activePanel.start()
+    requestUrgentRedraw()
+  }
+
+  const openFilesSplit = (subpath = '') => {
+    if (activePanel) {
+      try { activePanel.stop?.() } catch {}
+      activePanel = null
+    }
+    openToolSplit(makeFilePane(subpath))
+  }
+
+  const openGitSplit = () => {
+    if (activePanel) {
+      try { activePanel.stop?.() } catch {}
+      activePanel = null
+    }
+    openToolSplit(makeGitPane())
+  }
+
   const layout = {
     panes,
+    get activePanel() { return activePanel },
+    getActivePanel: () => activePanel,
+    activeSessionPane,
+    syncFocusedRefs,
     get prefix() { return prefix },
     set prefix(value) { prefix = value },
     get split() { return split },
@@ -534,6 +705,7 @@ export async function openSession({
     set extra(value) { extra = value },
     setFocus,
     openSplit,
+    openToolSplit,
     openSplitPicker,
     openSplitNew,
     openRecentSwitcher,
@@ -581,6 +753,8 @@ export async function openSession({
     getShowSparkline: () => currentShowSparkline,
     isLocalHost: resolvedIsLocalHost,
     getIsLocalHost: () => resolvedIsLocalHost,
+    getActivePanel: () => activePanel,
+    getActiveSessionPane: activeSessionPane,
     getMascotMode: () => mascotMode,
     splitRatio: () => splitRatio,
     hasPendingFor: sid => {
@@ -677,6 +851,8 @@ export async function openSession({
     finished = true
     stopAnimation()
     scheduler.dispose()
+    try { activePanel?.stop?.() } catch {}
+    activePanel = null
     if (restored) return
     restored = true
     screen.onResize = null
@@ -730,6 +906,11 @@ export async function openSession({
     jumpToSeq: screenView.jumpToSeq,
     jumpSearch: screenView.jumpSearch,
     openInPane: pane => nextId => openInPane(pane)(nextId),
+    activeSessionPane,
+    openFilesView,
+    openGitView,
+    openFilesSplit,
+    openGitSplit,
     get focus() { return focus },
     get state() { return state },
     get extra() { return extra },
@@ -739,7 +920,7 @@ export async function openSession({
 
   const completions = createCompletions(ui, {
     rpc,
-    getSessionId: () => panes[focus]?.sessionId,
+    getSessionId: () => activeSessionPane()?.sessionId,
     getCwd: () => state?.header?.cwd,
     getWorkspaces: () => workspaces?.state?.items,
     onUpdate: requestUrgentRedraw,
@@ -798,13 +979,40 @@ export async function openSession({
   input.resume?.()
   input.setEncoding?.('utf8')
 
-  const { scrollBy } = createScrolling({
+  const { scrollBy: sessionScrollBy } = createScrolling({
     panes,
     screen,
     getFocus: () => focus,
     isSplit: () => split,
     redraw,
   })
+  const scrollBy = (lines, targetIndex = null) => {
+    if (activePanel) {
+      if (activePanel.kind === 'git') {
+        const steps = Math.max(1, Math.min(5, Math.abs(Math.trunc(lines))))
+        const key = lines > 0 ? '\u001b[A' : '\u001b[B'
+        for (let i = 0; i < steps; i += 1) activePanel.handleKey(key, key)
+      } else {
+        activePanel.scroll = Math.max(0, (activePanel.scroll ?? 0) - lines)
+      }
+      redraw()
+      return
+    }
+    const idx = (typeof targetIndex === 'number' && panes[targetIndex]) ? targetIndex : focus
+    const target = panes[idx]
+    if (target && !isSessionPane(target)) {
+      if (target.kind === 'git') {
+        const steps = Math.max(1, Math.min(5, Math.abs(Math.trunc(lines))))
+        const key = lines > 0 ? '\u001b[A' : '\u001b[B'
+        for (let i = 0; i < steps; i += 1) target.handleKey(key, key)
+      } else {
+        target.scroll = Math.max(0, (target.scroll ?? 0) - lines)
+      }
+      redraw()
+      return
+    }
+    sessionScrollBy(lines, targetIndex)
+  }
 
   // Anything typed while the background query was in flight belongs to the user.
   if (replayedInput) {
@@ -873,8 +1081,10 @@ export async function openSession({
     try { detachKeys?.() } catch {}
     try { eventsHandle?.abort?.() } catch {}
     try { workspaces?.stop?.() } catch {}
+    try { activePanel?.stop?.() } catch {}
+    activePanel = null
     for (const pane of panes) {
-      try { pane.stop() } catch {}
+      try { pane.stop?.() } catch {}
     }
     toast.dispose()
     scheduler.dispose()

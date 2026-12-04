@@ -701,3 +701,103 @@ test('collapsing active streaming thinking with Ctrl+O or toggleThinkingFold sta
   assert.doesNotMatch(stripAnsi(afterKeyUnits[0].lines.join('\n')), /key 2/)
   detach()
 })
+
+test('tool pane and activePanel key routing: prefix, quit, and modal layers take priority, unhandled keys delegate to handleKey, and Ctrl+B x stops non-session pane', () => {
+  const input = new EventEmitter()
+  input.setEncoding = () => {}
+  input.resume = () => {}
+  input.pause = () => {}
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null }
+  const panelKeys = []
+  let panelStopped = 0
+  let activePanel = {
+    kind: 'files',
+    handleKey(norm, raw) {
+      panelKeys.push([norm, raw])
+      return norm === 'j' || norm === 'q'
+    },
+  }
+  const sessionPane = { kind: 'session', sessionId: 's0', state: { id: 's0' }, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
+  const toolPane = {
+    kind: 'git',
+    sessionId: null,
+    state: null,
+    extra: { note: '', connected: true, running: false },
+    scroll: 0,
+    stop() { panelStopped += 1 },
+    handleKey(norm, raw) {
+      panelKeys.push(['split', norm, raw])
+      return norm === '\t' || norm === 'j'
+    },
+  }
+  let focus = 0
+  let prefix = false
+  let split = true
+  let exits = 0
+  let urgentRedraws = 0
+  const layout = {
+    panes: [sessionPane, toolPane],
+    getActivePanel: () => activePanel,
+    activeSessionPane: () => sessionPane,
+    get prefix() { return prefix }, set prefix(v) { prefix = v },
+    get focus() { return focus }, set focus(v) { focus = v },
+    get split() { return split }, set split(v) { split = v },
+    get orientation() { return 'vertical' }, set orientation(v) {},
+    state: sessionPane.state,
+    extra: sessionPane.extra,
+    setFocus(idx) { focus = idx },
+  }
+  const keymap = createKeymap()
+  const layers = createLayers()
+  const details = createDetails()
+  const bottom = createBottom({ layers, keymap, state: ui })
+  const pending = createPending()
+  const settled = []
+  layers.push(createPendingLayer({ pending, ui, settlePending: o => settled.push(o) }))
+  layers.push(createListLayer(ui))
+
+  const detach = attachKeys({
+    layout, ui, layers, details, bottom, config: {}, keymap,
+    refreshCompletions: () => {},
+    redraw: () => {},
+    requestRedraw: opts => { if (opts?.urgent) urgentRedraws += 1 },
+    noteTimer: () => {}, restore: () => {}, onExit: () => { exits += 1 },
+    submit: async () => {}, cancel: async () => {}, scrollBy: () => {}, moveAnchor: () => null,
+  }, input)
+
+  // Modal pending takes priority over activePanel
+  pending.add({ type: 'waterfall', eventId: 'ev-p', agentId: 's0', event: 'approval/request', request: { toolName: 'bash', reason: 'ok' } })
+  input.emit('data', 'y')
+  assert.deepEqual(settled, [{ kind: 'result', value: 'allowed-once' }])
+  assert.equal(panelKeys.length, 0)
+  pending.remove('ev-p')
+
+  // activePanel handles j & q with urgent redraw
+  input.emit('data', 'j')
+  input.emit('data', 'q')
+  assert.deepEqual(panelKeys, [['j', 'j'], ['q', 'q']])
+  assert.equal(urgentRedraws, 2)
+
+  // Clear activePanel and switch focus via Ctrl+B w to split git pane
+  activePanel = null
+  input.emit('data', '\u0002w')
+  assert.equal(focus, 1)
+
+  // Tab delegates to split git pane
+  input.emit('data', '\t')
+  assert.deepEqual(panelKeys.at(-1), ['split', '\t', '\t'])
+
+  // Ctrl+B x closes and stops the non-session pane cleanly
+  input.emit('data', '\u0002x')
+  assert.equal(panelStopped, 1)
+  assert.equal(layout.panes.length, 1)
+  assert.equal(layout.split, false)
+  assert.equal(layout.focus, 0)
+  assert.equal(layout.state, sessionPane.state)
+
+  // Ctrl+D exits even when activePanel is open
+  activePanel = { kind: 'files', handleKey: () => true }
+  input.emit('data', '\u0004')
+  assert.equal(exits, 1)
+  detach()
+})

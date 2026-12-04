@@ -1709,3 +1709,40 @@ test('/contrast validates args, opens 3-row interactive picker, and updates cont
   assert.equal(ctx.ui.list, null)
   assert.equal(toasts.at(-1).opts.level, 'success')
 })
+
+test('/files, /git, /split files, and /split git dispatch to view/split callbacks and handle unsupported view gracefully', async () => {
+  const { ctx } = setup()
+  const events = []
+  ctx.openFilesView = subpath => events.push(['files', subpath])
+  ctx.openGitView = () => events.push(['git'])
+  ctx.openFilesSplit = subpath => events.push(['split-files', subpath])
+  ctx.openGitSplit = () => events.push(['split-git'])
+
+  assert.equal(await runCommand('/files', ctx), true)
+  assert.equal(await runCommand('/files src/ui', ctx), true)
+  assert.equal(await runCommand('/git', ctx), true)
+  assert.equal(await runCommand('/split files', ctx), true)
+  assert.equal(await runCommand('/split files test/e2e', ctx), true)
+  assert.equal(await runCommand('/split git', ctx), true)
+  assert.deepEqual(events, [
+    ['files', ''],
+    ['files', 'src/ui'],
+    ['git'],
+    ['split-files', ''],
+    ['split-files', 'test/e2e'],
+    ['split-git'],
+  ])
+
+  assert.equal(await runCommand('/git extra', ctx), true)
+  assert.match(ctx.extra.note, /用法：\/git/)
+
+  const { ctx: bare } = setup()
+  assert.equal(await runCommand('/files', bare), true)
+  assert.match(bare.extra.note, /不支持文件浏览器/)
+  assert.equal(await runCommand('/git', bare), true)
+  assert.match(bare.extra.note, /不支持 Git 面板/)
+  assert.equal(await runCommand('/split files', bare), true)
+  assert.match(bare.extra.note, /不支持分屏文件浏览/)
+  assert.equal(await runCommand('/split git', bare), true)
+  assert.match(bare.extra.note, /不支持分屏 Git/)
+})

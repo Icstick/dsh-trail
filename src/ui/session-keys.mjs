@@ -20,13 +20,18 @@ const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
  */
 export function attachKeys(ctx, input = process.stdin) {
   const {
-    layout, ui, details, bottom, config = {}, keymap,
+    layout, ui, layers, details, bottom, config = {}, keymap,
     refreshCompletions, redraw, requestRedraw, noteTimer, restore,
     submit, cancel, scrollBy, moveAnchor, jumpSearch, cycleCodeBlock, toast, onExit,
   } = ctx
 
   const scheduleRedraw = () => {
     if (typeof requestRedraw === 'function') requestRedraw()
+    else redraw?.()
+  }
+
+  const scheduleUrgentRedraw = () => {
+    if (typeof requestRedraw === 'function') requestRedraw({ urgent: true })
     else redraw?.()
   }
 
@@ -143,21 +148,72 @@ export function attachKeys(ctx, input = process.stdin) {
             const [closed] = layout.panes.splice(layout.focus, 1)
             closed.stop?.()
             layout.focus = Math.min(layout.focus, layout.panes.length - 1)
-            layout.state = layout.panes[layout.focus].state
-            layout.extra = layout.panes[layout.focus].extra
-            ui.input = ''
-            ui.cursor = 0
-            ui.anchor = null
-            ui.selectedCodeBlock = null
-            if (ui.search && layout.panes[layout.focus]?.sessionId !== ui.search.sessionId) {
+            const isSession = p => Boolean(p) && (!p.kind || p.kind === 'session')
+            const sp = typeof layout.activeSessionPane === 'function'
+              ? layout.activeSessionPane()
+              : (layout.panes.find(isSession) ?? layout.panes[layout.focus])
+            if (typeof layout.syncFocusedRefs === 'function') {
+              layout.syncFocusedRefs()
+            } else {
+              layout.state = sp?.state ?? null
+              layout.extra = sp?.extra ?? null
+            }
+            if (!closed?.kind || closed.kind === 'session') {
+              ui.input = ''
+              ui.cursor = 0
+              ui.anchor = null
+              ui.selectedCodeBlock = null
+              stateFlags.needsCompletionRefresh = true
+            }
+            if (ui.search && sp?.sessionId !== ui.search.sessionId) {
               ui.search = null
             }
-            stateFlags.needsCompletionRefresh = true
             if (layout.panes.length === 1) layout.split = false
           }
         }
         scheduleRedraw()
         continue
+      }
+
+      const activePanel = typeof layout.getActivePanel === 'function'
+        ? layout.getActivePanel()
+        : (layout.activePanel ?? null)
+      const focusedPane = layout.panes[layout.focus]
+      const isToolPane = p => Boolean(p && (p.kind === 'files' || p.kind === 'git'))
+      const targetTool = activePanel ?? (isToolPane(focusedPane) ? focusedPane : null)
+      if (targetTool) {
+        const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
+        if (mouse) {
+          const button = Number(mouse[1])
+          const mx = Number(mouse[2])
+          const my = Number(mouse[3])
+          const mKind = mouse[4]
+          const hit = (!activePanel && layout.split && layout.panes.length > 1 && typeof layout.paneIndexAt === 'function')
+            ? layout.paneIndexAt(mx, my)
+            : null
+          if (button === 0 && mKind === 'M' && hit !== null && hit !== undefined && hit !== layout.focus) {
+            layout.setFocus(hit)
+            scheduleRedraw()
+          } else if (button === 64) {
+            scrollBy(3, hit)
+          } else if (button === 65) {
+            scrollBy(-3, hit)
+          }
+          continue
+        }
+        if (layers?.handleKey) {
+          const before = layers.all?.length ?? 0
+          if (layers.handleKey(key, bottomCtx)) {
+            if ((layers.all?.length ?? 0) !== before) bottomCtx.onLayerChange?.()
+            syncUiFlags()
+            scheduleRedraw()
+            continue
+          }
+        }
+        if (typeof targetTool.handleKey === 'function' && targetTool.handleKey(norm, key)) {
+          scheduleUrgentRedraw()
+          continue
+        }
       }
       if (global?.action === 'tools:cycle-level') {
         const activeProcessStyle = normalizeProcessStyle(

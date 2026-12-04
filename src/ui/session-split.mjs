@@ -22,7 +22,16 @@ export function createSplitController({
   openInPane,
   requestRedraw,
   getMruTimestamp = () => 0,
+  activeSessionPane = null,
 }) {
+  const isSessionPane = pane => Boolean(pane) && (!pane.kind || pane.kind === 'session')
+  const resolveSessionPane = () => {
+    if (typeof activeSessionPane === 'function') return activeSessionPane()
+    const cur = panes[getFocus()]
+    if (isSessionPane(cur)) return cur
+    return panes.find(isSessionPane) ?? cur ?? null
+  }
+
   const openSplit = (nextSessionId, nextOrientation = null) => {
     if (!nextSessionId) return
     if (nextOrientation === 'vertical' || nextOrientation === 'horizontal') {
@@ -36,8 +45,44 @@ export function createSplitController({
       setFocus(panes.length - 1)
     } else {
       const targetIdx = getFocus() === 0 ? 1 : 0
-      openInPane(panes[targetIdx])(nextSessionId)
+      const targetPane = panes[targetIdx]
+      if (isSessionPane(targetPane)) {
+        openInPane(targetPane)(nextSessionId)
+      } else {
+        try { targetPane?.stop?.() } catch {}
+        const nextPane = createPaneFor(nextSessionId)
+        panes[targetIdx] = nextPane
+        nextPane.start()
+        syncFocusedRefs()
+      }
       setSplit(true)
+      requestRedraw()
+    }
+  }
+
+  const openToolSplit = (toolPane, nextOrientation = null) => {
+    if (!toolPane) return
+    if (nextOrientation === 'vertical' || nextOrientation === 'horizontal') {
+      setOrientation(nextOrientation)
+    }
+    if (panes.length < 2) {
+      panes.push(toolPane)
+      toolPane.start?.()
+      setSplit(true)
+      setFocus(panes.length - 1)
+    } else {
+      let targetIdx = getFocus() === 0 ? 1 : 0
+      const sessionCount = panes.filter(isSessionPane).length
+      if (isSessionPane(panes[targetIdx]) && sessionCount <= 1) {
+        const nonSessionIdx = panes.findIndex(p => !isSessionPane(p))
+        if (nonSessionIdx >= 0) targetIdx = nonSessionIdx
+      }
+      const replaced = panes[targetIdx]
+      try { replaced?.stop?.() } catch {}
+      panes[targetIdx] = toolPane
+      toolPane.start?.()
+      setSplit(true)
+      setFocus(targetIdx)
       requestRedraw()
     }
   }
@@ -50,7 +95,7 @@ export function createSplitController({
     try {
       const result = await rpc('session/list', { _request: {} })
       if (isFinished()) return
-      const currentId = panes[focus]?.sessionId
+      const currentId = resolveSessionPane()?.sessionId ?? null
       const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
       const items = (result?.items ?? [])
         .filter(item => item?.origin !== 'subagent' && !isArchived(item.sessionId))
@@ -114,7 +159,7 @@ export function createSplitController({
   const openSplitNew = async () => {
     try {
       const focus = getFocus()
-      const targetCwd = panes[focus]?.state?.header?.cwd || process.cwd()
+      const targetCwd = resolveSessionPane()?.state?.header?.cwd || panes[focus]?.cwd || process.cwd()
       const created = await rpc('session/create', { request: { cwd: targetCwd } })
       if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
       openSplit(created.sessionId)
@@ -135,7 +180,7 @@ export function createSplitController({
     try {
       const result = await rpc('session/list', { _request: {} })
       if (isFinished()) return
-      const currentId = panes[focus]?.sessionId
+      const currentId = resolveSessionPane()?.sessionId ?? null
       const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
       const scoreOf = item => Math.max(Number(item?.updatedAt) || 0, Number(getMruTimestamp(item?.sessionId)) || 0)
       const items = (result?.items ?? [])
@@ -224,5 +269,5 @@ export function createSplitController({
     return null
   }
 
-  return { openSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher }
+  return { openSplit, openToolSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher }
 }

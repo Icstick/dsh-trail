@@ -376,6 +376,23 @@ export async function runSessionCommand(text, ctx) {
       }
       redraw(); return true
     }
+    if (arg === 'files' || arg.startsWith('files ')) {
+      const subpath = arg.slice(5).trim()
+      if (typeof ctx.openFilesSplit === 'function') {
+        ctx.openFilesSplit(subpath)
+      } else {
+        notifyNote(ctx, '当前视图不支持分屏文件浏览', { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    if (arg === 'git') {
+      if (typeof ctx.openGitSplit === 'function') {
+        ctx.openGitSplit()
+      } else {
+        notifyNote(ctx, '当前视图不支持分屏 Git 面板', { level: 'warn' })
+      }
+      redraw(); return true
+    }
     try {
       const result = await rpc('session/list', { _request: {} })
       const needle = arg.toLowerCase()

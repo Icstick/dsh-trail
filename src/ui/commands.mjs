@@ -7,8 +7,10 @@ export const COMMANDS = [
   { name: '/details', description: '九类消息详细度 [类别] [档位]' },
   { name: '/steer', description: '插话 [消息]' },
   { name: '/sessions', description: '切换会话 [关键词]' },
-  { name: '/split', description: '分屏 [new|vertical|horizontal|recent|关键词]' },
+  { name: '/split', description: '分屏 [files|git|new|vertical|horizontal|recent|关键词]' },
   { name: '/recent', description: '最近会话快捷切换' },
+  { name: '/files', description: '只读文件浏览 [子路径]' },
+  { name: '/git', description: '只读 Git 状态与提交面板' },
   { name: '/find', description: '搜索消息 <关键词>（无参清除高亮）' },
   { name: '/theme', description: '切换主题 [名称]' },
   { name: '/artpack', description: '视觉风格 [default|engineering|atelier]' },
@@ -43,6 +45,7 @@ export const NO_ARG_COMMANDS = new Set([
   '/unarchive',
   '/trajectory',
   '/recent',
+  '/git',
 ])
 
 const CONTRAST_HINTS = [
@@ -75,6 +78,8 @@ const QUEUE_SUBS = [
 ]
 
 const SPLIT_SUBS = [
+  ['files', '分屏打开只读文件浏览 [子路径]'],
+  ['git', '分屏打开只读 Git 面板'],
   ['new', '新建会话并分屏'],
   ['vertical', '左右分屏'],
   ['horizontal', '上下分屏'],
@@ -214,7 +219,7 @@ export function completionFor(input, opts = {}) {
       .map(([name, description]) => ({
         text: name,
         description,
-        replace: '/split ' + name,
+        replace: name === 'files' ? '/split files ' : '/split ' + name,
       }))
   }
 

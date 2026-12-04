@@ -10,6 +10,14 @@ import { applyCompletion } from './commands.mjs'
 export function createActions(ctx) {
   const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq, jumpSearch } = ctx
 
+  const isSessionPane = p => Boolean(p) && (p.kind === undefined || p.kind === 'session')
+  const getTargetSessionPane = () => {
+    if (typeof ctx.activeSessionPane === 'function') return ctx.activeSessionPane()
+    const cur = panes[ctx.focus]
+    if (isSessionPane(cur)) return cur
+    return panes.find(isSessionPane) ?? cur
+  }
+
   const setInput = value => {
     const next = String(value ?? '')
     ui.input = next
@@ -42,8 +50,9 @@ export function createActions(ctx) {
       setInput('')
       if (replacement) {
         try {
+          const targetPane = getTargetSessionPane()
           await rpc('session/updateQueue', { request: {
-            sessionId: panes[ctx.focus].sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text: replacement }] },
+            sessionId: targetPane.sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text: replacement }] },
           } })
           showNote('已改写排队项', 'success')
         } catch (error) {
@@ -83,19 +92,24 @@ export function createActions(ctx) {
       redraw(); return
     }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
+    const targetSessionPane = getTargetSessionPane()
     if (await runCommand(text, {
       state: ctx.state, details, rpc, ui, extra: ctx.extra, noteTimer, redraw,
       toast: ctx.toast,
       syntaxHighlight: ctx.syntaxHighlight,
       codeBlockPrefix: ctx.codeBlockPrefix,
-      sessionId: panes[ctx.focus].sessionId,
+      sessionId: targetSessionPane?.sessionId,
       workspaces, keymap, jumpToSeq, jumpSearch,
       // Commands that produce a Session (fork) open it in the pane they came from.
-      openInPane: nextId => openInPane(panes[ctx.focus])(nextId),
+      openInPane: nextId => openInPane(targetSessionPane)(nextId),
       openSplit: ctx.openSplit,
       openSplitPicker: ctx.openSplitPicker,
       openSplitNew: ctx.openSplitNew,
       openRecentSwitcher: ctx.openRecentSwitcher,
+      openFilesView: ctx.openFilesView,
+      openGitView: ctx.openGitView,
+      openFilesSplit: ctx.openFilesSplit,
+      openGitSplit: ctx.openGitSplit,
       setTheme: ctx.setTheme,
       getThemeName: ctx.getThemeName,
       setArtPack: ctx.setArtPack,
@@ -129,7 +143,7 @@ export function createActions(ctx) {
     })) return
     if (mode === 'steer') ui.steer = false
     redraw()
-    const targetPane = panes[ctx.focus]
+    const targetPane = getTargetSessionPane()
     const targetSessionId = targetPane.sessionId
     const targetExtra = targetPane.extra
     try {
@@ -151,7 +165,7 @@ export function createActions(ctx) {
   const cancel = async () => {
     if (!ctx.extra.running) { showNote('当前无运行中回合', 'info'); redraw(); return }
     try {
-      await rpc('session/cancel', { request: { sessionId: panes[ctx.focus].sessionId } })
+      await rpc('session/cancel', { request: { sessionId: getTargetSessionPane().sessionId } })
       showNote('已请求取消', 'info')
     } catch (error) {
       showNote('取消失败：' + formatErr(error), 'error')
