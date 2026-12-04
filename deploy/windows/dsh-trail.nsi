@@ -53,7 +53,7 @@ Function AddToUserPath
   ${StrStr} $1 "$0" "$INSTDIR"
   ${If} $1 != ""
     DetailPrint "PATH already contains $INSTDIR"
-    ${Return}
+    Return
   ${EndIf}
   WriteRegStr HKCU "${APP_KEY}" "PrevPath" "$0"
   ${If} $0 == ""

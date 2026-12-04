@@ -240,8 +240,14 @@ jobs:
           Expand-Archive -Path 'pkg-archive\dsh-trail-win32-x64.zip' -DestinationPath 'pkg' -Force
           Get-ChildItem 'pkg' | Select-Object -ExpandProperty Name
 
-      - name: Install NSIS
-        run: choco install nsis -y --no-progress
+      - name: Install NSIS (only when the image does not ship it)
+        shell: pwsh
+        run: |
+          if (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe') {
+            Write-Output 'NSIS is already on the image'
+          } else {
+            choco install nsis -y --no-progress
+          }
 
       - name: Build the setup executable
         shell: pwsh
