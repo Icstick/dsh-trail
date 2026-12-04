@@ -151,7 +151,7 @@
 | I3 小问题 | ⏸ **不做**：两处 `seenSeqs` 的规则不同（`throughSeq` vs `baselineSeq`），合并要带一堆开关，收益为负 |
 | I2b 轮次记录 | ⬜ 未做 |
 | I2d 前置游标 / pending 订阅 / 收尾 | ⬜ 未做 |
-| H1 `./core` 子路径 | ⬜ 未做 |
+| H1 `./core` 子路径 | ✅ `dist/core.mjs` **276 KB**（完整入口 929 KB）；api.mjs 1,262 → 72 行；守卫测试挡回归 |
 | H2 文案集中 | ⬜ 未做 |
 
 **I2b / I2d 为什么停在这里**：`processEvent` 的 180 行里，15 个 `let`（`promptSent`、`sawTurnActivityAfterPrompt`、`activeTurnNum`、`currentTurn`、`committedText`…）被累加、判定、结算三处同时读写。拆"轮次记录"不是搬函数，是重新设计这三者的边界；而它只有真跑一轮才验证得彻底。没有妹妹在现场验，改坏了要等下一次会话才发现——所以留给她回来时一起做，比现在盲改稳。
