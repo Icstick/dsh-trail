@@ -51,7 +51,7 @@ ShowUninstDetails show
 Function AddToUserPath
   ReadRegStr $0 HKCU "Environment" "Path"
   ${StrStr} $1 "$0" "$INSTDIR"
-  ${If} $1 != ""
+  ${IfNot} $1 == ""
     DetailPrint "PATH already contains $INSTDIR"
     Return
   ${EndIf}
@@ -121,7 +121,10 @@ Section "Uninstall"
   ; has edited PATH since, leaving it alone is the smaller surprise.
   ReadRegStr $0 HKCU "Environment" "Path"
   ReadRegStr $1 HKCU "${APP_KEY}" "PrevPath"
-  ${If} $0 == "$1;$INSTDIR"
+  ; Build the expected value in a variable: a ';' written directly inside a
+  ; LogicLib condition starts a comment and silently truncates the comparison.
+  StrCpy $2 "$1;$INSTDIR"
+  ${If} $0 == $2
     WriteRegStr HKCU "Environment" "Path" "$1"
   ${ElseIf} $0 == "$INSTDIR"
     DeleteRegValue HKCU "Environment" "Path"
