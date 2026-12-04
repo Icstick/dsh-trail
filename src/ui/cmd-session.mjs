@@ -12,6 +12,17 @@ import { buildSessionIndex, filterSessions, groupByWorkspace } from './session-i
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
+/**
+ * 折叠组是否要在这次渲染里真的收起。
+ * 2026-12-04（unresolved #18）：搜索命中比折叠优先——折叠是用户显式动作，
+ * 但藏在折叠组里的命中等于没搜到，所以组里有命中就强制展开。
+ */
+export function shouldFoldGroup(group, hits, needle, foldedGroups) {
+  if (!foldedGroups.has(group.cwd)) return false
+  if (needle === '') return true
+  return !group.entries.some(entry => hits.has(entry.id))
+}
+
 export function searchableEventText(ev) {
   if (!ev || typeof ev !== 'object') return ''
   const parts = []
@@ -270,7 +281,7 @@ export async function runSessionCommand(text, ctx) {
         const previousOffset = focusCwd === undefined ? 0 : (ui.list?.scrollOffset ?? 0)
         const rows = []
         for (const group of groups) {
-          const isFolded = foldedGroups.has(group.cwd)
+          const isFolded = shouldFoldGroup(group, hits, needle, foldedGroups)
           rows.push({
             groupCwd: group.cwd,
             label: (isFolded ? '\u25b8 ' : '\u25be ') + group.label + '  ' + group.entries.length,
