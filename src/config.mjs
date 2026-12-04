@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parse } from 'smol-toml'
 import { DOCUMENTED_PORTS, listenerPorts, probeCandidates } from './connect/probe.mjs'
-import { PRESETS, SEMANTIC_ROLES, normalizeCapability } from './ui/theme.mjs'
+import { PRESETS, SEMANTIC_ROLES, normalizeCapability, CONTRAST_LEVELS, normalizeContrast } from './ui/theme.mjs'
 import { ART_PACKS, isValidArtPack } from './ui/art-pack.mjs'
 import { CATEGORIES, LEVELS } from './ui/detail.mjs'
 import { parseKey } from './ui/keymap.mjs'
@@ -28,6 +28,8 @@ export const CACHE_DIR = process.env.DSH_TRAIL_CACHE ?? path.join(CONFIG_DIR, 'c
 export const MAX_CONFIG_BYTES = 256 * 1024
 
 export const MCP_PERMISSIONS = Object.freeze(['read-only', 'allow-prompt-and-readwrite'])
+export const CONTRAST_VALUES = CONTRAST_LEVELS
+export { normalizeContrast }
 
 export function normalizeStatusBarLayout(value) {
   if (typeof value === 'string') {
@@ -55,6 +57,7 @@ const DEFAULTS = {
   orientation: 'vertical',
   theme: 'midnight',
   artPack: 'default',
+  contrast: 1.0,
   statusBarLayout: 'C',
   processStyle: 2,
   showSessionId: true,
@@ -287,6 +290,18 @@ export function validateConfig(parsed) {
     )
   }
 
+  let contrast = DEFAULTS.contrast
+  if (parsed.contrast !== undefined) {
+    if (
+      typeof parsed.contrast !== 'number'
+      || !Number.isFinite(parsed.contrast)
+      || !CONTRAST_VALUES.includes(parsed.contrast)
+    ) {
+      throw new Error('config: contrast must be one of: 0.9, 1.0, 1.15')
+    }
+    contrast = parsed.contrast
+  }
+
   const mcpPermission = parsed.mcpPermission === undefined ? DEFAULTS.mcpPermission : parsed.mcpPermission
   if (mcpPermission !== 'read-only' && mcpPermission !== 'allow-prompt-and-readwrite') {
     throw new Error(
@@ -303,6 +318,7 @@ export function validateConfig(parsed) {
     orientation,
     theme: validateTheme(parsed.theme),
     artPack,
+    contrast,
     statusBarLayout: normalizeStatusBarLayout(parsed.statusBarLayout),
     processStyle: normalizeProcessStyle(parsed.processStyle),
     showSessionId: typeof parsed.showSessionId === 'boolean' ? parsed.showSessionId : DEFAULTS.showSessionId,
@@ -415,6 +431,7 @@ export function sampleConfig() {
     '# theme = "midnight"',
     '# theme = { preset = "midnight", user = "36", tool = "33" }',
     '# artPack = "default"          # 视觉风格：default / engineering / atelier',
+    '# contrast = 1.0               # 对比度微调：0.9（柔和）/ 1.0（标准）/ 1.15（高对比）',
     '# statusBarLayout = "C"        # 顶栏布局：B（双层工作台）/ C（单行静态身份 + 输入分割线瞬态）',
     '# processStyle = 2             # 过程事件风格：1（左轨）/ 2（聚合步骤树）/ 3（语义微胶囊）',
     '# showSessionId = true         # 顶栏显示会话短 ID',
@@ -455,9 +472,10 @@ export function sampleConfig() {
   ].join('\n')
 }
 
-const PREF_KEYS = [
+export const USER_PREF_KEYS = Object.freeze([
   'theme',
   'artPack',
+  'contrast',
   'statusBarLayout',
   'processStyle',
   'showSessionId',
@@ -472,11 +490,13 @@ const PREF_KEYS = [
   'asciiArt',
   'bellOnPending',
   'bellOnTurnEnd',
-]
+])
+
+const PREF_KEYS = USER_PREF_KEYS
 
 function formatTomlValue(value) {
   if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'number' && Number.isInteger(value)) return String(value)
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   if (typeof value === 'string') return JSON.stringify(value)
   return null
 }
@@ -504,10 +524,14 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
       val = normalizeStatusBarLayout(val)
     } else if (key === 'processStyle') {
       val = normalizeProcessStyle(val)
+    } else if (key === 'contrast') {
+      val = normalizeContrast(val)
     } else if (key === 'showSessionId' || key === 'showBranch' || key === 'showSparkline') {
       val = typeof val === 'boolean' ? val : DEFAULTS[key]
     }
-    const formatted = formatTomlValue(val)
+    const formatted = key === 'contrast'
+      ? (val === 1 ? '1.0' : String(val))
+      : formatTomlValue(val)
     if (formatted === null) continue
     const assignment = `${key} = ${formatted}`
     const activeRe = new RegExp(`^\\s*${key}\\s*=`)

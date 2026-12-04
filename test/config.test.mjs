@@ -57,6 +57,7 @@ test('loadConfig returns defaults when file does not exist and validates full Ph
   assert.equal(defaults.base, 'http://127.0.0.1:3080')
   assert.equal(defaults.theme, 'midnight')
   assert.equal(defaults.artPack, 'default')
+  assert.equal(defaults.contrast, 1.0)
   assert.equal(defaults.statusBarLayout, 'C')
   assert.equal(defaults.processStyle, 2)
   assert.equal(defaults.showSessionId, true)
@@ -215,6 +216,7 @@ test('sampleConfig produces valid TOML accepted by smol-toml and validateConfig'
   assert.equal(validated.hosts.length, 1)
   assert.match(text, /allow_insecure = false/)
   assert.match(text, /artPack/)
+  assert.match(text, /# contrast = 1\.0/)
   assert.match(text, /violet-frost/)
   assert.match(text, /catppuccin-mocha/)
   assert.match(text, /codeBlockPrefix/)
@@ -399,4 +401,49 @@ test('appearance normalizers, non-throwing fallbacks, sampleConfig, and round-tr
   assert.equal(reloaded2.statusBarLayout, 'C')
   assert.equal(reloaded2.processStyle, 3)
   assert.equal(reloaded2.showSessionId, true)
+})
+
+test('contrast config validates strictly, normalizes safely, and round-trips through saveUserPreferences', async () => {
+  const dir = sandbox()
+  const configMod = await load()
+
+  assert.deepEqual(configMod.CONTRAST_VALUES, [0.9, 1.0, 1.15])
+  assert.ok(configMod.USER_PREF_KEYS.includes('contrast'))
+  assert.equal(configMod.normalizeContrast(0.9), 0.9)
+  assert.equal(configMod.normalizeContrast(1), 1.0)
+  assert.equal(configMod.normalizeContrast(1.0), 1.0)
+  assert.equal(configMod.normalizeContrast(1.15), 1.15)
+  assert.equal(configMod.normalizeContrast('0.9'), 0.9)
+  assert.equal(configMod.normalizeContrast(' 1 '), 1.0)
+  assert.equal(configMod.normalizeContrast('1.0'), 1.0)
+  assert.equal(configMod.normalizeContrast('1.15'), 1.15)
+  assert.equal(configMod.normalizeContrast('bad'), 1.0)
+  assert.equal(configMod.normalizeContrast(1.5), 1.0)
+  assert.equal(configMod.normalizeContrast(true), 1.0)
+  assert.equal(configMod.normalizeContrast(undefined), 1.0)
+
+  assert.equal(configMod.parseConfigText('contrast = 0.9\n').contrast, 0.9)
+  assert.equal(configMod.parseConfigText('contrast = 1\n').contrast, 1.0)
+  assert.equal(configMod.parseConfigText('contrast = 1.0\n').contrast, 1.0)
+  assert.equal(configMod.parseConfigText('contrast = 1.15\n').contrast, 1.15)
+
+  for (const bad of ['contrast = 0.5\n', 'contrast = 1.2\n', 'contrast = "1.15"\n', 'contrast = true\n']) {
+    assert.throws(() => configMod.parseConfigText(bad, 'contrast.toml'), /config: contrast must be one of: 0\.9, 1\.0, 1\.15/)
+  }
+  for (const badVal of [NaN, Infinity, -Infinity, 1.05, '0.9', null, {}]) {
+    assert.throws(() => configMod.validateConfig({ contrast: badVal }), /config: contrast must be one of: 0\.9, 1\.0, 1\.15/)
+  }
+
+  const cfgPath = path.join(dir, 'contrast.toml')
+  configMod.saveUserPreferences({ contrast: 1.15 }, cfgPath)
+  assert.match(fs.readFileSync(cfgPath, 'utf8'), /^contrast = 1\.15$/m)
+  assert.equal(configMod.loadConfig(cfgPath).contrast, 1.15)
+
+  configMod.saveUserPreferences({ contrast: 0.9 }, cfgPath)
+  assert.match(fs.readFileSync(cfgPath, 'utf8'), /^contrast = 0\.9$/m)
+  assert.equal(configMod.loadConfig(cfgPath).contrast, 0.9)
+
+  configMod.saveUserPreferences({ contrast: 1.0 }, cfgPath)
+  assert.match(fs.readFileSync(cfgPath, 'utf8'), /^contrast = 1\.0$/m)
+  assert.equal(configMod.loadConfig(cfgPath).contrast, 1.0)
 })

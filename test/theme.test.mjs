@@ -7,6 +7,9 @@ import {
   PRESETS,
   PRESET_TOKENS,
   SEMANTIC_ROLES,
+  CONTRAST_LEVELS,
+  normalizeContrast,
+  applyContrastTokens,
 } from '../src/ui/theme.mjs'
 import { DEFAULT_C, paletteOf } from '../src/ui/palette.mjs'
 
@@ -254,4 +257,83 @@ test('basic16 statusFg and statusPillBg avoid ugly reverse-video pills while kee
   assert.equal(mid16.statusPillBg, '')
   assert.equal(mid16.status, '\u001b[7m')
   assert.equal(mid16.selectionBg, '\u001b[7m')
+})
+
+test('applyContrastTokens and createTheme preserve byte-identity at 1.0, scale truecolor/ansi256 symmetrically by preset polarity, and leave basic16/none untouched', () => {
+  assert.deepEqual(CONTRAST_LEVELS, [0.9, 1.0, 1.15])
+  assert.equal(normalizeContrast('0.9'), 0.9)
+  assert.equal(normalizeContrast('1'), 1.0)
+  assert.equal(normalizeContrast('1.15'), 1.15)
+  assert.equal(normalizeContrast('unknown'), 1.0)
+
+  // 1.0 returns exact untouched tokens / palette across all presets & capabilities
+  for (const name of PRESET_NAMES) {
+    assert.equal(applyContrastTokens(name, PRESET_TOKENS[name], 1.0), PRESET_TOKENS[name])
+    for (const cap of ['truecolor', 'ansi256', 'basic16', 'none']) {
+      const baseTheme = createTheme(name, { capability: cap })
+      const unitTheme = createTheme(name, { capability: cap, contrast: 1.0 })
+      assert.equal(baseTheme.contrast, 1.0)
+      assert.equal(unitTheme.contrast, 1.0)
+      assert.deepEqual(paletteOf(unitTheme), paletteOf(baseTheme), `${name}/${cap} contrast=1.0 mismatch`)
+    }
+  }
+
+  // Dark preset (midnight): truecolor scales relative to [18, 22, 32], preserves leading attributes & gentle bg factor
+  const midBase = createTheme('midnight', { capability: 'truecolor', contrast: 1.0 })
+  const midSoft = createTheme('midnight', { capability: 'truecolor', contrast: 0.9 })
+  const midHigh = createTheme('midnight', { capability: 'truecolor', contrast: 1.15 })
+  assert.equal(midSoft.contrast, 0.9)
+  assert.equal(midHigh.contrast, 1.15)
+
+  const parseRgb = sgr => {
+    const m = sgr.match(/38;2;(\d+);(\d+);(\d+)/)
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+  }
+  const baseAst = parseRgb(midBase.tokens.truecolor.assistant) // [226, 232, 240]
+  const softAst = parseRgb(midSoft.tokens.truecolor.assistant)
+  const highAst = parseRgb(midHigh.tokens.truecolor.assistant)
+  assert.ok(softAst[0] < baseAst[0] && softAst[1] < baseAst[1] && softAst[2] < baseAst[2], 'dark 0.9 lowers fg brightness')
+  assert.ok(highAst[0] <= 255 && highAst[1] <= 255 && highAst[2] <= 255, 'clamped to 255')
+  assert.ok(highAst[0] >= baseAst[0] && highAst[1] >= baseAst[1] && highAst[2] >= baseAst[2], 'dark 1.15 increases fg brightness')
+  assert.ok(midSoft.tokens.truecolor.heading.startsWith('1;38;2;'), 'preserves leading bold SGR')
+  assert.ok(midHigh.tokens.truecolor.link.startsWith('4;38;2;'), 'preserves leading underline SGR')
+
+  // Combined status token scales bg gently (factor 1 + (f - 1) * 0.4) and fg with full factor
+  assert.notEqual(midSoft.tokens.truecolor.status, midBase.tokens.truecolor.status)
+  assert.notEqual(midHigh.tokens.truecolor.status, midBase.tokens.truecolor.status)
+  const bgMatchBase = midBase.tokens.truecolor.statusBg.match(/48;2;(\d+);(\d+);(\d+)/)
+  const bgMatchHigh = midHigh.tokens.truecolor.statusBg.match(/48;2;(\d+);(\d+);(\d+)/)
+  assert.equal(Number(bgMatchHigh[1]), Math.round(18 + (Number(bgMatchBase[1]) - 18) * 1.06))
+
+  // Light preset (paper-light): scales relative to [246, 247, 250] (0.9 raises RGB toward light anchor, 1.15 lowers RGB toward 0)
+  const plBase = createTheme('paper-light', { capability: 'truecolor', contrast: 1.0 })
+  const plSoft = createTheme('paper-light', { capability: 'truecolor', contrast: 0.9 })
+  const plHigh = createTheme('paper-light', { capability: 'truecolor', contrast: 1.15 })
+  const plBaseAst = parseRgb(plBase.tokens.truecolor.assistant) // [30, 41, 59]
+  const plSoftAst = parseRgb(plSoft.tokens.truecolor.assistant)
+  const plHighAst = parseRgb(plHigh.tokens.truecolor.assistant)
+  assert.ok(plSoftAst[0] > plBaseAst[0] && plSoftAst[1] > plBaseAst[1], 'light 0.9 moves fg toward light anchor')
+  assert.ok(plHighAst[0] < plBaseAst[0] && plHighAst[1] < plBaseAst[1], 'light 1.15 moves fg darker')
+  assert.ok(plHighAst.every(v => v >= 0 && v <= 255))
+
+  // ansi256 scaling maps 16..231 cube and 232..255 grayscale to valid 16..255 indices
+  const mid256Base = createTheme('midnight', { capability: 'ansi256', contrast: 1.0 })
+  const mid256Soft = createTheme('midnight', { capability: 'ansi256', contrast: 0.9 })
+  const mid256High = createTheme('midnight', { capability: 'ansi256', contrast: 1.15 })
+  assert.notEqual(mid256Soft.tokens.ansi256.user, mid256Base.tokens.ansi256.user)
+  assert.notEqual(mid256High.tokens.ansi256.assistant, mid256Base.tokens.ansi256.assistant)
+  assert.match(mid256Soft.tokens.ansi256.heading, /^1;38;5;(?:1[6-9]|[2-9]\d|1\d\d|2[0-4]\d|25[0-5])$/)
+  assert.match(mid256High.tokens.ansi256.status, /^48;5;\d+;38;5;\d+$/)
+
+  // basic16 and none remain completely untouched at 0.9 and 1.15
+  for (const level of [0.9, 1.15]) {
+    assert.deepEqual(
+      paletteOf(createTheme('midnight', { capability: 'basic16', contrast: level })),
+      paletteOf(createTheme('midnight', { capability: 'basic16', contrast: 1.0 })),
+    )
+    assert.deepEqual(
+      paletteOf(createTheme('midnight', { capability: 'none', contrast: level })),
+      paletteOf(createTheme('midnight', { capability: 'none', contrast: 1.0 })),
+    )
+  }
 })

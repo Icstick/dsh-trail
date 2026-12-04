@@ -161,4 +161,11 @@ test('subcommand and argument completions work for /theme, /border, /split, /wor
   assert.equal(applyCompletion('/style ', completionFor('/style ')[1]), '/style 1')
   assert.deepEqual(texts(completionFor('/events ')), ['2', '1', '3'])
   assert.equal(applyCompletion('/events ', completionFor('/events ')[2]), '/events 3')
+
+  assert.deepEqual(texts(completionFor('/con')), ['/contrast'])
+  assert.equal(applyCompletion('/con', completionFor('/con')[0]), '/contrast ')
+  assert.deepEqual(texts(completionFor('/contrast ')), ['0.9', '1.0', '1.15'])
+  assert.deepEqual(texts(completionFor('/contrast 1')), ['1.0', '1.15'])
+  assert.deepEqual(texts(completionFor('/contrast 0')), ['0.9'])
+  assert.equal(applyCompletion('/contrast ', completionFor('/contrast ')[2]), '/contrast 1.15')
 })

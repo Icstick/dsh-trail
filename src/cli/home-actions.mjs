@@ -2,7 +2,7 @@
 import { shortCwd } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { clipFlat } from '../ui/width.mjs'
-import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
+import { normalizeStatusBarLayout, normalizeProcessStyle, CONTRAST_VALUES, normalizeContrast } from '../config.mjs'
 import {
   buildWhereViewer,
   buildDoctorViewer,
@@ -349,6 +349,14 @@ export function createHomeActions(ctx) {
         } else if (act.key === 'bellOnPending') {
           localConfig.bellOnPending = localConfig.bellOnPending === false
           setNotice(`待审批/提问响铃：${localConfig.bellOnPending ? '开' : '关'}`, false)
+        } else if (act.key === 'contrast') {
+          const cur = normalizeContrast(localConfig.contrast)
+          const idx = CONTRAST_VALUES.indexOf(cur)
+          const next = CONTRAST_VALUES[(idx + 1) % CONTRAST_VALUES.length]
+          localConfig.contrast = next
+          refreshPalette()
+          const label = next === 0.9 ? '0.9 柔和' : (next === 1.15 ? '1.15 高对比' : '1.0 标准（默认）')
+          setNotice(`对比度：${label}`, false)
         } else if (act.key === 'bellOnTurnEnd') {
           localConfig.bellOnTurnEnd = !(localConfig.bellOnTurnEnd === true)
           setNotice(`回合结束响铃：${localConfig.bellOnTurnEnd ? '开' : '关'}`, false)

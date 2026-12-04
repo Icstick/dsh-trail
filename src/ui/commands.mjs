@@ -12,6 +12,7 @@ export const COMMANDS = [
   { name: '/find', description: '搜索消息 <关键词>（无参清除高亮）' },
   { name: '/theme', description: '切换主题 [名称]' },
   { name: '/artpack', description: '视觉风格 [default|engineering|atelier]' },
+  { name: '/contrast', description: '对比度 [0.9|1.0|1.15]' },
   { name: '/border', description: '外边框 [on|off]' },
   { name: '/layout', description: '顶栏布局 [B|C|id|branch|spark]' },
   { name: '/style', description: '过程事件风格 [1|2|3]（/events）' },
@@ -43,6 +44,12 @@ export const NO_ARG_COMMANDS = new Set([
   '/trajectory',
   '/recent',
 ])
+
+const CONTRAST_HINTS = [
+  ['0.9', '柔和（降低前景色差）'],
+  ['1.0', '标准（默认，原始主题配色）'],
+  ['1.15', '高对比（增强前景色差）'],
+]
 
 const THEME_HINTS = [
   ['midnight', '深蓝（默认）'],
@@ -144,6 +151,13 @@ export function completionFor(input, opts = {}) {
     return ART_PACK_OPTIONS
       .filter(opt => opt.id.startsWith(q))
       .map(opt => ({ text: opt.id, description: opt.desc, replace: '/artpack ' + opt.id }))
+  }
+
+  if (head === '/contrast' && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    return CONTRAST_HINTS
+      .filter(([val]) => val.startsWith(q))
+      .map(([val, description]) => ({ text: val, description, replace: '/contrast ' + val }))
   }
 
   if (head === '/border' && parts.length === 2) {

@@ -20,6 +20,7 @@ base = "http://127.0.0.1:3080"
 # theme = "midnight"
 # theme = { preset = "midnight", user = "36", tool = "33" }
 # artPack = "default"          # 视觉风格：default / engineering / atelier
+# contrast = 1.0               # 对比度微调：0.9（柔和）/ 1.0（标准）/ 1.15（高对比）
 # statusBarLayout = "C"        # 顶栏布局：B（双层工作台）/ C（单行静态身份 + 输入分割线瞬态）
 # processStyle = 2             # 过程事件风格：1（左轨）/ 2（聚合步骤树）/ 3（语义微胶囊）
 # showSessionId = true         # 顶栏显示会话短 ID

@@ -870,11 +870,137 @@ const resolveCapability = options => {
   return 'basic16'
 }
 
+export const CONTRAST_LEVELS = Object.freeze([0.9, 1.0, 1.15])
+
+const LIGHT_PRESETS = new Set(['light', 'paper-light', 'violet-frost'])
+const LIGHT_ANCHOR = Object.freeze([246, 247, 250])
+const DARK_ANCHOR = Object.freeze([18, 22, 32])
+const CUBE_LEVELS = Object.freeze([0, 95, 135, 175, 215, 255])
+
+export function normalizeContrast(value) {
+  if (typeof value === 'number') {
+    if (value === 0.9) return 0.9
+    if (value === 1) return 1.0
+    if (value === 1.15) return 1.15
+    return 1.0
+  }
+  if (typeof value === 'string') {
+    const s = value.trim()
+    if (s === '0.9') return 0.9
+    if (s === '1' || s === '1.0') return 1.0
+    if (s === '1.15') return 1.15
+  }
+  return 1.0
+}
+
+function clampByte(n) {
+  return Math.max(0, Math.min(255, Math.round(n)))
+}
+
+function scaleRgb(rgb, anchor, factor) {
+  return [
+    clampByte(anchor[0] + (rgb[0] - anchor[0]) * factor),
+    clampByte(anchor[1] + (rgb[1] - anchor[1]) * factor),
+    clampByte(anchor[2] + (rgb[2] - anchor[2]) * factor),
+  ]
+}
+
+function ansi256ToRgb(n) {
+  if (n >= 16 && n <= 231) {
+    const idx = n - 16
+    return [
+      CUBE_LEVELS[Math.floor(idx / 36)],
+      CUBE_LEVELS[Math.floor((idx % 36) / 6)],
+      CUBE_LEVELS[idx % 6],
+    ]
+  }
+  const v = 8 + (n - 232) * 10
+  return [v, v, v]
+}
+
+function rgbToAnsi256([r, g, b]) {
+  let bestIdx = 16
+  let bestDist = Infinity
+  for (let idx = 16; idx <= 255; idx += 1) {
+    const [cr, cg, cb] = ansi256ToRgb(idx)
+    const dr = r - cr
+    const dg = g - cg
+    const db = b - cb
+    const dist = dr * dr + dg * dg + db * db
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = idx
+      if (dist === 0) break
+    }
+  }
+  return bestIdx
+}
+
+function scaleSgrString(sgr, anchor, factor) {
+  if (typeof sgr !== 'string' || !sgr) return sgr
+  const parts = sgr.split(';')
+  const out = []
+  let i = 0
+  while (i < parts.length) {
+    const code = parts[i]
+    if ((code === '38' || code === '48') && parts[i + 1] === '2' && i + 4 < parts.length) {
+      const r = Number(parts[i + 2])
+      const g = Number(parts[i + 3])
+      const b = Number(parts[i + 4])
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        const eff = code === '48' ? 1 + (factor - 1) * 0.4 : factor
+        const [sr, sg, sb] = scaleRgb([r, g, b], anchor, eff)
+        out.push(code, '2', String(sr), String(sg), String(sb))
+        i += 5
+        continue
+      }
+    }
+    if ((code === '38' || code === '48') && parts[i + 1] === '5' && i + 2 < parts.length) {
+      const idx = Number(parts[i + 2])
+      if (Number.isInteger(idx) && idx >= 16 && idx <= 255) {
+        const eff = code === '48' ? 1 + (factor - 1) * 0.4 : factor
+        const [sr, sg, sb] = scaleRgb(ansi256ToRgb(idx), anchor, eff)
+        out.push(code, '5', String(rgbToAnsi256([sr, sg, sb])))
+        i += 3
+        continue
+      }
+    }
+    out.push(code)
+    i += 1
+  }
+  return out.join(';')
+}
+
+function scaleTokenTable(table, anchor, factor) {
+  if (!table || typeof table !== 'object') return table
+  const out = {}
+  for (const [role, sgr] of Object.entries(table)) {
+    out[role] = scaleSgrString(sgr, anchor, factor)
+  }
+  return out
+}
+
+export function applyContrastTokens(name, tokens, contrast = 1.0) {
+  const factor = normalizeContrast(contrast)
+  if (factor === 1.0 || !tokens || typeof tokens !== 'object') {
+    return tokens
+  }
+  const anchor = LIGHT_PRESETS.has(name) ? LIGHT_ANCHOR : DARK_ANCHOR
+  return {
+    ...tokens,
+    truecolor: scaleTokenTable(tokens.truecolor, anchor, factor),
+    ansi256: scaleTokenTable(tokens.ansi256, anchor, factor),
+    basic16: tokens.basic16,
+  }
+}
+
 export function createTheme(overrides = {}, options = {}) {
   const name = resolveName(overrides)
   const capability = resolveCapability(options)
   const artPack = normalizeArtPack(options?.artPack)
-  const tokens = applyArtPackTokens(name, PRESET_TOKENS[name], artPack)
+  const contrast = normalizeContrast(options?.contrast)
+  const artTokens = applyArtPackTokens(name, PRESET_TOKENS[name], artPack)
+  const tokens = applyContrastTokens(name, artTokens, contrast)
   const baseCore = capability === 'none'
     ? Object.fromEntries(Object.keys(DEFAULT_THEME).map(key => [key, '']))
     : Object.fromEntries(Object.keys(DEFAULT_THEME).map(key => [key, tokens[capability][key]]))
@@ -896,6 +1022,7 @@ export function createTheme(overrides = {}, options = {}) {
     name,
     capability,
     artPack,
+    contrast,
     values,
     tokens,
     overrides: explicitOverrides,

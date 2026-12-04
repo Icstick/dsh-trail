@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildLines, buildUnits, createUnitCache } from '../src/ui/view.mjs'
 import { S, CHECK, CARET_CLOSED, CARET_OPEN, TREE_LAST, RAIL } from '../src/render/symbols.mjs'
-import { SPIN_FRAMES } from '../src/ui/spin.mjs'
+import { SPIN_FRAMES, BREATH_GLYPH } from '../src/ui/spin.mjs'
+import { visibleWidth } from '../src/ui/width.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
@@ -222,4 +223,50 @@ test('buildUnits cache invalidates leading separator spacing when events are pre
   const freshLast = fresh.find(u => u.id === before[0].id)
   assert.deepEqual(cachedLast.lines, freshLast.lines)
   assert.equal(cachedLast.lines[0], '')
+})
+
+test('streaming breathing cursor renders only when spin is finite and text is non-empty, and obeys width budget', () => {
+  const details = createDetails({}).values
+  const theme = createTheme('midnight', { capability: 'truecolor' })
+  const makeState = (text, reasoning = '') => ({
+    events: [],
+    header: { id: 'session-stream' },
+    projections: {},
+    hasMore: false,
+    streaming: new Map([['a1', { done: false, text, reasoning }]]),
+  })
+
+  // Omitted / null / non-finite spin never emits the breathing cursor
+  for (const spin of [undefined, null, Number.NaN]) {
+    const units = buildUnits(makeState('hello'), { width: 40, details, theme, spin })
+    const streamUnit = units.find(u => u.id === 'stream')
+    assert.equal(stripAnsi(streamUnit.lines.join('\n')).includes(BREATH_GLYPH), false)
+  }
+
+  // Empty or whitespace-only text (even with active reasoning) does not emit breathing cursor
+  for (const text of ['', '   \n  ']) {
+    const units = buildUnits(makeState(text, 'thinking'), { width: 40, details, theme, spin: 0 })
+    const streamUnit = units.find(u => u.id === 'stream')
+    assert.equal(stripAnsi(streamUnit.lines.join('\n')).includes(BREATH_GLYPH), false)
+  }
+
+  // Active finite spin appends breathing cursor on last non-empty line and alternates phase styling
+  const u0 = buildUnits(makeState('first line\nsecond line'), { width: 40, details, theme, spin: 0 }).find(u => u.id === 'stream')
+  const u5 = buildUnits(makeState('first line\nsecond line'), { width: 40, details, theme, spin: 5 }).find(u => u.id === 'stream')
+  assert.equal(u0.lines.length, 2)
+  assert.equal(stripAnsi(u0.lines[0]), '  first line')
+  assert.equal(stripAnsi(u0.lines[1]), '  second line' + BREATH_GLYPH)
+  assert.equal(stripAnsi(u5.lines[1]), '  second line' + BREATH_GLYPH)
+  assert.notEqual(u0.lines[1], u5.lines[1])
+
+  // Exact width boundary: '  a' (3 cells) + 1 = 4 fits in width=4; '  ab' (4 cells) + 1 > 4 omits cursor
+  const fits = buildUnits(makeState('a'), { width: 4, details, theme: null, spin: 0 }).find(u => u.id === 'stream')
+  assert.equal(fits.lines.length, 1)
+  assert.equal(stripAnsi(fits.lines[0]), '  a' + BREATH_GLYPH)
+  assert.equal(visibleWidth(fits.lines[0]), 4)
+
+  const tight = buildUnits(makeState('ab'), { width: 4, details, theme: null, spin: 0 }).find(u => u.id === 'stream')
+  assert.equal(tight.lines.length, 1)
+  assert.equal(stripAnsi(tight.lines[0]), '  ab')
+  assert.equal(visibleWidth(tight.lines[0]), 4)
 })

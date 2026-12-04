@@ -11,7 +11,7 @@ import {
 import { MASCOT_MODES } from './ascii-art.mjs'
 import { createPending, isApproval } from '../session/pending.mjs'
 import { createDetails } from './detail.mjs'
-import { createTheme } from './theme.mjs'
+import { createTheme, normalizeContrast } from './theme.mjs'
 import { normalizeArtPack } from './art-pack.mjs'
 import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
 import { isLoopbackHost } from '../connect/rpc.mjs'
@@ -58,6 +58,7 @@ export async function openSession({
   outerBorder,
   asciiArt,
   artPack,
+  contrast,
   statusBarLayout,
   processStyle,
   showSessionId,
@@ -117,6 +118,7 @@ export async function openSession({
     ? safeConfig.theme
     : (safeConfig.theme?.preset ?? safeConfig.theme?.name ?? 'midnight')
   let currentArtPack = normalizeArtPack(artPack ?? safeConfig.artPack)
+  let currentContrast = normalizeContrast(contrast ?? safeConfig.contrast)
   // `theme = "auto"` asks the terminal what colour its background is. Anything
   // typed while the answer is in flight is replayed once the keys are attached.
   let replayedInput = ''
@@ -126,7 +128,7 @@ export async function openSession({
     replayedInput = detected.leftover
   }
   const themeInput = safeConfig.theme === 'auto' ? currentThemeName : safeConfig.theme
-  let theme = createTheme(themeInput, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
+  let theme = createTheme(themeInput, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack, contrast: currentContrast })
   const screen = new Screen(stream)
   const paneCaches = new WeakMap()
 
@@ -380,17 +382,43 @@ export async function openSession({
 
   const setTheme = presetName => {
     currentThemeName = presetName
-    theme = createTheme(presetName, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
+    theme = createTheme(presetName, {
+      colorMode: resolvedColorMode,
+      env,
+      stream,
+      artPack: currentArtPack,
+      contrast: currentContrast,
+    })
     setConfigField('theme', presetName)
     refreshAppearanceView()
   }
 
   const setArtPack = packName => {
     currentArtPack = normalizeArtPack(packName)
-    theme = createTheme(currentThemeName, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack })
+    theme = createTheme(currentThemeName, {
+      colorMode: resolvedColorMode,
+      env,
+      stream,
+      artPack: currentArtPack,
+      contrast: currentContrast,
+    })
     setConfigField('artPack', currentArtPack)
     refreshAppearanceView()
     return currentArtPack
+  }
+
+  const setContrast = nextContrast => {
+    currentContrast = normalizeContrast(nextContrast)
+    theme = createTheme(currentThemeName, {
+      colorMode: resolvedColorMode,
+      env,
+      stream,
+      artPack: currentArtPack,
+      contrast: currentContrast,
+    })
+    setConfigField('contrast', currentContrast)
+    refreshAppearanceView()
+    return currentContrast
   }
 
   const setOuterBorder = (nextVal = null) => {
@@ -679,6 +707,8 @@ export async function openSession({
     getThemeName: () => currentThemeName,
     setArtPack,
     getArtPack: () => currentArtPack,
+    setContrast,
+    getContrast: () => currentContrast,
     getPalette: () => paletteOf(theme, theme.capability),
     getCapability: () => theme.capability,
     getWidth: () => screen.size().columns,

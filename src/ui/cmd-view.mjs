@@ -1,4 +1,4 @@
-// View/UI/appearance slash commands: /help, /model, /fold, /unfold, /copy, /details, /theme, /artpack, /border, /layout, /style, /events.
+// View/UI/appearance slash commands: /help, /model, /fold, /unfold, /copy, /details, /theme, /artpack, /contrast, /border, /layout, /style, /events.
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { eventText } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
@@ -9,7 +9,7 @@ import { openList, closeList } from './list-layer.mjs'
 import { buildUnits, lastVisibleUnitId, toggleUnitFold } from './view.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
-import { PRESETS } from './theme.mjs'
+import { PRESETS, normalizeContrast } from './theme.mjs'
 import { ART_PACK_OPTIONS, ART_PACKS, isValidArtPack, normalizeArtPack } from './art-pack.mjs'
 import { MASCOT_MODES, MASCOT_POSES, resolveMascotPose, renderMascotPreview } from './ascii-art.mjs'
 
@@ -480,6 +480,53 @@ export async function runViewCommand(text, ctx) {
       notifyNote(ctx, '已切换视觉风格：' + normalized, { level: 'success' })
     } else {
       notifyNote(ctx, '当前模式不支持切换视觉风格', { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
+  if (text === '/contrast' || text.startsWith('/contrast ')) {
+    const arg = cleanInline(text.slice(9)).trim()
+    const contrastOptions = [
+      { value: 0.9, label: '0.9', desc: '柔和 · 降低前景色差' },
+      { value: 1.0, label: '1.0', desc: '标准（默认）· 原始主题配色' },
+      { value: 1.15, label: '1.15', desc: '高对比 · 增强前景色差' },
+    ]
+    if (!arg) {
+      const curContrast = typeof ctx.getContrast === 'function' ? normalizeContrast(ctx.getContrast()) : 1.0
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: '对比度 (' + contrastOptions.length + ')',
+        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        rows: contrastOptions.map(opt => ({
+          label: (opt.value === curContrast ? '● ' : '○ ') + padTo(opt.label, 8) + opt.desc,
+          onEnter: () => {
+            closeList(ui)
+            if (typeof ctx.setContrast === 'function') {
+              const applied = ctx.setContrast(opt.value)
+              const displayVal = applied === 1 ? '1.0' : String(applied)
+              notifyNote(ctx, '已切换对比度：' + displayVal, { level: 'success' })
+            } else {
+              notifyNote(ctx, '当前模式不支持切换对比度', { level: 'warn' })
+            }
+            redraw()
+          },
+        })),
+      })
+      redraw(); return true
+    }
+    const validArg = arg === '0.9' || arg === '1' || arg === '1.0' || arg === '1.15'
+    if (!validArg) {
+      notifyNote(ctx, '无效对比度：' + clipFlat(arg, 24) + '（可选 0.9 / 1.0 / 1.15）', { level: 'warn' })
+      redraw(); return true
+    }
+    const parsed = normalizeContrast(arg)
+    if (typeof ctx.setContrast === 'function') {
+      const applied = ctx.setContrast(parsed)
+      const displayVal = applied === 1 ? '1.0' : String(applied)
+      notifyNote(ctx, '已切换对比度：' + displayVal, { level: 'success' })
+    } else {
+      notifyNote(ctx, '当前模式不支持切换对比度', { level: 'warn' })
     }
     redraw(); return true
   }

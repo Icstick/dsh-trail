@@ -100,6 +100,8 @@ export function createActions(ctx) {
       getThemeName: ctx.getThemeName,
       setArtPack: ctx.setArtPack,
       getArtPack: ctx.getArtPack,
+      setContrast: ctx.setContrast,
+      getContrast: ctx.getContrast,
       palette: typeof ctx.getPalette === 'function' ? ctx.getPalette() : ctx.palette,
       capability: typeof ctx.getCapability === 'function' ? ctx.getCapability() : ctx.capability,
       width: typeof ctx.getWidth === 'function' ? ctx.getWidth() : ctx.width,

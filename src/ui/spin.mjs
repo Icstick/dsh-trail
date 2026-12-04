@@ -25,3 +25,18 @@ export const spinPhase = (now, periodMs = SPIN_PERIOD_MS) => {
 }
 
 export const spinGlyph = phase => SPIN_FRAMES[mod(Math.trunc(Number.isFinite(phase) ? phase : 0), SPIN_FRAMES.length)]
+
+export const BREATH_GLYPH = '\u258d'
+
+/** Alternating 2-phase breathing state (~500ms per half-cycle at 100ms tick). */
+export const breathPhase = spin => Math.floor(mod(Math.trunc(Number.isFinite(spin) ? spin : 0), 10) / 5)
+
+/** Render the streaming breathing cursor, or empty string when inactive. */
+export const renderBreathCursor = (spin, palette = null) => {
+  if (spin === undefined || spin === null) return ''
+  if (!palette?.reset) return BREATH_GLYPH
+  const color = breathPhase(spin) === 0
+    ? (palette.accent || palette.heading || '')
+    : (palette.dim || palette.reasoning || '')
+  return color ? color + BREATH_GLYPH + palette.reset : BREATH_GLYPH
+}

@@ -21,6 +21,7 @@ import {
 import { extractEditDiffSummary } from './diff.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent, rawTextOf } from './background.mjs'
 import { visibleWidth, clipTo, clipFlat, padTo, highlightAnsi, stripAnsi, tokenizeAnsi } from './width.mjs'
+import { renderBreathCursor } from './spin.mjs'
 
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 const hasVisibleText = value =>
@@ -1472,6 +1473,7 @@ export function buildUnits(state, {
     }
     if (cleanText) {
       entryEmitted = true
+      const textStartIdx = streamLines.length
       renderAssistantMarkdownLines(cleanText, {
         push: streamPush,
         C,
@@ -1483,6 +1485,20 @@ export function buildUnits(state, {
         codeBlockCounter: streamBlockCounter,
         osc8,
       })
+      if (isFiniteNumber(spin)) {
+        const breath = renderBreathCursor(spin, C)
+        const safeWidth = isFiniteNumber(width) && width > 0 ? width : 80
+        if (breath) {
+          for (let i = streamLines.length - 1; i >= textStartIdx; i -= 1) {
+            const line = streamLines[i]
+            if (stripAnsi(line).trim().length === 0) continue
+            if (visibleWidth(line) + 1 <= safeWidth) {
+              streamLines[i] = line + breath
+            }
+            break
+          }
+        }
+      }
     }
     if (entryEmitted) streamFoldKeys.push('stream:' + scope)
   }

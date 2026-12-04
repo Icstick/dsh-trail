@@ -1656,3 +1656,56 @@ test('/sessions leaves a cwd hit unpainted: it sorts, it does not colour', async
   // The card frame contributes resets of its own; the accent is what a paint adds.
   assert.equal(lines[at].includes(paintPalette.accent), false, 'a cwd hit is not painted')
 })
+
+test('/contrast validates args, opens 3-row interactive picker, and updates contrast via setContrast', async () => {
+  const { ctx } = setup()
+  const toasts = []
+  ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
+
+  let curContrast = 1.0
+  ctx.getContrast = () => curContrast
+  ctx.setContrast = val => {
+    curContrast = Number(val)
+    return curContrast
+  }
+
+  // /help documents /contrast
+  assert.equal(await runCommand('/help', ctx), true)
+  const helpLabels = ctx.ui.list.rows.map(r => r.label).join('\n')
+  assert.match(helpLabels, /\/contrast/)
+  ctx.ui.list = null
+
+  // Direct /contrast arguments
+  assert.equal(await runCommand('/contrast 1.15', ctx), true)
+  assert.equal(curContrast, 1.15)
+  assert.equal(toasts.at(-1).opts.level, 'success')
+  assert.match(toasts.at(-1).msg, /1\.15/)
+
+  assert.equal(await runCommand('/contrast 0.9', ctx), true)
+  assert.equal(curContrast, 0.9)
+  assert.equal(toasts.at(-1).opts.level, 'success')
+
+  assert.equal(await runCommand('/contrast 1', ctx), true)
+  assert.equal(curContrast, 1.0)
+  assert.match(toasts.at(-1).msg, /1\.0/)
+
+  // Invalid /contrast value warns without mutating state
+  assert.equal(await runCommand('/contrast 2.5', ctx), true)
+  assert.equal(curContrast, 1.0)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+  assert.match(toasts.at(-1).msg, /无效对比度/)
+
+  assert.equal(await runCommand('/contrast bogus', ctx), true)
+  assert.equal(curContrast, 1.0)
+  assert.equal(toasts.at(-1).opts.level, 'warn')
+
+  // Bare /contrast opens 3-row picker
+  assert.equal(await runCommand('/contrast', ctx), true)
+  assert.ok(ctx.ui.list)
+  assert.equal(ctx.ui.list.rows.length, 3)
+  assert.match(ctx.ui.list.rows[1].label, /^● 1\.0/)
+  ctx.ui.list.rows[2].onEnter()
+  assert.equal(curContrast, 1.15)
+  assert.equal(ctx.ui.list, null)
+  assert.equal(toasts.at(-1).opts.level, 'success')
+})

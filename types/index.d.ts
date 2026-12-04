@@ -30,6 +30,8 @@ export type ArtPackName =
   | 'engineering'
   | 'atelier'
 
+export type ContrastLevel = 0.9 | 1 | 1.15
+
 export type StatusBarLayout = 'B' | 'C'
 export type ProcessStyle = 1 | 2 | 3
 
@@ -79,6 +81,7 @@ export interface TrailConfig {
   orientation: SplitOrientation
   theme: ThemeInput
   artPack: ArtPackName
+  contrast?: ContrastLevel
   statusBarLayout: StatusBarLayout
   processStyle: ProcessStyle
   showSessionId: boolean
@@ -100,6 +103,7 @@ export interface TrailConfig {
 export interface UserPreferences {
   theme?: ThemeInput
   artPack?: ArtPackName
+  contrast?: ContrastLevel
   statusBarLayout?: StatusBarLayout
   processStyle?: ProcessStyle
   showSessionId?: boolean
@@ -761,6 +765,7 @@ export interface OpenSessionOptions {
   outerBorder?: boolean
   asciiArt?: boolean
   artPack?: ArtPackName
+  contrast?: ContrastLevel
   statusBarLayout?: StatusBarLayout
   processStyle?: ProcessStyle
   showSessionId?: boolean
@@ -778,6 +783,7 @@ export interface OpenSessionOptions {
 export interface ThemeInstance {
   name: ThemeName
   artPack: ArtPackName
+  contrast: ContrastLevel
   capability: ColorCapability
   values: Record<string, string>
   tokens: Record<ColorCapability, Record<string, string>>
@@ -787,11 +793,14 @@ export interface ThemeInstance {
 
 export interface CreateThemeOptions {
   artPack?: ArtPackName
+  contrast?: ContrastLevel
   colorMode?: ColorMode
   capability?: ColorCapability
   env?: Record<string, string | undefined>
   stream?: Writable
 }
+
+export type ThemeOptions = CreateThemeOptions
 
 export interface KeymapMatch {
   action: string

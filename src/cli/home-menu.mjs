@@ -5,7 +5,7 @@ import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
 import { renderHomeBanner } from '../ui/ascii-art.mjs'
 import { ART_PACK_OPTIONS, artPackOf, normalizeArtPack } from '../ui/art-pack.mjs'
-import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
+import { normalizeStatusBarLayout, normalizeProcessStyle, normalizeContrast } from '../config.mjs'
 import { buildSessionIndex, sortSessions } from '../ui/session-index.mjs'
 
 export const THEME_OPTIONS = [
@@ -34,6 +34,12 @@ export const PROCESS_STYLE_OPTIONS = [
   { id: 3, label: '3 · 语义微胶囊列', desc: '着色锚点（basic16/NO_COLOR 降级为 [TAG]）' },
 ]
 
+export const CONTRAST_OPTIONS = [
+  { id: 0.9, label: '0.9 · 柔和', desc: '降低对比度，柔和护眼' },
+  { id: 1.0, label: '1.0 · 标准（默认）', desc: '原始主题配色' },
+  { id: 1.15, label: '1.15 · 高对比', desc: '增强前景色差，清晰锐利' },
+]
+
 const activeThemeName = config => {
   const t = config?.theme
   if (typeof t === 'string') return t
@@ -56,6 +62,8 @@ export function buildMenuPage(menuId, ctx) {
   const workspaces = Array.isArray(connStatus?.workspaces) ? connStatus.workspaces : []
   const themeNow = activeThemeName(config)
   const artPackNow = normalizeArtPack(config?.artPack)
+  const contrastNow = normalizeContrast(config?.contrast)
+  const contrastLabel = CONTRAST_OPTIONS.find(opt => opt.id === contrastNow)?.label ?? '1.0 · 标准（默认）'
   const layoutNow = normalizeStatusBarLayout(config?.statusBarLayout)
   const processStyleNow = normalizeProcessStyle(config?.processStyle)
   const systemDetailNow = config?.details?.system ?? 'collapsed'
@@ -512,6 +520,13 @@ export function buildMenuPage(menuId, ctx) {
           submenu: 'prefs-art-pack',
           badge: artPackNow + ' ▸',
           description: 'default / engineering / atelier',
+        },
+        {
+          id: 'pref-contrast',
+          label: '对比度',
+          badge: contrastLabel,
+          description: '0.9 柔和 / 1.0 标准（默认）/ 1.15 高对比（Enter 循环切换）',
+          action: { type: 'toggle-pref', key: 'contrast' },
         },
         {
           id: 'pref-status-bar-layout',

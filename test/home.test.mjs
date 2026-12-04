@@ -632,6 +632,7 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
     saveConfig: async c => {
       saved.push({
         artPack: c.artPack,
+        contrast: c.contrast,
         statusBarLayout: c.statusBarLayout,
         processStyle: c.processStyle,
         outerBorder: c.outerBorder,
@@ -671,20 +672,27 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   assert.equal(frames[frames.length - 1].frame.palette.artPack, 'atelier')
   stdin.emit('data', '\u001b') // back to prefs (cursor stays at index 1 = artPack)
 
-  // Switch statusBarLayout (index 2) to B, processStyle (index 3) to 1, and toggle showSparkline (index 13)
-  stdin.emit('data', '\u001b[B') // index 2 = pref-status-bar-layout
+  // Cycle contrast (index 2) -> 1.15 -> 0.9 -> 1.0 -> 1.15
+  stdin.emit('data', '\u001b[B') // index 2 = pref-contrast
+  stdin.emit('data', '\r') // 1.0 -> 1.15
+  assert.equal(cfg.contrast, 1.15)
+  stdin.emit('data', '\r') // 1.15 -> 0.9
+  assert.equal(cfg.contrast, 0.9)
+
+  // Switch statusBarLayout (index 3) to B, processStyle (index 4) to 1, and toggle showSparkline (index 14)
+  stdin.emit('data', '\u001b[B') // index 3 = pref-status-bar-layout
   stdin.emit('data', '\r') // open prefs-layout
   stdin.emit('data', '2') // B
   assert.equal(cfg.statusBarLayout, 'B')
-  stdin.emit('data', '\u001b') // back to prefs (index 2)
+  stdin.emit('data', '\u001b') // back to prefs (index 3)
 
-  stdin.emit('data', '\u001b[B') // index 3 = pref-process-style
+  stdin.emit('data', '\u001b[B') // index 4 = pref-process-style
   stdin.emit('data', '\r') // open prefs-process-style
   stdin.emit('data', '1') // 1
   assert.equal(cfg.processStyle, 1)
-  stdin.emit('data', '\u001b') // back to prefs (index 3)
+  stdin.emit('data', '\u001b') // back to prefs (index 4)
 
-  // Prefs menu: 3=processStyle, 10=outerBorder, 11=showSessionId, 12=showBranch, 13=showSparkline, ..., 17=save-prefs
+  // Prefs menu: 4=processStyle, 11=outerBorder, 12=showSessionId, 13=showBranch, 14=showSparkline, ..., 18=save-prefs
   for (let i = 0; i < 7; i += 1) stdin.emit('data', '\u001b[B')
   stdin.emit('data', '\r') // toggle outerBorder -> false
   assert.equal(cfg.outerBorder, false)
@@ -699,6 +707,7 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   await new Promise(r => setTimeout(r, 15))
   assert.deepEqual(saved, [{
     artPack: 'atelier',
+    contrast: 0.9,
     statusBarLayout: 'B',
     processStyle: 1,
     outerBorder: false,

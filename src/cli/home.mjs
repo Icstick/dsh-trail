@@ -9,6 +9,7 @@ import { clipFlat } from '../ui/width.mjs'
 import { normalizeKey } from '../ui/keymap.mjs'
 import { isCompact } from '../ui/responsive.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
+import { normalizeContrast } from '../config.mjs'
 import { detectTerminalBackground } from '../ui/terminal-query.mjs'
 import { paletteOf } from '../ui/palette.mjs'
 import { extractAtMention, listLocalFileCandidates, buildCompletionItemsFromCandidates } from '../ui/file-reference.mjs'
@@ -54,6 +55,7 @@ export const home = async ({
     orientation: 'vertical',
     theme: theme ?? 'midnight',
     artPack: 'default',
+    contrast: 1.0,
     statusBarLayout: 'C',
     processStyle: 2,
     showSessionId: true,
@@ -91,6 +93,7 @@ export const home = async ({
     stream: stdout,
     colorMode: localConfig.colorMode ?? colorMode,
     artPack: localConfig.artPack,
+    contrast: normalizeContrast(localConfig.contrast),
   }), capability)
   const refreshPalette = () => {
     capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
@@ -100,6 +103,7 @@ export const home = async ({
       stream: stdout,
       colorMode: localConfig.colorMode ?? colorMode,
       artPack: localConfig.artPack,
+      contrast: normalizeContrast(localConfig.contrast),
     })
     pal = paletteOf(themeObj, capability)
   }
