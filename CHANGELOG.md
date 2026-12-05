@@ -8,10 +8,11 @@ All notable changes to `dsh-trail` are documented in this file.
 - **渲染底座（A6 / A7）**：新增 16ms 帧预算合并器 `frame-scheduler.mjs`（区分交互/resize `urgent` 帧与流式高频节流）；`screen.mjs` 实现受守卫保护的硬件滚动区域（`DECSTBM` + `CSI S/T`，200×60 单行追加滚动输出 127 B ≤ 500 B），并升级 E2E `VirtualScreen` 支持滚动指令。
 - **视觉精修（B1 / B3 / B6）**：沉淀 `docs/visual-rules.md` 视觉规范；Toast 支持 150ms 淡入 / 250ms 淡出与流式正文呼吸游标 `▍`；新增 `contrast` 对比度旋钮（`0.9 / 1.0 / 1.15`）、`/contrast` 命令与首页外观持久化。
 - **只读文件与 Git 面板（C 期一/二/三）**：新增 `/files [subpath]` 文件浏览器（本机多级目录导航 + `syntax.mjs` 预览 + 二进制/体积/越界护栏，远端自动降级为「· 远端（只列不读）」）、`pane.kind` 泛化分屏（`s` 升格分屏、`/split files`、`/split git`、`i` 插入 `@路径`）、`/git` 只读面板（分支、`status --porcelain=v2`、最近 20 条提交与 `diff.mjs` 红绿预览）。
+- **`dsh-trail/core` 库入口（H1）**：客户端核心从 `api.mjs` 抽到 `src/core/client.mjs`，`package.json` 新增 `./core` 导出与 `types/core.d.ts`，`build-bundle` 多产一个 `dist/core.mjs`（284 KB，不含 TUI）。只想驱动会话、不想拖进整个终端界面的调用方用这个；`api.mjs` 退为 71 行门面。顺带把纯函数抽成可单测模块：`event-stream.mjs`、`predicates.mjs`、`session/frames.mjs`、`session/prompt.mjs`、`session/turn-events.mjs`、`session/turn-recorder.mjs`，并清掉 `shortToolVerb` / `renderReasoningBlock` 两个无人引用的别名导出。
 
 ### 重构与修复
 - **小债清理（D7 / D8 / D12 / D13 / D14）**：显式 `colorMode` 优先于环境 `NO_COLOR`；`clipTailTo()` 保留 ANSI SGR 与 OSC 8 样式；`/copy` 不可用时提示 `dsh-trail copy <shortId>` 兜底命令；`<120` 列窄屏保留紧凑后台任务计数；`README.md` 增补 MCP「安全与权限边界」。
-- **大文件拆分（D2）**：将 `view.mjs`、`render-events.mjs`、`api.mjs`、`screen.mjs`、`home-menu.mjs` 拆分为 12 个同级子模块（111 个 `src/**/*.mjs` 零循环依赖，对外导出与 `types/index.d.ts` 零破坏）。
+- **大文件拆分（D2）**：将 `view.mjs`、`render-events.mjs`、`screen.mjs`、`home-menu.mjs` 拆成 9 个同级子模块（零循环依赖，对外导出与 `types/index.d.ts` 零破坏）；`api.mjs` 的客户端核心改由 H1 的 `src/core/client.mjs` 承担，Phase 5 拆出的 `api-watch` / `api-turn` / `api-pending` 三件与它重复，已删除只留一套。
 
 ## [0.4.0] - 2026-12-03
 

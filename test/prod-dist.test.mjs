@@ -503,9 +503,11 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
       fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(stageDir, 'README.md'))
       fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(stageDir, 'LICENSE'))
       fs.copyFileSync(path.join(ROOT, 'types', 'index.d.ts'), path.join(stageDir, 'types', 'index.d.ts'))
+      fs.copyFileSync(path.join(ROOT, 'types', 'core.d.ts'), path.join(stageDir, 'types', 'core.d.ts'))
       fs.copyFileSync(path.join(ROOT, 'deploy', 'config.example.toml'), path.join(stageDir, 'deploy', 'config.example.toml'))
       fs.copyFileSync(built.esmPath, path.join(stageDir, 'dist', 'dsh-trail.mjs'))
       fs.copyFileSync(built.apiPath, path.join(stageDir, 'dist', 'api.mjs'))
+      fs.copyFileSync(built.corePath, path.join(stageDir, 'dist', 'core.mjs'))
 
       const packRes = process.platform === 'win32'
         ? spawnSync(
