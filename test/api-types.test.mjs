@@ -21,11 +21,16 @@ test('package.json types and exports point at declarations that exist', () => {
       import: './dist/core.mjs',
     },
   })
-  // Every export subpath must name files that are actually in the tree.
+  // Types are source files and must exist in the tree. Bundle targets only exist after
+  // `npm run build`, so they are required only when dist/ is present — CI runs the unit
+  // suite before building, and prod-dist covers the built case separately.
+  const distBuilt = fs.existsSync(path.join(ROOT, 'dist'))
   for (const [subpath, entry] of Object.entries(pkg.exports)) {
-    for (const key of ['types', 'import']) {
-      const target = path.join(ROOT, entry[key])
-      assert.ok(fs.existsSync(target), `exports["${subpath}"].${key} points at a missing file: ${entry[key]}`)
+    const typesTarget = path.join(ROOT, entry.types)
+    assert.ok(fs.existsSync(typesTarget), `exports["${subpath}"].types points at a missing file: ${entry.types}`)
+    if (distBuilt) {
+      const importTarget = path.join(ROOT, entry.import)
+      assert.ok(fs.existsSync(importTarget), `exports["${subpath}"].import points at a missing file: ${entry.import}`)
     }
   }
 })
