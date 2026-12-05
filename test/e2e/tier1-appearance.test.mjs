@@ -1764,10 +1764,16 @@ test('T1-F9.2 (F9): horizontal split renders global top bar plus stacked pane he
     return text.includes('TOP_STACK_BODY') && text.includes('BOT_STACK_BODY') && text.includes('Top Pane') && text.includes('Bottom Pane')
   })
   assertFrameBounds(frame.rows.join('\r\n'), 100, 32, 'T1-F9.2')
-  const topPaneHdrIdx = frame.plainRows.findIndex(r => r.includes('#f92a') && r.includes('Top Pane'))
-  const botPaneHdrIdx = frame.plainRows.findIndex(r => r.includes('#f92b') && r.includes('Bottom Pane'))
+  // 只匹配「窗格头」，不能退回 `r.includes('#f92a') && r.includes('Top Pane')` 这种宽松匹配：
+  // 全局顶栏那行同样带聚焦会话的 ●、#f92a 和标题（终端够宽时标题不截断，
+  // 见 120/140 列下顶栏 "● Top Pane #f92a · projects/..."），宽松匹配会先命中顶栏；
+  // 而顶栏没有 [焦点]，下面的断言就会把一个正确渲染报成缺陷。
+  // 窗格头的形状是 `│● #f92a · Top Pane [焦点]`：行内标记符紧跟会话 id，用这一点区分两者。
+  const paneHeaderRe = id => new RegExp(`[●○]\\s+#${id}\\b`)
+  const topPaneHdrIdx = frame.plainRows.findIndex(r => paneHeaderRe('f92a').test(r))
+  const botPaneHdrIdx = frame.plainRows.findIndex(r => paneHeaderRe('f92b').test(r))
   assert.ok(topPaneHdrIdx > 0 && botPaneHdrIdx > topPaneHdrIdx, 'stacked pane headers appear in vertical order')
-  assert.ok(frame.plainRows[topPaneHdrIdx].includes('[焦点]'))
+  assert.ok(frame.plainRows[topPaneHdrIdx].includes('[焦点]'), 'focused top pane header carries [焦点]')
 })
 
 test('T1-F9.3 (F9): Ctrl+B w switches focus, moves [焦点] and ●, and updates global top bar context', async t => {

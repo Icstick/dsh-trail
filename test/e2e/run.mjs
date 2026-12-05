@@ -11,6 +11,74 @@ import { stripAnsi } from './harness/assertions.mjs'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '..', '..')
 const SELF_TEST_FILE = path.join(HERE, 'harness', 'harness.self.test.mjs')
+const SRC_DIR = path.join(REPO_ROOT, 'src')
+const DIST_DIR = path.join(REPO_ROOT, 'dist')
+
+/**
+ * Newest regular file (recursively) under `dir`, or null when the directory is absent.
+ */
+function findNewestFile(dir) {
+  let newest = null
+  const walk = current => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const abs = path.join(current, entry.name)
+      if (entry.isDirectory()) {
+        walk(abs)
+      } else if (entry.isFile()) {
+        const mtimeMs = fs.statSync(abs).mtimeMs
+        if (newest === null || mtimeMs > newest.mtimeMs) newest = { path: abs, mtimeMs }
+      }
+    }
+  }
+  walk(dir)
+  return newest
+}
+
+/**
+ * Oldest `dist/*.mjs` bundle: the last time every bundle was produced. Null when
+ * dist/ is missing or holds no .mjs bundles.
+ */
+function findOldestDistBundle() {
+  if (!fs.existsSync(DIST_DIR)) return null
+  const bundles = fs.readdirSync(DIST_DIR, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.mjs'))
+    .map(entry => {
+      const abs = path.join(DIST_DIR, entry.name)
+      return { path: abs, mtimeMs: fs.statSync(abs).mtimeMs }
+    })
+  if (bundles.length === 0) return null
+  return bundles.reduce((oldest, next) => (next.mtimeMs < oldest.mtimeMs ? next : oldest), bundles[0])
+}
+
+/**
+ * dist/ is gitignored and produced by `npm run build`. Several e2e suites import
+ * dist/*.mjs directly (SDK/bin contracts), so running them against bundles older
+ * than src/ silently asserts the previous build. Refuse to run instead.
+ *
+ * Returns a human-readable failure message, or null when dist/ is fresh.
+ */
+function describeStaleDist() {
+  const rel = abs => path.relative(REPO_ROOT, abs).replace(/\\/g, '/')
+  const oldestBundle = findOldestDistBundle()
+  if (oldestBundle === null) {
+    return [
+      'run.mjs: dist/ has no built bundles.',
+      'e2e suites import dist/*.mjs, so run `npm run build` before the e2e tiers.',
+      '',
+    ].join('\n')
+  }
+  if (!fs.existsSync(SRC_DIR)) return null
+  const newestSrc = findNewestFile(SRC_DIR)
+  if (newestSrc === null || newestSrc.mtimeMs <= oldestBundle.mtimeMs) return null
+  return [
+    'run.mjs: dist/ is stale — src/ changed after the last build.',
+    `  newest src:  ${rel(newestSrc.path)} (${new Date(newestSrc.mtimeMs).toISOString()})`,
+    `  oldest dist: ${rel(oldestBundle.path)} (${new Date(oldestBundle.mtimeMs).toISOString()})`,
+    'e2e suites import dist/*.mjs, so this run would test stale code.',
+    'Run `npm run build` first (dist/ is gitignored and not shared with CI).',
+    '',
+  ].join('\n')
+}
 
 function printUsage() {
   process.stdout.write([
@@ -186,6 +254,15 @@ async function main() {
   if (opts.help) {
     printUsage()
     return
+  }
+
+  if (opts.tiers.length > 0) {
+    const staleDist = describeStaleDist()
+    if (staleDist) {
+      process.stderr.write(staleDist)
+      process.exitCode = 1
+      return
+    }
   }
 
   const summaries = []

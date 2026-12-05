@@ -30,6 +30,7 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **验证基线**：
   - Phase 5 收口时（v0.5 分支）：`npm run check`、`npm test` **1061/1061**、`NO_COLOR=1 npm test` **1061/1061**、`npm run test:pressure` **4/4**、`npm run build` 全通过。
   - 2026-12-05 合并 H1 后（`dev`）：只跑受影响套件——api / api-types / core-entry / session-frames / session-prompt / session-turn-events / session-turn-recorder / prod-dist / mcp / commands-run **176/176**，session-view / session-keys / session-screen / session-split / home / commands / view / view-units / render-events / run / cli **312/312**，`npm run build` 产出 `dsh-trail.mjs` / `dsh-trail.cjs` / `api.mjs` / `core.mjs`；全量整卷以 CI 三平台结果为准。
+  - 2026-12-05 审查批次（`fix/review-batch`）：六条轨 + 三道验证门。受影响面 278/278、e2e（tier1-appearance + tier1-sdk + harness.self）**95/95** 全绿，`npm run build` 产出四个 bundle。修复见 [../CHANGELOG.md](../CHANGELOG.md) 的「审查批次修复」；三道门挖出的漏修（回放只修了一半、粘贴跨块回归、测试阈值过紧）已在第二轮补齐。
   - **E2E 平台差异（2026-12-05 实测）**：Windows 本机 `332/334`，两条红——`T1-F9.2` 水平分屏 pane header 缺 `[焦点]`、`harness.self` 的 tui-runner 临时工作区留 `M README.md`（本机 `core.autocrlf=true`）。两条在 `v0.4.0` 基线（`d9e29c5`）上**同样红**，不是 v0.5 引入的回归；此前「334/334」的记法缺平台限定。
 - **剩余**：Phase 6 发版与六平台 CI（D4）、外部 Host 依赖项（D5 / D6 / D9）。
 
@@ -261,7 +262,7 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 
 ## 代码结构
 
-共 **115 个 `.mjs` 文件 / 36,849 行**（按 `.split('\n')` 计；含 `ui/sanitize.mjs` 3 行兼容重导出）。
+共 **115 个 `.mjs` 文件 / 37,522 行**（按 `.split('\n')` 计；含 `ui/sanitize.mjs` 3 行兼容重导出）。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|

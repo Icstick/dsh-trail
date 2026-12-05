@@ -457,7 +457,35 @@ test('tui-runner: runCli env isolation, spawnTui alt-screen/resize, and createTe
   }
 
   // 3. createTempArtPackWorkspace synthetic patch apply/revert & cleanup
-  const ws = createTempArtPackWorkspace()
+  //
+  // The host git config may set core.autocrlf=true (this A machine does). createTempArtPackWorkspace
+  // runs git init/add/commit with the host config, and the synthetic patch apply/revert below also
+  // goes through core.autocrlf: measured here with autocrlf=true, the committed README.md blob is
+  // LF while the working tree stays CRLF, so `git status --porcelain` reports a bogus
+  // `M README.md` even though the patch was fully reverted. Passing `-c core.autocrlf=false` to
+  // that one status call is not enough (the LF/CRLF split is already baked in at commit time); the
+  // whole create → patch → runTests → status window has to run under core.autocrlf=false.
+  // Use git's config environment so every child git (init, add, commit, apply, status) sees it,
+  // and restore the caller environment in finally so the rest of this process keeps the host config.
+  const GIT_CONFIG_ENV_KEYS = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']
+  const savedGitConfigEnv = Object.fromEntries(GIT_CONFIG_ENV_KEYS.map(key => [key, process.env[key]]))
+  const restoreGitConfigEnv = () => {
+    for (const key of GIT_CONFIG_ENV_KEYS) {
+      const value = savedGitConfigEnv[key]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  process.env.GIT_CONFIG_COUNT = '1'
+  process.env.GIT_CONFIG_KEY_0 = 'core.autocrlf'
+  process.env.GIT_CONFIG_VALUE_0 = 'false'
+  let ws
+  try {
+    ws = createTempArtPackWorkspace()
+  } catch (err) {
+    restoreGitConfigEnv()
+    throw err
+  }
   const patchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-e2e-self-patch-'))
   try {
     const patchFile = path.join(patchDir, 'synthetic.patch')
@@ -500,6 +528,7 @@ test('tui-runner: runCli env isolation, spawnTui alt-screen/resize, and createTe
     assert.equal(fs.existsSync(untrackedFile), false, 'ws.reset() should remove untracked files')
     assert.equal(fs.existsSync(path.join(ws.dir, 'node_modules')), true, 'ws.reset() should preserve node_modules')
   } finally {
+    restoreGitConfigEnv()
     const wsDir = ws.dir
     const repoModules = path.join(REPO_ROOT, 'node_modules')
     const repoModulesExisted = fs.existsSync(repoModules)

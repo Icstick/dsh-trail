@@ -1,6 +1,6 @@
 // UI overlay wrapper around src/session/pending.mjs: renders rounded approval
 // and question cards via card.mjs and handles empty-composer pending shortcuts.
-import { isApproval, isQuestion } from '../session/pending.mjs'
+import { isApproval, isQuestion, LOCAL_DISCARD_FAILURES } from '../session/pending.mjs'
 import { S } from '../render/symbols.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { normalizeKey } from './keymap.mjs'
@@ -18,6 +18,25 @@ const firstClean = candidates => {
 const isCriticalApproval = req =>
   Boolean(req?.destructive) || req?.severity === 'critical' || req?.risk === 'critical' || req?.risk === 'high'
 
+// A reader panel (the trajectory view, /model, a mascot preview ...) is drawn over
+// the card and owns the keyboard until it is closed. A card that arrives behind it
+// must not answer for it: Esc there means "close the panel", not "hand this approval
+// to another client".
+const readerPanelOpen = ui => {
+  const popup = ui?.popupOverride
+  return Array.isArray(popup) ? popup.length > 0 : Boolean(popup)
+}
+
+// The failure count after which the card offers a way out that does not need the
+// Host at all, and whether this card qualifies yet.
+const failureCountOf = item => (Number.isInteger(item?.failCount) ? item.failCount : 0)
+
+// Keys that would answer the card. Alt chords and kitty CSI-u sequences all start
+// with ESC, so they are covered by the prefix test alongside the bare Esc itself.
+const isDecisionKey = key =>
+  /^[1-9]$/u.test(key) || /^[yYnN]$/u.test(key) || key === '\r' || key === '\n' || key.startsWith('\u001b')
+const canDiscard = item => Boolean(item?.stale) || failureCountOf(item) >= LOCAL_DISCARD_FAILURES
+
 export function createPendingLayer({
   pending,
   ui,
@@ -27,6 +46,7 @@ export function createPendingLayer({
   answerApproval,
   answerPending,
   toggleOption,
+  discardPending,
   getPalette,
   paletteOfFrame,
   isSplit = () => false,
@@ -53,6 +73,37 @@ export function createPendingLayer({
     return shortSid
   }
 
+  // What the card says about its own delivery: a card that has been failing, or
+  // that survived a reconnect, has to admit it instead of looking freshly arrived.
+  const statusRows = item => {
+    const rows = []
+    if (item.stale) rows.push('事件流已重连 · 这张卡可能已失效')
+    const failures = failureCountOf(item)
+    if (failures > 0) rows.push('提交失败 ' + failures + ' 次 · 可能未生效')
+    if (item.inFlight) rows.push('已发出 · 等待 Host 确认')
+    return rows
+  }
+
+  const approvalHint = (item, composerEmpty) => {
+    if (item.inFlight) return '提交中… 等待 Host 确认'
+    if (readerPanelOpen(ui)) return '面板打开中 · Esc 关闭面板后再处理这张卡'
+    if (!composerEmpty) {
+      return 'Alt+Y 允许一次 · Alt+N 拒绝 · Esc 转交'
+    }
+    return canDiscard(item)
+      ? 'y 允许一次 · n 拒绝 · x 本地丢弃（可能未生效）'
+      : 'y 允许一次 · n 拒绝 · Esc 转交'
+  }
+
+  const questionHint = (item, composerEmpty) => {
+    if (item.inFlight) return '提交中… 等待 Host 确认'
+    if (readerPanelOpen(ui)) return '面板打开中 · Esc 关闭面板后再处理这张卡'
+    if (!composerEmpty) return '输入框有内容：Esc 转交，清空后可选'
+    return canDiscard(item)
+      ? '1-9 选择 · Enter 提交 · x 本地丢弃（可能未生效）'
+      : '1-9 选择 · Enter 提交 · Esc 转交'
+  }
+
   const lines = (ctx = {}) => {
     const item = pending?.first
     if (!item) return []
@@ -74,10 +125,8 @@ export function createPendingLayer({
       return renderCard({
         title: S.approval + ' [\u6388\u6743] ' + toolName,
         badge,
-        rows: [reason ? clipWithEllipsis(reason, 240) : '\u786e\u8ba4\u6267\u884c\u6b64\u64cd\u4f5c\uff1f'],
-        hint: composerEmpty
-          ? 'y \u5141\u8bb8\u4e00\u6b21 \u00b7 n \u62d2\u7edd \u00b7 Esc \u8f6c\u4ea4'
-          : 'Alt+Y \u5141\u8bb8\u4e00\u6b21 \u00b7 Alt+N \u62d2\u7edd \u00b7 Esc \u8f6c\u4ea4',
+        rows: [reason ? clipWithEllipsis(reason, 240) : '\u786e\u8ba4\u6267\u884c\u6b64\u64cd\u4f5c\uff1f', ...statusRows(item)],
+        hint: approvalHint(item, composerEmpty),
         width,
         palette,
         borderRole,
@@ -101,10 +150,8 @@ export function createPendingLayer({
       return renderCard({
         title: '? \u9700\u8981\u786e\u8ba4',
         badge: paneBadge,
-        rows: [prompt, ...optRows],
-        hint: composerEmpty
-          ? '1-9 \u9009\u62e9 \u00b7 Enter \u63d0\u4ea4 \u00b7 Esc \u8f6c\u4ea4'
-          : '\u8f93\u5165\u6846\u6709\u5185\u5bb9\uff1aEsc \u8f6c\u4ea4\uff0c\u6e05\u7a7a\u540e\u53ef\u9009',
+        rows: [prompt, ...optRows, ...statusRows(item)],
+        hint: questionHint(item, composerEmpty),
         width,
         palette,
         borderRole: 'accent',
@@ -128,8 +175,23 @@ export function createPendingLayer({
   const handleKey = (rawKey, _ctx = {}) => {
     const item = pending?.first
     if (!item) return false
+    // One decision at a time: while this card's outcome is on its way, the keys
+    // that would send a second one are swallowed, so two quick "y" presses cannot
+    // become two $events/result sends. Everything else keeps flowing: a request that
+    // never comes back must not hold Ctrl+C or ordinary typing hostage.
+    if (item.inFlight) return isDecisionKey(normalizeKey(rawKey))
+    // A reader panel is drawn over the card and owns the keyboard until it closes.
+    if (readerPanelOpen(ui)) return false
     const key = normalizeKey(rawKey)
     const composerEmpty = String(ui?.input ?? '').length === 0
+
+    // The way out that does not need the Host: only offered once the card has
+    // proved undeliverable (a reconnect, or repeated submission failures).
+    if (composerEmpty && (key === 'x' || key === 'X') && canDiscard(item)) {
+      if (discardPending) void discardPending(item)
+      else pending.remove(item.eventId)
+      return true
+    }
 
     if (key === '\u001b') {
       void settle?.({ kind: 'next' })
@@ -197,6 +259,12 @@ export function createPendingLayer({
     id: 'pending',
     priority: 30,
     modal: true,
+    // Cheap visibility check for the stack's open-order routing (no card render).
+    isOpen: () => pending?.first != null,
+    // A card owns the keys under it only while it is actually deciding: an empty
+    // composer and no reader panel. Otherwise a bare "y" has to stay a typed
+    // letter, and the keys must reach whatever is under the card.
+    blocksBelow: () => String(ui?.input ?? '').length === 0 && !readerPanelOpen(ui),
     lines,
     handleKey,
   }

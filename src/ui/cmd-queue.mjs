@@ -105,7 +105,9 @@ export async function runQueue(text, ctx) {
                   .join('\n')
                 const body = stripTerminalControls(rawBody, { preserveNewlines: true })
                 closeList(ui)
-                ui.editing = { itemId: item.id }
+                // The queue belongs to the session this command ran in, not to
+                // whatever pane happens to be focused when Enter is pressed later.
+                ui.editing = { itemId: item.id, sessionId }
                 ui.input = body
                 notify(ctx, '编辑排队项：Enter 保存 · Esc 取消', { level: 'info' })
                 redraw()

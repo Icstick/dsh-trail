@@ -392,6 +392,11 @@ test('F2.1: package.json exports, types, bin, files, and zero runtime dependenci
       types: './types/index.d.ts',
       import: './dist/api.mjs',
     },
+    // The headless client on its own: importing this must not drag the TUI in.
+    './core': {
+      types: './types/core.d.ts',
+      import: './dist/core.mjs',
+    },
   })
   assert.deepEqual(pkg.bin, {
     'dsh-trail': './dist/dsh-trail.mjs',
@@ -399,7 +404,9 @@ test('F2.1: package.json exports, types, bin, files, and zero runtime dependenci
   assert.deepEqual(pkg.files, [
     'dist/dsh-trail.mjs',
     'dist/api.mjs',
+    'dist/core.mjs',
     'types/index.d.ts',
+    'types/core.d.ts',
     'deploy/config.example.toml',
     'README.md',
     'LICENSE',

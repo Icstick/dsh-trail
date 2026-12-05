@@ -172,7 +172,7 @@ test('openSession clears initialPromptTimer on early exit without sending RPC', 
   assert.equal(mocks.calls.rpc.some(c => c.method === 'session/prompt'), false)
 })
 
-test('layer stack integration: completion Esc does not re-open completions or close list/pending, and Esc cascades cleanly', async () => {
+test('layer stack integration: the last thing opened takes Esc -- completion, then list, then the card', async () => {
   const { stream, input } = createFakeTty(90, 30)
   const mocks = baseMocks({
     eventsFrames: [
@@ -219,19 +219,21 @@ test('layer stack integration: completion Esc does not re-open completions or cl
   assert.ok(afterEsc1.includes('[授权] write_file'), 'pending stays open')
   assert.ok(afterEsc1.includes('详细程度'), 'list stays open')
 
-  // Esc 2: settles pending with { kind: 'next' } while list stays open
+  // Esc 2: the list was opened *after* the card arrived, so the list is what the
+  // next Esc belongs to. Fixed priority used to hand this Esc to the card and
+  // transfer the approval to another client behind the reader's back.
+  stream.clear()
+  input.emit('data', '\u001b')
+  await flush()
+  assert.equal(mocks.calls.rpc.some(c => c.method === '$events/result'), false, 'list owns this Esc, not the card')
+  assert.equal(stripAnsi(stream.text).includes('详细程度'), false, 'list closed')
+
+  // Esc 3: with nothing above it, the card now takes the Esc (hand over to another client)
   stream.clear()
   input.emit('data', '\u001b')
   await flush()
   const settleCall = mocks.calls.rpc.find(c => c.method === '$events/result')
   assert.deepEqual(settleCall.args.outcome, { kind: 'next' })
-  assert.ok(stripAnsi(stream.text).includes('详细程度'), 'list still open after pending settled')
-
-  // Esc 3: closes list
-  stream.clear()
-  input.emit('data', '\u001b')
-  await flush()
-  assert.equal(stripAnsi(stream.text).includes('详细程度'), false)
 
   input.emit('data', '\u0004')
   await done
@@ -1773,3 +1775,223 @@ test('openSession supports /files fullscreen, dir navigation, i mention insertio
     try { rmSync(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) } catch {}
   }
 })
+test('a second y while the first $events/result is in flight is swallowed, not sent twice', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  let release = null
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-lock' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-lock',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm', callId: 'c-lock' },
+      },
+    ],
+    rpcHandler: async method => {
+      if (method === '$events/result') {
+        // Hold the first answer open so the second key lands while it is in flight.
+        await new Promise(resolve => { release = resolve })
+      }
+      return {}
+    },
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('[授权] write_file'))
+
+  input.emit('data', 'y')
+  await flush()
+  input.emit('data', 'y')
+  await flush()
+  const results = mocks.calls.rpc.filter(call => call.method === '$events/result')
+  assert.equal(results.length, 1, 'the second y must not send the same eventId again')
+  assert.deepEqual(results[0].args.outcome, { kind: 'result', value: 'allowed-once' })
+
+  release?.()
+  await flush()
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('a settle that keeps failing counts the failures, keeps the card, and offers a local discard', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-fail' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-fail',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm' },
+      },
+    ],
+    rpcHandler: async method => {
+      if (method === '$events/result') throw new Error('ECONNRESET')
+      return {}
+    },
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    input.emit('data', 'n')
+    await flush()
+  }
+  const attempts = mocks.calls.rpc.filter(call => call.method === '$events/result')
+  assert.equal(attempts.length, 3, 'each failure releases the lock so the reader can retry')
+  const plain = stripAnsi(stream.text)
+  assert.ok(plain.includes('提交失败 3 次'), 'the card says how often it failed: ' + plain.slice(-600))
+  assert.ok(plain.includes('x 本地丢弃'), 'the way out is advertised once the limit is reached')
+
+  stream.clear()
+  input.emit('data', 'x')
+  await flush()
+  assert.equal(
+    mocks.calls.rpc.filter(call => call.method === '$events/result').length, 3,
+    'a local discard talks to nobody',
+  )
+  assert.equal(stripAnsi(stream.text).includes('[授权] write_file'), false, 'the card is gone from the frame')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('an open reader panel keeps Esc: the approval card behind it does not hand itself off', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-panel' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-panel',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm' },
+      },
+    ],
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // /trajectory with no turns opens the reader panel over the card.
+  input.emit('data', '/trajectory\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('轨迹'))
+
+  stream.clear()
+  input.emit('data', '\u001b')
+  await flush()
+  assert.equal(
+    mocks.calls.rpc.some(call => call.method === '$events/result'), false,
+    'Esc belonged to the panel, not to the card underneath it',
+  )
+  assert.equal(stripAnsi(stream.text).includes('轨迹'), false, 'the panel closed')
+
+  // The card is still there and still answerable once the panel is out of the way.
+  input.emit('data', 'y')
+  await flush()
+  const settled = mocks.calls.rpc.find(call => call.method === '$events/result')
+  assert.deepEqual(settled?.args?.outcome, { kind: 'result', value: 'allowed-once' })
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('a digit typed into a list opened after a card never reaches the card behind it', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-digits' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-digits',
+        agentId: 'session-1',
+        event: 'user-questions/request',
+        request: {
+          questions: [{
+            id: 'q-digits',
+            question: '选一个？',
+            options: [{ label: '甲' }, { label: '乙' }],
+          }],
+        },
+      },
+    ],
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    stream,
+    input,
+  })
+  await flush()
+
+  // Open a list *after* the card arrived: the list is what the keys belong to now.
+  input.emit('data', '/details\r')
+  await flush()
+  assert.ok(stripAnsi(stream.text).includes('详细程度'))
+
+  input.emit('data', '1')
+  await flush()
+  // The digit may end up in the composer (typing while a panel is open still has to
+  // work), but it must never reach the card: no option is toggled behind the list.
+  assert.equal(stripAnsi(stream.text).includes('◉'), false, 'no option was toggled')
+  stream.clear()
+  input.emit('data', '\u001b')
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('详细程度'), false, 'list closed on Esc')
+
+  // Clear the composer (Ctrl+C clears the draft first), then Enter: with nothing
+  // selected the card refuses instead of answering the Host.
+  input.emit('data', '\u0003')
+  await flush()
+  stream.clear()
+  input.emit('data', '\r')
+  await flush()
+  assert.equal(
+    mocks.calls.rpc.some(call => call.method === '$events/result'), false,
+    'the 1 never reached the question card, so there is nothing to answer',
+  )
+  assert.ok(stripAnsi(stream.text).includes('请先按数字选择'), 'the card says nothing is selected')
+
+  input.emit('data', '\u0004')
+  await done
+})
+

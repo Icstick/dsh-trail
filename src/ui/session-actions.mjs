@@ -44,13 +44,23 @@ export function createActions(ctx) {
     // Enter while editing a queued item replaces that item instead of sending a
     // prompt: the composer was borrowed to type the replacement.
     if (ui.editing) {
-      const { itemId } = ui.editing
+      const { itemId, sessionId: editingSessionId } = ui.editing
       const replacement = ui.input.trim()
       ui.editing = null
       setInput('')
+      const targetPane = getTargetSessionPane()
+      // The edit was borrowed from one session's queue. If the focused pane moved
+      // on, sending it would rewrite (or fail to find) an item in another session's
+      // queue and report it as "already running" -- drop it here instead.
+      const movedOn = editingSessionId != null && String(editingSessionId) !== ''
+        && String(editingSessionId) !== String(targetPane?.sessionId ?? '')
+      if (movedOn) {
+        showNote('已切换会话，丢弃这次排队项编辑', 'warn')
+        redraw()
+        return
+      }
       if (replacement) {
         try {
-          const targetPane = getTargetSessionPane()
           await rpc('session/updateQueue', { request: {
             sessionId: targetPane.sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text: replacement }] },
           } })

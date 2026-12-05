@@ -183,3 +183,41 @@ test('cancel frame removes pending item and calls onReady', async t => {
   ])
   assert.equal(pending.items.length, 0)
 })
+test('a reconnect with a new clientId marks the cards collected under the old one as stale', async t => {
+  const pending = createPending()
+  const ui = { clientId: null }
+  const notes = []
+  let attempt = 0
+  let releaseWait = null
+  const handle = startEvents({
+    openStream: async function* (options) {
+      attempt += 1
+      if (attempt === 1) {
+        yield { type: 'ready', clientId: 'client-old' }
+        yield { type: 'waterfall', eventId: 'ev-old', agentId: 'session-1', event: 'approval/request', request: { toolName: 'bash' } }
+        return // clean EOF: the connection is gone
+      }
+      yield { type: 'ready', clientId: 'client-new' }
+      await new Promise(resolve => options.signal.addEventListener('abort', resolve, { once: true }))
+    },
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    ui,
+    panes: [{ sessionId: 'session-1' }],
+    pending,
+    onNote: note => notes.push(note),
+    wait: () => new Promise(resolve => { releaseWait = resolve }),
+  })
+  t.after(() => handle.stop())
+
+  await flush()
+  assert.equal(pending.items.length, 1)
+  assert.equal(pending.first.stale, false)
+  assert.deepEqual(notes, ['事件流断开'])
+
+  releaseWait(); await flush()
+  assert.equal(ui.clientId, 'client-new')
+  assert.equal(pending.first.stale, true, 'the old card can no longer be answered')
+  assert.ok(notes.some(note => note.includes('旧审批卡')), 'and it says so: ' + JSON.stringify(notes))
+})
+

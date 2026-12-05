@@ -461,6 +461,13 @@ export interface FollowSessionClientOptions {
   maxMessages?: number
   throughSeq?: number | null
   assistantStream?: boolean
+  /**
+   * Default true: replay the daemon cache before the live stream. Pass false for
+   * a one-shot read — it needs the connection to expose `followSession`; a
+   * connection with only `replayFollow` throws ERR_REPLAY_UNAVAILABLE instead of
+   * silently replaying.
+   */
+  replay?: boolean
   signal?: AbortSignal
 }
 
@@ -577,6 +584,8 @@ export interface WatchSessionOptions {
   throughSeq?: number | null
   assistantStream?: boolean
   includeSnapshot?: boolean
+  /** Same contract as FollowSessionClientOptions.replay; default true. */
+  replay?: boolean
   signal?: AbortSignal
 }
 

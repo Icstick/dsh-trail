@@ -3,6 +3,8 @@
 import { createControlStripper } from '../render/sanitize.mjs'
 import { segmentGraphemes, graphemeWidth } from '../ui/width.mjs'
 import { tokenizeKeys } from '../ui/keymap.mjs'
+// Shared with the session composer: one rule for "this paste is never going to end".
+import { createPasteWatchdog, findPasteEscape } from '../ui/bottom.mjs'
 
 export const isPrintable = key => {
   if (typeof key !== 'string' || key.length === 0) return false
@@ -151,11 +153,26 @@ const findCtrlTerminator = (str, start, allowBel) => {
   return -1
 }
 
-export const createInputProcessor = () => {
+export const createInputProcessor = (options = {}) => {
+  const { pasteTimeoutMs } = options && typeof options === 'object' ? options : {}
   let pasting = false
   let pasteStripper = createControlStripper({ preserveNewlines: false })
   let pasteTail = ''
   let ctrlCarry = ''
+
+  // A paste whose closing marker never arrives used to swallow every later key.
+  // When the stream goes quiet for a whole window, leave paste mode; whatever was
+  // held back as a possible partial marker is re-parsed with the next chunk.
+  const watchdog = createPasteWatchdog({
+    timeoutMs: pasteTimeoutMs,
+    onExpire: () => {
+      if (!pasting) return
+      pasting = false
+      ctrlCarry = pasteTail + ctrlCarry
+      pasteTail = ''
+      pasteStripper = createControlStripper({ preserveNewlines: false })
+    },
+  })
 
   const consumeOutsidePaste = input => {
     const str = ctrlCarry + input
@@ -245,13 +262,33 @@ export const createInputProcessor = () => {
         const combined = pasteTail + remaining
         pasteTail = ''
         remaining = ''
+        watchdog.arm()
         const endIdx = combined.indexOf(PASTE_END)
+        const bodyEnd = endIdx === -1 ? combined.length : endIdx
+        // Ctrl+C / Ctrl+Z, or an Esc that is not the start of a sequence, ends a
+        // paste the terminal never closed. Text before it still lands; the escape
+        // key itself is re-parsed below as a normal key press.
+        const escapeAt = findPasteEscape(combined.slice(0, bodyEnd), { trailingEsc: false })
+        if (escapeAt !== -1) {
+          const head = combined.slice(0, escapeAt)
+          if (head) {
+            const text = pasteStripper.push(head)
+            pasteStripper.flush()
+            if (text) events.push({ type: 'paste', text })
+          }
+          pasting = false
+          watchdog.clear()
+          pasteStripper = createControlStripper({ preserveNewlines: false })
+          remaining = combined.slice(escapeAt)
+          continue
+        }
         if (endIdx !== -1) {
           const body = combined.slice(0, endIdx)
           const text = pasteStripper.push(body)
           pasteStripper.flush()
           if (text) events.push({ type: 'paste', text })
           pasting = false
+          watchdog.clear()
           pasteStripper = createControlStripper({ preserveNewlines: false })
           remaining = combined.slice(endIdx + PASTE_END.length)
           continue
@@ -277,6 +314,7 @@ export const createInputProcessor = () => {
       pasting = true
       pasteStripper = createControlStripper({ preserveNewlines: false })
       pasteTail = ''
+      watchdog.arm()
       remaining = res.rest.slice(res.pasteAt)
     }
 

@@ -210,3 +210,52 @@ test('Tier5 Finding 5: /mascot preview duo via createActions uses current palett
     assert.ok(visibleWidth(line) <= 40, `line exceeds width 40: ${visibleWidth(line)}`)
   }
 })
+test('an edit borrowed from another session is dropped instead of sent to the focused one', async () => {
+  const calls = []
+  const ui = {
+    input: '改写后的文字', cursor: 6, completions: [], completionIndex: 0, steer: false,
+    // Borrowed while session-0 was focused; the pane moved on since.
+    editing: { itemId: 'item-3', sessionId: 'session-0' },
+  }
+  const extra = { note: '', running: false, queueSize: 0 }
+  const toasts = []
+  const actions = createActions({
+    rpc: async (method, args) => { calls.push({ method, args }); return {} },
+    ui,
+    panes: [{ sessionId: 'session-1', extra, refreshQueue: async () => {} }],
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    toast: { show: (text, opts) => toasts.push({ text, opts }) },
+    noteTimer: () => {}, redraw: () => {}, restore: () => {}, openInPane: () => () => {},
+    get focus() { return 0 }, get state() { return {} }, get extra() { return extra },
+  })
+  await actions.submit()
+  assert.equal(calls.some(call => call.method === 'session/updateQueue'), false, 'nothing is sent to another session')
+  assert.equal(calls.some(call => call.method === 'session/prompt'), false, 'and it is not sent as a prompt either')
+  assert.match(toasts.at(-1).text, /已切换会话/)
+  assert.equal(ui.editing, null)
+  assert.equal(ui.input, '')
+})
+
+test('an edit that stayed in its own session is still sent', async () => {
+  const calls = []
+  const ui = {
+    input: '改写后的文字', cursor: 6, completions: [], completionIndex: 0, steer: false,
+    editing: { itemId: 'item-3', sessionId: 'session-1' },
+  }
+  const extra = { note: '', running: false, queueSize: 0 }
+  const actions = createActions({
+    rpc: async (method, args) => { calls.push({ method, args }); return {} },
+    ui,
+    panes: [{ sessionId: 'session-1', extra, refreshQueue: async () => {} }],
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    noteTimer: () => {}, redraw: () => {}, restore: () => {}, openInPane: () => () => {},
+    get focus() { return 0 }, get state() { return {} }, get extra() { return extra },
+  })
+  await actions.submit()
+  const edit = calls.find(call => call.method === 'session/updateQueue')
+  assert.deepEqual(edit.args.request, {
+    sessionId: 'session-1', itemId: 'item-3',
+    action: { kind: 'edit', content: [{ type: 'text', text: '改写后的文字' }] },
+  })
+})
+

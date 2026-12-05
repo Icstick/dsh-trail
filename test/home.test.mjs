@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events'
 import { home } from '../src/cli/home.mjs'
 import { Screen } from '../src/ui/screen.mjs'
 import { buildMenuPage } from '../src/cli/home-menu.mjs'
+import { createInputProcessor } from '../src/cli/home-input.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 
 function makeTty(columns = 80, rows = 24) {
@@ -773,3 +774,26 @@ test('the split-screen chooser hides subagent Sessions by default and says how m
   // The back row is still there, and it is still the last one.
   assert.equal(page.items[page.items.length - 1].id, 'back')
 })
+test('createInputProcessor: Ctrl+C ends a paste that never closed and re-parses the key after it', () => {
+  const feed = createInputProcessor()
+  assert.deepEqual(feed('\u001b[200~abc'), [{ type: 'paste', text: 'abc' }])
+  assert.deepEqual(feed('\u0003'), [{ type: 'key', key: '\u0003' }], 'the break key is a key event, not paste text')
+  // Paste mode is over: the next chunk is ordinary input again.
+  assert.deepEqual(feed('x'), [{ type: 'key', key: 'x' }])
+})
+
+test('createInputProcessor: an OSC or CSI inside the paste body does not end the paste', () => {
+  const feed = createInputProcessor()
+  const first = feed('\u001b[200~a\u001b]0;title\u0007b\u001b[31mc')
+  assert.equal(first.every(ev => ev.type === 'paste'), true, JSON.stringify(first))
+  assert.deepEqual(feed('\u001b[201~'), [])
+  assert.deepEqual(feed('d'), [{ type: 'key', key: 'd' }])
+})
+
+test('createInputProcessor: the watchdog ends a paste that goes quiet', async () => {
+  const feed = createInputProcessor({ pasteTimeoutMs: 15 })
+  assert.deepEqual(feed('\u001b[200~stuck'), [{ type: 'paste', text: 'stuck' }])
+  await new Promise(resolve => setTimeout(resolve, 45))
+  assert.deepEqual(feed('x'), [{ type: 'key', key: 'x' }], 'keys are parsed again once the paste times out')
+})
+

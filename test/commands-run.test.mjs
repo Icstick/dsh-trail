@@ -685,7 +685,9 @@ test('e on a queued row hands the text back to the composer', async () => {
   const { ctx } = setup({}, {}, { 'session/state': queued(['改写我这一条']) })
   await runCommand('/queue', ctx)
   await ctx.ui.list.rows[0].keystrokes.e()
-  assert.deepEqual(ctx.ui.editing, { itemId: 'item-0' })
+  // The borrowed composer records which session's queue it came from: the edit is
+  // only valid there, whatever pane is focused when Enter is pressed later.
+  assert.deepEqual(ctx.ui.editing, { itemId: 'item-0', sessionId: 'session-test' })
   assert.equal(ctx.ui.input, '改写我这一条')
   assert.equal(ctx.ui.list, null, 'the panel closes so the composer has the keys')
   assert.match(ctx.extra.note, /编辑排队项/)

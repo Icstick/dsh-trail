@@ -218,3 +218,48 @@ test('external ui.input mutation breaks active typing group so undo restores ext
   assert.equal(bottom.undo(), true)
   assert.equal(ui.input, '')
 })
+test('Ctrl+C inside a stuck paste ends the paste and is left for the app', () => {
+  const { ui, bottom, press } = setup()
+  press('\u001b[200~')
+  press('abc')
+  assert.equal(ui.pasting, true)
+  assert.equal(press('\u0003'), false, 'the break key belongs to the app, not the composer')
+  assert.equal(ui.pasting, false, 'the paste lock is gone')
+  assert.equal(ui.input, 'abc', 'text before the break still landed')
+  press('x')
+  assert.equal(ui.input, 'abcx', 'keys are editable text again')
+})
+
+test('a lone Esc inside a stuck paste ends the paste instead of being swallowed', () => {
+  const { ui, press } = setup()
+  press('\u001b[200~')
+  press('half')
+  assert.equal(press('\u001b'), false)
+  assert.equal(ui.pasting, false)
+  assert.equal(ui.input, 'half')
+})
+
+test('an escape sequence inside a paste body is text, not a way out', () => {
+  const { ui, press } = setup()
+  press('\u001b[200~')
+  press('pa\u001b]0;title\u0007st')
+  assert.equal(ui.pasting, true, 'OSC inside the body does not end the paste')
+  press('\u001b[201~')
+  assert.equal(ui.input, 'past')
+})
+
+test('the paste watchdog ends a paste the terminal never closes', async () => {
+  const layers = createLayers()
+  const keymap = createKeymap()
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0 }
+  const bottom = createBottom({ layers, keymap, state: ui, pasteTimeoutMs: 15 })
+  bottom.handleKey('\u001b[200~', {})
+  bottom.handleKey('stuck', {})
+  assert.equal(ui.pasting, true)
+  await new Promise(resolve => setTimeout(resolve, 45))
+  assert.equal(ui.pasting, false, 'no closing marker, no eternal paste')
+  assert.equal(ui.input, 'stuck')
+  assert.equal(bottom.handleKey('y', {}), true)
+  assert.equal(ui.input, 'stucky')
+})
+

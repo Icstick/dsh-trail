@@ -4,12 +4,13 @@ import { home } from './home.mjs'
 import { picker } from './picker.mjs'
 import { createPlain } from './plain.mjs'
 
-/** @param deps { rpc, BASE, cookie, followSession, open, openStream, authority, resolveConnection, version, config, actions, daemon, runDoctorInline, whereInfo, initConfig, theme, colorMode, stdin, stdout, env } */
+/** @param deps { rpc, BASE, cookie, followSession, followLiveSession, open, openStream, authority, resolveConnection, version, config, actions, daemon, runDoctorInline, whereInfo, initConfig, theme, colorMode, stdin, stdout, env } */
 export function createCli({
   rpc,
   BASE,
   cookie,
   followSession,
+  followLiveSession,
   open,
   openStream,
   authority,
@@ -30,13 +31,24 @@ export function createCli({
 }) {
   const conn = () => (typeof resolveConnection === 'function'
     ? resolveConnection()
-    : { rpc, BASE, cookie, followSession, openStream, authority })
+    : { rpc, BASE, cookie, followSession, followLiveSession, openStream, authority })
+
+  // tail wants history first and keeps the replaying follow; copy/export read
+  // once and must see the session as it is now, so they get the live follow when
+  // the connection provides one.
+  const liveFollow = options => {
+    const c = conn()
+    return typeof c.followLiveSession === 'function'
+      ? c.followLiveSession(options)
+      : c.followSession(options)
+  }
 
   const plain = createPlain({
     rpc: (...args) => conn().rpc(...args),
     get BASE() { return conn().BASE },
     get cookie() { return conn().cookie },
     followSession: options => conn().followSession(options),
+    followLiveSession: liveFollow,
     openStream: options => conn().openStream(options),
     get authority() { return conn().authority },
     stdout,

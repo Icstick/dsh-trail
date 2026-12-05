@@ -184,13 +184,82 @@ test('a side panel leaves the body narrower, so rows are wrapped earlier', () =>
 test('wrapped rows are memoised per width and stay correct', () => {
   const { screen } = screenOf()
   const long = 'x'.repeat(50)
-  const wide = screen.visibleRows([long], 20, 10, 0)
-  const again = screen.visibleRows([long], 20, 10, 0)
-  assert.deepEqual(again, wide)
-  assert.equal(screen.memo.size, 1, 'one entry for one line at one width')
-  const narrow = screen.visibleRows([long], 10, 10, 0)
-  assert.ok(narrow.length > wide.length, 'a narrower width wraps into more rows')
-  assert.equal(screen.memo.size, 1, 'the memo follows the width instead of accumulating')
+  const at20 = screen.rowsOf(long, 20)
+  assert.deepEqual(at20, ['x'.repeat(20), 'x'.repeat(20), 'x'.repeat(10)])
+  assert.strictEqual(screen.rowsOf(long, 20), at20, 'the same width reuses what it already wrapped')
+
+  const at10 = screen.rowsOf(long, 10)
+  assert.deepEqual(at10, Array.from({ length: 5 }, () => 'x'.repeat(10)), 'a narrower width wraps into more rows')
+  assert.notStrictEqual(at10, at20)
+
+  // Coming back to the first width must be a hit: a width the other pane just
+  // used may not cost a re-wrap when the split flips back.
+  assert.strictEqual(screen.rowsOf(long, 20), at20, 'the earlier width is still cached')
+  assert.strictEqual(screen.rowsOf(long, 10), at10, 'and so is the one that replaced it')
+})
+
+test('two panes alternating widths re-wrap nothing (6000 lines, 20 swaps)', () => {
+  const { screen: fixed } = screenOf()
+  const { screen: alternating } = screenOf()
+  const lines = Array.from({ length: 6000 }, (_, i) => 'line ' + i + ' ' + 'x'.repeat(60))
+  const frames = 40 // 20 swaps out and back
+
+  // Both sides start warm: the comparison is a redraw of a history that is
+  // already on screen, not the one-off fill that every first frame pays.
+  fixed.visibleWindow(lines, 99, 30, 0)
+  alternating.visibleWindow(lines, 99, 30, 0)
+  alternating.visibleWindow(lines, 100, 30, 0)
+
+  const fixedStart = performance.now()
+  for (let i = 0; i < frames; i += 1) fixed.visibleWindow(lines, 99, 30, 0)
+  const fixedMs = performance.now() - fixedStart
+
+  const alternatingStart = performance.now()
+  for (let i = 0; i < frames; i += 1) {
+    alternating.visibleWindow(lines, i % 2 === 0 ? 99 : 100, 30, 0)
+  }
+  const alternatingMs = performance.now() - alternatingStart
+
+  assert.ok(
+    alternatingMs <= fixedMs * 5,
+    'alternating widths took ' + alternatingMs.toFixed(2) + 'ms, over 5x the single width ' + fixedMs.toFixed(2) + 'ms',
+  )
+})
+
+test('a transcript past the old 20k cap keeps its memo (20002 lines, three warm frames)', () => {
+  const { screen } = screenOf()
+  const lines = Array.from({ length: 20002 }, (_, i) => 'line ' + i)
+  // The fill frame is allowed to be slow; the frames after it must not re-wrap
+  // the whole history because the line count crossed a round number.
+  const timed = () => {
+    const start = performance.now()
+    screen.visibleWindow(lines, 100, 30, 0)
+    return performance.now() - start
+  }
+  const cold = timed() // one full re-wrap of this exact fixture, on this machine
+  const timings = []
+  for (let i = 0; i < 3; i += 1) timings.push(timed())
+  const worst = Math.max(...timings)
+  const best = Math.min(...timings)
+  // Judged against the fixture's own re-wrap instead of a fixed millisecond
+  // budget. A memo hit is one map lookup per line, a miss is a full re-wrap, so
+  // the two differ by an order of magnitude on any machine; the old `worst <= 5`
+  // measured at 85-95% of its limit here, which let CI hardware decide the
+  // verdict instead of the memo. The 32ms floor keeps the ratio honest on a box
+  // where wrapping is far cheaper than it is here.
+  const rewrapMs = Math.max(cold, 32)
+  assert.ok(
+    best * 8 <= rewrapMs,
+    'warm frames took ' + timings.map(ms => ms.toFixed(2)).join(' / ') +
+      'ms against a single re-wrap of the same fixture at ' + cold.toFixed(2) + 'ms',
+  )
+  // Backstop for a frame that is slow for its own reasons; it widens with this
+  // machine's own re-wrap so a slower box is not failed for being slower.
+  assert.ok(
+    worst <= Math.max(20, rewrapMs / 8),
+    'warm frames took ' + timings.map(ms => ms.toFixed(2)).join(' / ') + 'ms, over the backstop',
+  )
+  assert.deepEqual(screen.visibleWindow(lines, 100, 30, 0).rows, lines.slice(-30))
 })
 
 test('a changed line gets its own rows, not the cached ones', () => {

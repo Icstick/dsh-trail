@@ -26,6 +26,10 @@ export function startEvents({
 
   let stopped = false
   let current = null
+  // The Host hands out a fresh clientId per connection. Cards collected under the
+  // previous one can no longer be answered by this view, so a reconnect has to say
+  // so instead of leaving an unanswerable card on screen forever.
+  let lastClientId = null
   const streamOpts = signal => ({
     base: BASE,
     cookie,
@@ -46,7 +50,13 @@ export function startEvents({
           if (stopped || controller.signal.aborted) break
           backoff = 250
           if (frame?.type === 'ready') {
+            const reconnect = lastClientId !== null && frame.clientId !== lastClientId
             ui.clientId = frame.clientId
+            lastClientId = frame.clientId
+            if (reconnect && typeof pending?.markStale === 'function') {
+              const marked = pending.markStale()
+              if (marked > 0) onNote('事件流已重连：' + marked + ' 张旧审批卡可能已失效')
+            }
             onReady()
           } else if (frame?.type === 'waterfall') {
             if (!panes.some(pane => pane.sessionId === String(frame.agentId))) continue

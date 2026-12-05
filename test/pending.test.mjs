@@ -233,3 +233,44 @@ test('createPending accepts null options and pendingLines falls back past empty-
   }), true)
   assert.ok(pendingLines(pending2).includes('  fallback reason'))
 })
+test('markInFlight is a one-shot lock that a failure releases', () => {
+  const pending = createPending()
+  pending.add(approvalFrame('e1'))
+  assert.equal(pending.first.inFlight, false)
+  assert.equal(pending.markInFlight('e1'), true, 'the first settle takes the lock')
+  assert.equal(pending.first.inFlight, true)
+  assert.equal(pending.markInFlight('e1'), false, 'a second settle is refused while the first is in flight')
+  assert.equal(pending.clearInFlight('e1'), true, 'a failed send gives the lock back')
+  assert.equal(pending.first.inFlight, false)
+  assert.equal(pending.markInFlight('e1'), true, 'and it can be retried')
+  assert.equal(pending.markInFlight('missing'), false)
+  assert.equal(pending.clearInFlight('missing'), false)
+})
+
+test('recordFailure counts per card and markStale retires the locks of a dead connection', () => {
+  const pending = createPending()
+  pending.add(approvalFrame('e1'))
+  pending.add(questionFrame('e2'))
+  assert.equal(pending.first.failCount, 0)
+  assert.equal(pending.recordFailure('e1'), 1)
+  assert.equal(pending.recordFailure('e1'), 2)
+  assert.equal(pending.recordFailure('missing'), 0)
+  assert.equal(pending.first.failCount, 2)
+
+  // A reconnect invalidates every card collected under the old clientId.
+  pending.markInFlight('e1')
+  assert.equal(pending.markStale(), 2)
+  assert.equal(pending.items.every(item => item.stale === true), true)
+  assert.equal(pending.first.inFlight, false, 'a lock the old connection can never answer is dropped')
+  assert.equal(pending.markStale(), 0, 'already-stale cards are not counted twice')
+})
+
+test('markAnswered records the decision without removing the card', () => {
+  const pending = createPending()
+  pending.add(approvalFrame('e1'))
+  assert.equal(pending.markAnswered('e1'), true)
+  assert.equal(pending.first.answered, true)
+  assert.equal(pending.items.length, 1)
+  assert.equal(pending.markAnswered('missing'), false)
+})
+

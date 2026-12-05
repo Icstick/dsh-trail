@@ -1,6 +1,8 @@
 // Strip ECMA-48 terminal control sequences and non-printable C0/DEL/C1 bytes
-// from untrusted text before it reaches a terminal. Shared by one-shot and
-// streaming callers so chunk boundaries never split an escape sequence apart.
+// from untrusted text before it reaches a terminal, plus the Unicode
+// bidirectional controls and line/paragraph separators that reorder displayed
+// text without being visible. Shared by one-shot and streaming callers so chunk
+// boundaries never split an escape sequence apart.
 
 const STATE_TEXT = 0
 const STATE_ESC = 1
@@ -10,6 +12,40 @@ const STATE_OSC = 4
 const STATE_OSC_ESC = 5
 const STATE_STRING = 6
 const STATE_STRING_ESC = 7
+
+// Unicode code points that are invisible themselves but change the order (or
+// hide the boundaries) of the characters around them. 'rm -rf ~/ \u202E;echo
+// safe\u202C' renders as plausible-looking text while the bytes a shell sees
+// keep their original order, so a terminal, a diff, and an approval summary can
+// each show something different. There is exactly one order worth trusting, so
+// these are dropped rather than neutralised in place.
+//
+// This is an explicit list on purpose, not the whole Cf category: U+200D ZWJ,
+// U+FE0E/U+FE0F variation selectors and combining marks are NOT here because
+// emoji and CJK rendering depend on them.
+const BIDI_CONTROL_CODES = new Set([
+  0x061c, // ARABIC LETTER MARK
+  0x200e, // LEFT-TO-RIGHT MARK
+  0x200f, // RIGHT-TO-LEFT MARK
+  0x2028, // LINE SEPARATOR
+  0x2029, // PARAGRAPH SEPARATOR
+  0x202a, // LEFT-TO-RIGHT EMBEDDING
+  0x202b, // RIGHT-TO-LEFT EMBEDDING
+  0x202c, // POP DIRECTIONAL FORMATTING
+  0x202d, // LEFT-TO-RIGHT OVERRIDE
+  0x202e, // RIGHT-TO-LEFT OVERRIDE
+  0x2066, // LEFT-TO-RIGHT ISOLATE
+  0x2067, // RIGHT-TO-LEFT ISOLATE
+  0x2068, // FIRST STRONG ISOLATE
+  0x2069, // POP DIRECTIONAL ISOLATE
+])
+
+/** True for the bidi controls / line separators dropped from terminal text. */
+function isBidiControlOrSeparator(code) {
+  // Cheap range guard: everything outside U+061C..U+2069 skips the lookup.
+  if (code < 0x061c || code > 0x2069) return false
+  return BIDI_CONTROL_CODES.has(code)
+}
 
 /**
  * Create a streaming ECMA-48 control-sequence stripper.
@@ -124,7 +160,13 @@ export function createControlStripper(options) {
           out += preserveNewlines ? '  ' : ' '
           continue
         }
-        if (code === 0x0d || code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+        if (
+          code === 0x0d ||
+          code < 0x20 ||
+          code === 0x7f ||
+          (code >= 0x80 && code <= 0x9f) ||
+          isBidiControlOrSeparator(code)
+        ) {
           flushRun(i)
           continue
         }

@@ -319,11 +319,28 @@ export function createClient(options = {}) {
     return rpc('session/cancel', { request: { sessionId } }, signal)
   }
 
-  const follow = (sessionId, { maxMessages = 200, throughSeq = null, assistantStream = true, signal } = {}) => {
+  // `replay` is for readers that want the history they missed. A caller that is
+  // about to ask a question must opt out: withReplay hands back the last cached
+  // snapshot and every event after it, and those frames are a turn that already
+  // ended, not an answer to a prompt nobody has written yet.
+  //
+  // replay:false is a requirement, not a preference. The cache replay is exactly
+  // what has to be skipped, so a connection that only offers replayFollow cannot
+  // honour it; falling back would hand a one-shot reader the cached snapshot it
+  // asked not to see, and do it silently. It throws ERR_REPLAY_UNAVAILABLE
+  // instead. Every connection manager this package ships exposes followSession,
+  // so the error only fires for a hand-rolled connectionManager.
+  const follow = (sessionId, { maxMessages = 200, throughSeq = null, assistantStream = true, replay = true, signal } = {}) => {
     assertOpen()
     assertNonEmptyString(sessionId, 'followSession sessionId')
-    const followFn = conn.replayFollow ?? conn.followSession
+    const followFn = replay === false ? conn.followSession : (conn.replayFollow ?? conn.followSession)
     if (typeof followFn !== 'function') {
+      if (replay === false) {
+        throw makeTaggedError(
+          'connection cannot stream live frames: replay:false needs followSession',
+          'ERR_REPLAY_UNAVAILABLE',
+        )
+      }
       throw makeTaggedError('connection does not support followSession', 'ERR_NO_STREAM')
     }
     const rawStream = followFn({
@@ -353,6 +370,7 @@ export function createClient(options = {}) {
       throughSeq = null,
       assistantStream = true,
       includeSnapshot = true,
+      replay = true,
       signal,
     } = options ?? {}
     if (!Number.isInteger(maxMessages) || maxMessages < 0) {
@@ -372,6 +390,7 @@ export function createClient(options = {}) {
           maxMessages,
           throughSeq,
           assistantStream,
+          replay,
           signal: internalController.signal,
         })
         for await (const frame of stream) {
@@ -550,6 +569,9 @@ export function createClient(options = {}) {
 
     const startedAt = Date.now()
     const recorder = createTurnRecorder()
+    // One shape for the counters on every exit path, including the one that never
+    // starts: a cancelled prompt still returns what its callers destructure.
+    const statsOf = recorded => ({ ...recorded.stats, durationMs: Math.max(0, Date.now() - startedAt) })
     if (signal?.aborted) {
       return {
         sessionId: String(sessionId),
@@ -559,7 +581,7 @@ export function createClient(options = {}) {
         reasoning: '',
         turn: null,
         seq: null,
-        stats,
+        stats: statsOf(recorder.snapshot()),
       }
     }
 
@@ -582,6 +604,12 @@ export function createClient(options = {}) {
     let lastSeq = null
     let streamText = ''
     let streamReasoning = ''
+    // Turn ownership for the case where preCursor is missing. A turn number is
+    // the only evidence left once the seq floor cannot be trusted: ours is a
+    // turn past the one the session was on, and every other number is history.
+    let ownTurnConfirmed = false
+    let ownedTurnNum = null
+    let foreignTurnFloor = null
     let outcome = null
 
     let timeoutTimer = null
@@ -600,7 +628,7 @@ export function createClient(options = {}) {
         reasoning: recorded.reasoning || streamReasoning,
         turn: currentTurn,
         seq: lastSeq,
-        stats: { ...recorded.stats, durationMs: Math.max(0, Date.now() - startedAt) },
+        stats: statsOf(recorded),
         ...extra,
       }
     }
@@ -731,9 +759,12 @@ export function createClient(options = {}) {
         }
       }
 
+      // Live only: everything this method reports has to be produced after
+      // requestId was sent, so the cache has nothing it may contribute.
       const stream = follow(sessionId, {
         maxMessages,
         assistantStream,
+        replay: false,
         signal: opController.signal,
       })
 
@@ -747,13 +778,66 @@ export function createClient(options = {}) {
         recorder.reset()
       }
 
+      // The seq an event has to clear to belong to this prompt: what the session
+      // had already applied when it was asked (preCursor), plus any snapshot
+      // cursor seen since. preCursor is the load-bearing half -- a replayed or
+      // lagging snapshot can sit behind it, and that snapshot's cursor alone
+      // would let the previous turn's events through as this turn's answer.
+      //
+      // Without preCursor there is no trustworthy floor at all: the first
+      // snapshot a lagging stream hands over can carry cursor 100 while the
+      // events after it are 101/102 from a turn that ended before the prompt was
+      // written. Returning that snapshot's cursor as the floor is what let the
+      // previous turn settle this wait, so the floor goes away and ownership
+      // takes over (claimsOwnTurn).
+      const eventFloor = () => {
+        if (preCursor == null) return null
+        if (baselineSeq == null) return preCursor
+        return Math.max(preCursor, baselineSeq)
+      }
+
+      const strictOwnership = () => preCursor == null
+
+      const noteForeignTurn = turnNum => {
+        if (turnNum === null) return
+        if (foreignTurnFloor == null || turnNum > foreignTurnFloor) foreignTurnFloor = turnNum
+      }
+
+      // Whether an event may count as part of the turn this prompt started.
+      //   requestId match -> ours, whatever the turn number says
+      //   turn number past the floor -> ours, and that number is now the anchor
+      //   anything else -> still history; remember its number and drop it
+      // A turn/end only ever settles after this returns true, so a lagging
+      // snapshot can no longer hand back the previous turn's answer.
+      const claimsOwnTurn = (evTurn, reqMatch) => {
+        if (reqMatch === 'match') {
+          ownTurnConfirmed = true
+          if (evTurn !== null) ownedTurnNum = evTurn
+          return true
+        }
+        if (ownTurnConfirmed) {
+          if (evTurn === null || ownedTurnNum === null) return true
+          return evTurn === ownedTurnNum
+        }
+        if (evTurn === null) return false
+        const turnFloor = preTurn != null ? preTurn : foreignTurnFloor
+        if (turnFloor != null && evTurn > turnFloor) {
+          ownTurnConfirmed = true
+          ownedTurnNum = evTurn
+          return true
+        }
+        noteForeignTurn(evTurn)
+        return false
+      }
+
       const processEvent = ev => {
         if (!isPlainObject(ev)) return
         const seq = isFiniteNumber(ev.seq) ? ev.seq : null
         if (seq !== null) {
           if (seenSeqs.has(seq)) return
           seenSeqs.add(seq)
-          if (baselineSeq != null && seq <= baselineSeq) return
+          const floor = eventFloor()
+          if (floor != null && seq <= floor) return
         }
         if (!promptSent) return
 
@@ -863,6 +947,13 @@ export function createClient(options = {}) {
           }
         }
 
+        // No trustworthy seq floor (session/state never said where the session
+        // was), so the event has to prove the turn is ours before it can touch
+        // the result. This is what keeps a lagging snapshot's turn/end from
+        // settling with the previous turn's text; a wait that never gets proof
+        // times out instead of answering with history.
+        if (strictOwnership() && !claimsOwnTurn(evTurn, reqMatch)) return
+
         if (seq !== null) lastSeq = seq
         recorder.noteEvent()
         if (evTurn !== null) {
@@ -906,14 +997,16 @@ export function createClient(options = {}) {
                 for (const rec of records) {
                   const ev = isPlainObject(rec) && 'event' in rec ? rec.event : rec
                   if (isFiniteNumber(ev?.seq)) seenSeqs.add(ev.seq)
+                  // Everything a snapshot hands over before the prompt went out
+                  // is history; its turn numbers anchor what "a newer turn"
+                  // means when session/state never gave us one.
+                  noteForeignTurn(isFiniteNumber(ev?.data?.turn) ? ev.data.turn : null)
                 }
                 if (cursor >= 0) baselineSeq = baselineSeq == null ? cursor : Math.max(baselineSeq, cursor)
                 markSnapshotReady()
               } else {
                 markSnapshotReady()
-                const effectiveBaseline = preCursor != null
-                  ? (baselineSeq != null ? Math.max(preCursor, baselineSeq) : preCursor)
-                  : baselineSeq
+                const effectiveBaseline = eventFloor()
                 let matchedPromptInSnapshot = false
                 for (const rec of records) {
                   const ev = isPlainObject(rec) && 'event' in rec ? rec.event : rec
@@ -925,6 +1018,7 @@ export function createClient(options = {}) {
                     if (isFiniteNumber(ev.seq)) {
                       if (ev.seq <= effectiveBaseline) {
                         seenSeqs.add(ev.seq)
+                        noteForeignTurn(isFiniteNumber(ev.data?.turn) ? ev.data.turn : null)
                         continue
                       }
                       processEvent(ev)
@@ -935,6 +1029,7 @@ export function createClient(options = {}) {
                     processEvent(ev)
                   } else if (isFiniteNumber(ev.seq)) {
                     seenSeqs.add(ev.seq)
+                    noteForeignTurn(isFiniteNumber(ev.data?.turn) ? ev.data.turn : null)
                   }
                   if (outcome) break
                 }
@@ -977,6 +1072,9 @@ export function createClient(options = {}) {
                   continue
                 }
               }
+              // Deltas are content too: same ownership gate as events, so a
+              // lagging stream cannot paint the previous turn into this result.
+              if (strictOwnership() && !claimsOwnTurn(innerTurn, 'none')) continue
               if (inner.type === 'start') {
                 recorder.noteStep()
                 if (innerTurn !== null) {
@@ -1101,7 +1199,9 @@ export function createClient(options = {}) {
     const { controller, cleanup } = createLinkedController(signal)
     let sawSnapshot = false
     try {
-      for await (const frame of follow(sessionId, { maxMessages, signal: controller.signal })) {
+      // One-shot read: the daemon cache would answer with the snapshot it
+      // happened to write last, which is not what "export this session" means.
+      for await (const frame of follow(sessionId, { maxMessages, replay: false, signal: controller.signal })) {
         state.ingest(frame)
         if (frame?.type === 'snapshot') {
           sawSnapshot = true
