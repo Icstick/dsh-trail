@@ -1211,7 +1211,14 @@ test('T1-F6.3 (F6): Layout B Row 2 shows live spinner, elapsed, c/s rate, and br
   )
   assertFrameBounds(streamFrame.rows.join('\r\n'), 120, 35, 'T1-F6.3-stream')
 
-  const endFrame = await waitForReadyScreen(tui, 'B_DONE_TOKEN', { fromSeq: seqSend })
+  // Wait for the frame where the token is on screen AND the spinner is gone. Waiting on the
+  // token alone races the turn/end that clears it: on a slow runner the token lands one frame
+  // before the spinner clears, and the assertion below fails on timing rather than behaviour.
+  const endFrame = await tui.waitForScreenFrame(
+    f => f.plainRows.join('\n').includes('B_DONE_TOKEN')
+      && !SPIN_RE.test(locateChrome(f, 'B').topBarRows[1] ?? ''),
+    { fromSeq: seqSend },
+  )
   const endR2 = locateChrome(endFrame, 'B').topBarRows[1]
   assert.equal(SPIN_RE.test(endR2), false, 'spinner clears after turn/end')
 })
