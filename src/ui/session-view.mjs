@@ -325,6 +325,10 @@ export async function openSession({
     }
     if (panes[focus] === pane || activeSessionPane() === pane) {
       lastSessionPane = pane
+      // 2026-12-04（unresolved #18）：换会话要清草稿——setFocus 清了，这里漏了，
+      // 上一个会话没发出去的半句话会跟着到新会话。
+      ui.input = ''
+      ui.cursor = 0
       ui.anchor = null
       ui.selectedCodeBlock = null
       state = pane.state

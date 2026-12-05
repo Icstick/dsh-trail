@@ -2,8 +2,27 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { COMMANDS, NO_ARG_COMMANDS, completionFor, applyCompletion, longestCommonPrefix } from '../src/ui/commands.mjs'
 import { CATEGORIES, LEVELS } from '../src/ui/detail.mjs'
+import { shouldFoldGroup } from '../src/ui/cmd-session.mjs'
 
 const texts = list => list.map(item => item.text)
+
+test('a folded group re-opens when the search matched one of its entries', () => {
+  // 2026-12-04（unresolved #18）：折叠组会吞掉搜索结果。没查询时折叠照旧；
+  // 有查询且组内有命中时必须展开，否则用户搜到了却看不见。
+  const group = { cwd: 'D:/ws', entries: [{ id: 's1' }, { id: 's2' }] }
+  const hits = new Map([['s2', 'title']])
+  const folded = new Set(['D:/ws'])
+  assert.equal(shouldFoldGroup(group, hits, '', folded), true, 'no query -> user fold wins')
+  assert.equal(shouldFoldGroup(group, hits, 'needle', folded), false, 'hit inside -> force open')
+  assert.equal(shouldFoldGroup({ cwd: 'D:/other', entries: [{ id: 's3' }] }, hits, 'needle', folded), false, 'unfolded group stays open')
+  assert.equal(shouldFoldGroup({ cwd: 'D:/ws', entries: [{ id: 's9' }] }, hits, 'needle', folded), true, 'query without hit -> fold stays')
+})
+
+test('folding only ever applies to groups the user actually folded', () => {
+  const folded = new Set(['D:/a'])
+  assert.equal(shouldFoldGroup({ cwd: 'D:/b', entries: [] }, new Map(), '', folded), false)
+  assert.equal(shouldFoldGroup({ cwd: 'D:/a', entries: [] }, new Map(), '', folded), true)
+})
 
 test('a non-slash input completes to nothing', () => {
   assert.deepEqual(completionFor('hello'), [])
