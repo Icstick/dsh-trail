@@ -100,8 +100,6 @@ export function conciseToolAction(name) {
   return clipFlat(base || clean, 14) || 'tool'
 }
 
-export const shortToolVerb = conciseToolAction
-
 const parseArgs = raw => {
   if (!raw) return null
   if (typeof raw === 'object') return raw

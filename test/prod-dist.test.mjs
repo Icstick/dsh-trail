@@ -51,12 +51,19 @@ test('package.json satisfies standalone product distribution manifest contract',
       types: './types/index.d.ts',
       import: './dist/api.mjs',
     },
+    // The headless client on its own: importing this must not drag the TUI in.
+    './core': {
+      types: './types/core.d.ts',
+      import: './dist/core.mjs',
+    },
   })
   assert.deepEqual(pkg.bin, { 'dsh-trail': './dist/dsh-trail.mjs' })
   assert.deepEqual(pkg.files, [
     'dist/dsh-trail.mjs',
     'dist/api.mjs',
+    'dist/core.mjs',
     'types/index.d.ts',
+    'types/core.d.ts',
     'deploy/config.example.toml',
     'README.md',
     'LICENSE',
@@ -496,9 +503,11 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
       fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(stageDir, 'README.md'))
       fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(stageDir, 'LICENSE'))
       fs.copyFileSync(path.join(ROOT, 'types', 'index.d.ts'), path.join(stageDir, 'types', 'index.d.ts'))
+      fs.copyFileSync(path.join(ROOT, 'types', 'core.d.ts'), path.join(stageDir, 'types', 'core.d.ts'))
       fs.copyFileSync(path.join(ROOT, 'deploy', 'config.example.toml'), path.join(stageDir, 'deploy', 'config.example.toml'))
       fs.copyFileSync(built.esmPath, path.join(stageDir, 'dist', 'dsh-trail.mjs'))
       fs.copyFileSync(built.apiPath, path.join(stageDir, 'dist', 'api.mjs'))
+      fs.copyFileSync(built.corePath, path.join(stageDir, 'dist', 'core.mjs'))
 
       const packRes = process.platform === 'win32'
         ? spawnSync(
@@ -518,7 +527,9 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
       for (const expected of [
         'dist/dsh-trail.mjs',
         'dist/api.mjs',
+        'dist/core.mjs',
         'types/index.d.ts',
+        'types/core.d.ts',
         'deploy/config.example.toml',
         'README.md',
         'LICENSE',

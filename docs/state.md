@@ -24,8 +24,14 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **Phase 2（`feat/v0.5-phase2-render`）**：完成 **A6**（`frame-scheduler.mjs` 16ms 帧预算合并器，区分 `urgent` 交互帧与流式高频节流）与 **A7**（`screen.mjs` 受守卫保护的 `DECSTBM` + `CSI S/T` 硬件滚动区域，200×60 单行追加滚动输出 **127 B ≤ 500 B**；E2E `VirtualScreen` 同步支持滚动序列）。
 - **Phase 3（`feat/v0.5-phase3-visual`）**：完成 **B3**（Toast 150ms 淡入 / 250ms 淡出与流式正文呼吸游标 `▍`）与 **B6**（`contrast` 旋钮 `0.9 / 1.0 / 1.15`、`/contrast` 命令与首页外观持久化）。
 - **Phase 4（`feat/v0.5-phase4-panels`）**：完成 **C 期一/二/三** 只读 `/files` 文件浏览器（本机多级目录导航 + `syntax.mjs` 预览 + 二进制/体积/越界护栏，远端只列不读）、`pane.kind` 泛化分屏（`s` 升格分屏、`/split files`、`/split git`、`i` 插入 `@路径`）及 `/git` 只读面板（分支、`status --porcelain=v2`、最近 20 条提交与 `diff.mjs` 红绿预览）。
-- **Phase 5（`feat/v0.5-phase5-refactor`）**：完成 **D2** 五大文件模块化拆分（`view.mjs` / `render-events.mjs` / `api.mjs` / `screen.mjs` / `home-menu.mjs` 拆出 12 个同级子模块；111 个 `src/**/*.mjs` 零循环依赖，导出与 `types/index.d.ts` 完全兼容）。
-- **最新离线验证基线（Phase 5 收口）**：`npm run check` 通过、`npm test` **1061/1061** 通过、`NO_COLOR=1 npm test` **1061/1061** 通过、`npm run test:pressure` **4/4** 通过、全量 E2E（16 个文件）**334/334** 通过、`npm run build` 通过；剩余 Phase 6 发版与六平台 CI（D4）及外部 Host 依赖项（D5 / D6 / D9）。
+- **Phase 5（`feat/v0.5-phase5-refactor`）**：完成 **D2** 模块化拆分（`view.mjs` / `render-events.mjs` / `screen.mjs` / `home-menu.mjs` 拆出 `view-*` / `render-*` / `screen-*` / `home-*` 共 9 个同级子模块，零循环依赖，导出与 `types/index.d.ts` 完全兼容）。
+- **H1（`refactor/core-and-prompt`，2026-12-05 合入 `dev`）**：新增 **`dsh-trail/core` 库入口**——`src/core/client.mjs` 承载不带 TUI 的客户端核心（`dist/core.mjs` 284 KB），`api.mjs` 退为 71 行门面；纯函数抽成 `event-stream.mjs`、`predicates.mjs`、`session/frames.mjs`、`session/prompt.mjs`、`session/turn-events.mjs`、`session/turn-recorder.mjs`，各有独立单测。
+  - 两条线都拆过 `api.mjs`：Phase 5 的 `api-watch` / `api-turn` / `api-pending` 三件是靠一个 30 字段 `ctx` 共享的闭包切片，文件变小、耦合未降，且无独立测试；H1 这条路抽的是纯函数并给了 core 入口。**合并时保留 H1，三个 helper 已删除**——同一份客户端逻辑只留一套实现。
+- **验证基线**：
+  - Phase 5 收口时（v0.5 分支）：`npm run check`、`npm test` **1061/1061**、`NO_COLOR=1 npm test` **1061/1061**、`npm run test:pressure` **4/4**、`npm run build` 全通过。
+  - 2026-12-05 合并 H1 后（`dev`）：只跑受影响套件——api / api-types / core-entry / session-frames / session-prompt / session-turn-events / session-turn-recorder / prod-dist / mcp / commands-run **176/176**，session-view / session-keys / session-screen / session-split / home / commands / view / view-units / render-events / run / cli **312/312**，`npm run build` 产出 `dsh-trail.mjs` / `dsh-trail.cjs` / `api.mjs` / `core.mjs`；全量整卷以 CI 三平台结果为准。
+  - **E2E 平台差异（2026-12-05 实测）**：Windows 本机 `332/334`，两条红——`T1-F9.2` 水平分屏 pane header 缺 `[焦点]`、`harness.self` 的 tui-runner 临时工作区留 `M README.md`（本机 `core.autocrlf=true`）。两条在 `v0.4.0` 基线（`d9e29c5`）上**同样红**，不是 v0.5 引入的回归；此前「334/334」的记法缺平台限定。
+- **剩余**：Phase 6 发版与六平台 CI（D4）、外部 Host 依赖项（D5 / D6 / D9）。
 
 ## 0.3.0 新增（2026-12-02）
 
@@ -255,18 +261,19 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 
 ## 代码结构
 
-共 **94 个 `.mjs` 文件 / 33,088 行**（按 `.split('\n')` 计；含 `ui/sanitize.mjs` 3 行兼容重导出）。
+共 **115 个 `.mjs` 文件 / 36,849 行**（按 `.split('\n')` 计；含 `ui/sanitize.mjs` 3 行兼容重导出）。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
-| 根 (`src/`) | 4 | 3,029 | `main.mjs`（CLI 装配与连接编排）、`config.mjs`（TOML 校验）、`runtime.mjs`（SEA/Bundle 运行期探测）、`api.mjs`（对外 SDK 面） |
-| `src/cli/` | 11 | 4,812 | `doctor.mjs`（5 域只读自检）、`home*.mjs` 五件（工作台菜单与视图）、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs`、`args.mjs` |
-| `src/connect/` | 8 | 1,826 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs`、`sleep.mjs` |
-| `src/daemon/` | 7 | 1,969 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs`、`control.mjs` |
-| `src/mcp/` | 4 | 1,649 | `server.mjs`（stdio 服务端）、`tools.mjs`（8 个工具）、`transport.mjs`、`confirm.mjs`（写操作授权） |
-| `src/render/` | 4 | 524 | `sanitize.mjs`（ECMA-48 净化状态机）、`text.mjs`、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
-| `src/session/` | 2 | 408 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问） |
-| `src/ui/` | 51 | 18,467 | 视图与渲染、顶栏（`status-bar`）、会话索引（`session-index`）、diff、主题、Markdown、浮层与交互 |
+| 根 (`src/`) | 6 | 1,823 | `main.mjs`（CLI 装配与连接编排）、`config.mjs`（TOML 校验）、`runtime.mjs`（SEA/Bundle 运行期探测）、`api.mjs`（71 行门面，转出 SDK 面与 `createClient`）、`event-stream.mjs`（`$events` 流与待答表）、`predicates.mjs`（共享类型判定） |
+| `src/core/` | 1 | 1,170 | `client.mjs`：**不带 TUI 的客户端核心**（连接生命周期、RPC、follow/watch、待答、回合执行、Markdown 导出），`dsh-trail/core` 打的就是它 |
+| `src/cli/` | 13 | 4,717 | `doctor.mjs`（5 域只读自检）、`home*.mjs`（工作台菜单与视图）、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs`、`args.mjs` |
+| `src/connect/` | 8 | 1,818 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs`、`sleep.mjs` |
+| `src/daemon/` | 7 | 1,962 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs`、`control.mjs` |
+| `src/mcp/` | 4 | 1,639 | `server.mjs`（stdio 服务端）、`tools.mjs`（8 个工具）、`transport.mjs`、`confirm.mjs`（写操作授权） |
+| `src/render/` | 4 | 520 | `sanitize.mjs`（ECMA-48 净化状态机）、`text.mjs`、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
+| `src/session/` | 6 | 712 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问）、`frames.mjs`（帧→归一化）、`prompt.mjs`（选项归一化与请求匹配）、`turn-events.mjs`（回合判定）、`turn-recorder.mjs`（回合记录） |
+| `src/ui/` | 63 | 22,084 | 视图与渲染、顶栏（`status-bar`）、会话索引（`session-index`）、文件浏览器（`file-browser`）、git 面板（`git-panel`）、diff、主题、Markdown、浮层与交互 |
 | `src/verify/` | 3 | 404 | `stream2.mjs`、`stream.mjs`、`j1.mjs` |
 
 ---

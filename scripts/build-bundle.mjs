@@ -92,9 +92,11 @@ export async function buildBundles(opts = {}) {
   const wsLicenseFooter = readWsLicenseFooter(root)
   const entry = path.join(root, 'src', 'main.mjs')
   const apiEntry = path.join(root, 'src', 'api.mjs')
+  const coreEntry = path.join(root, 'src', 'core', 'client.mjs')
   const esmPath = path.join(outdir, 'dsh-trail.mjs')
   const cjsPath = path.join(outdir, 'dsh-trail.cjs')
   const apiPath = path.join(outdir, 'api.mjs')
+  const corePath = path.join(outdir, 'core.mjs')
 
   const sharedConfig = {
     bundle: true,
@@ -157,16 +159,31 @@ export async function buildBundles(opts = {}) {
     throw new Error(`Bundle sanity check failed: ${apiPath} must not contain a shebang`)
   }
 
+  await esbuild.build({
+    ...sharedConfig,
+    entryPoints: [coreEntry],
+    outfile: corePath,
+    format: 'esm',
+    banner: esmBanner,
+  })
+
+  const coreText = fs.readFileSync(corePath, 'utf8')
+  if (coreText.startsWith('#!')) {
+    throw new Error(`Bundle sanity check failed: ${corePath} must not contain a shebang`)
+  }
+
   const esmBytes = fs.statSync(esmPath).size
   const cjsBytes = fs.statSync(cjsPath).size
   const apiBytes = fs.statSync(apiPath).size
+  const coreBytes = fs.statSync(corePath).size
   if (!quiet) {
     console.log(`Built ${path.relative(root, esmPath)} (${esmBytes} bytes)`)
     console.log(`Built ${path.relative(root, cjsPath)} (${cjsBytes} bytes)`)
     console.log(`Built ${path.relative(root, apiPath)} (${apiBytes} bytes)`)
+    console.log(`Built ${path.relative(root, corePath)} (${coreBytes} bytes)`)
   }
 
-  return { esmPath, cjsPath, apiPath, esmBytes, cjsBytes, apiBytes, version, commit, buildTime }
+  return { esmPath, cjsPath, apiPath, corePath, esmBytes, cjsBytes, apiBytes, coreBytes, version, commit, buildTime }
 }
 
 function isMainModule() {
