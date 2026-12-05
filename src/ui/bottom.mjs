@@ -95,7 +95,65 @@ const PASTE_BURST_GAP_MS = 25
 const PASTE_BURST_MIN = 4
 const PASTE_BURST_RESET_MS = 40
 
-export function createBottom({ layers, keymap, state: shared, onRedraw = () => {} }) {
+// A paste that never gets its closing marker used to hold the keyboard until the
+// process was killed: every key went into the composer, and the app-level escape
+// hatch (Ctrl+C) was stripped to an empty string and swallowed. Two things end it
+// now -- an escape key inside the stream, and a watchdog that gives up when the
+// data stops arriving. Both live here so the session composer and the Home Menu
+// input stream use the same rule.
+export const PASTE_TIMEOUT_MS = 1000
+
+// Bytes that begin an ECMA-48 sequence after ESC. An ESC followed by one of these
+// is part of an escape sequence (CSI, SS3, OSC, DCS, SOS, PM, APC), not an Esc key.
+const ESC_SEQUENCE_INTRODUCERS = new Set([0x5b, 0x4f, 0x5d, 0x50, 0x58, 0x5e, 0x5f])
+
+/**
+ * Index of the first key inside a paste stream that should break out of it.
+ * Ctrl+C and Ctrl+Z are unambiguous. ESC counts when it is not the start of an
+ * escape sequence; with `trailingEsc` it also counts as the last character of the
+ * chunk (a real Esc press), which the raw stream reader turns off because a
+ * trailing ESC there may be the beginning of a split closing marker.
+ * @returns the index, or -1 when the text carries no escape key.
+ */
+export function findPasteEscape(text, { trailingEsc = true } = {}) {
+  const str = String(text ?? '')
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code === 0x03 || code === 0x1a) return i
+    if (code !== 0x1b) continue
+    const atEnd = i + 1 >= str.length
+    if (atEnd) {
+      if (trailingEsc) return i
+      continue
+    }
+    if (!ESC_SEQUENCE_INTRODUCERS.has(str.charCodeAt(i + 1))) return i
+  }
+  return -1
+}
+
+/**
+ * One timer for "the paste stalled". Arm it on every chunk that belongs to the
+ * paste; when it fires the owner resets its own paste state.
+ */
+export function createPasteWatchdog({ timeoutMs = PASTE_TIMEOUT_MS, onExpire = () => {} } = {}) {
+  let timer = null
+  const clear = () => {
+    if (timer === null) return
+    clearTimeout(timer)
+    timer = null
+  }
+  const arm = () => {
+    clear()
+    timer = setTimeout(() => {
+      timer = null
+      try { onExpire() } catch {}
+    }, timeoutMs)
+    timer.unref?.()
+  }
+  return { arm, clear }
+}
+
+export function createBottom({ layers, keymap, state: shared, onRedraw = () => {}, pasteTimeoutMs = PASTE_TIMEOUT_MS }) {
   const state = shared ?? {
     input: '',
     cursor: 0,
@@ -129,6 +187,27 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
   const clearBurstTimer = () => {
     if (burstTimer) { clearTimeout(burstTimer); burstTimer = null }
   }
+
+  // Leaving paste mode, for any of the three reasons: the closing marker arrived,
+  // an escape key showed up inside the stream, or the stream went quiet for a
+  // whole watchdog window.
+  const endPaste = ({ silent = false } = {}) => {
+    pasteWatchdog.clear()
+    state.pasting = false
+    clearBurstTimer()
+    state.burstCount = 0
+    state.pastingBurst = false
+    breakTypingGroup()
+    if (!silent) onRedraw()
+  }
+
+  const pasteWatchdog = createPasteWatchdog({
+    timeoutMs: pasteTimeoutMs,
+    onExpire: () => {
+      if (!state.pasting) return
+      endPaste()
+    },
+  })
 
   const scheduleBurstReset = () => {
     clearBurstTimer()
@@ -245,22 +324,35 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
       state.burstCount = 0
       state.pastingBurst = false
       state.pasting = true
+      pasteWatchdog.arm()
       return true
     }
     if (rawKey === '\u001b[201~') {
-      state.pasting = false
-      clearBurstTimer()
-      state.burstCount = 0
-      state.pastingBurst = false
-      breakTypingGroup()
-      onRedraw()
+      endPaste()
       return true
     }
     if (state.pasting) {
-      const normalized = String(rawKey ?? '').replace(/\r\n?/gu, '\n')
+      const raw = String(rawKey ?? '')
+      // An escape key inside the body ends the paste: a terminal that never sends
+      // the closing marker must not be able to hold Ctrl+C and Esc hostage.
+      const escapeAt = findPasteEscape(raw, { trailingEsc: true })
+      if (escapeAt !== -1) {
+        const head = raw.slice(0, escapeAt)
+        if (head.length > 0) {
+          const cleanHead = stripTerminalControls(head.replace(/\r\n?/gu, '\n'), { preserveNewlines: true })
+          if (cleanHead.length > 0) insertAtCursor(cleanHead)
+        }
+        endPaste({ silent: true })
+        const tail = raw.slice(escapeAt)
+        // The escape key is not paste text: hand it back as a normal key.
+        if (tail === raw) return false
+        return handleKey(tail, ctx)
+      }
+      const normalized = raw.replace(/\r\n?/gu, '\n')
       const clean = stripTerminalControls(normalized, { preserveNewlines: true })
       if (clean.length > 0) {
         insertAtCursor(clean)
+        pasteWatchdog.arm()
         onRedraw()
       }
       return true
@@ -437,10 +529,11 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     },
     get steer() { return state.steer },
     set steer(value) { state.steer = value },
-    layerOpen, undo, redo, breakTypingGroup,
+    layerOpen, undo, redo, breakTypingGroup, endPaste,
     reset() {
       breakTypingGroup()
       clearBurstTimer()
+      pasteWatchdog.clear()
       undoStack.length = 0
       redoStack.length = 0
       state.input = ''

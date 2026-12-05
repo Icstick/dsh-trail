@@ -27,6 +27,16 @@ ${StrStr}
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\dsh-trail"
 !define APP_KEY "Software\dsh-trail"
 
+; Registry value types (winnt.h). HKCU\Environment\Path is usually
+; REG_EXPAND_SZ and carries references such as "%LOCALAPPDATA%\agy\bin";
+; writing it back as REG_SZ freezes those into literal paths that stop
+; resolving, and the uninstall could not recover them either.
+!define DSHTRAIL_REG_SZ 1
+!define DSHTRAIL_REG_EXPAND_SZ 2
+
+!define HINT_PATH_KEPT_INSTALL "PATH was left unchanged: the installer could not confirm the registry type of HKCU\Environment\Path (REG_SZ or REG_EXPAND_SZ), and rewriting it without that would break every %VAR% entry it holds. Add $INSTDIR to your PATH by hand."
+!define HINT_PATH_KEPT_UNINSTALL "PATH was left unchanged: HKCU\Environment\Path is no longer stored as REG_SZ or REG_EXPAND_SZ, so it cannot be restored without changing what it means. Remove $INSTDIR from PATH by hand."
+
 Name "${APPNAME} ${VERSION}"
 BrandingText "${APPNAME}"
 OutFile "${OUTFILE}"
@@ -45,21 +55,116 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-; Append the install directory to the *user* PATH. The value we found is kept in
-; the registry so the uninstaller can put it back byte for byte instead of
-; trying to surgically remove one entry from a string the user may have edited.
+; Append the install directory to the *user* PATH without changing how that
+; value is stored. HKCU\Environment\Path is usually REG_EXPAND_SZ; writing it
+; back with WriteRegStr (REG_SZ) turns every "%VAR%" entry in it into a literal
+; path, those tools drop off PATH, and the uninstall cannot put them back. So:
+; read the raw text, establish the value type, write it back with that type, and
+; when the type cannot be established leave PATH alone and say so - a PATH with
+; the wrong type is worse than a missing entry.
+;
+; ReadRegStr returns the stored text untouched (expanding is what
+; ReadRegExpandStr does, and it must not be used here). The value type has no
+; NSIS instruction behind it, so ask advapi32 directly: with a NULL data pointer
+; RegQueryValueExW only reports type and size and answers ERROR_MORE_DATA.
+; HKEY_CURRENT_USER is 0x80000001, which no 32-bit signed literal can spell, so
+; it is built with two IntOp steps. Results: $R5 raw text, $R6 type
+; (0 none yet, 1 REG_SZ, 2 REG_EXPAND_SZ, -1 unknown), $R2 byte length.
+!macro ReadUserPathRaw
+  StrCpy $R5 ""
+  StrCpy $R6 -1
+  StrCpy $R2 0
+  StrCpy $R1 0                  ; so an lpType nobody filled cannot pass for REG_SZ
+  StrCpy $9 "Path"
+  IntOp $R0 2147483647 + 1
+  IntOp $R0 $R0 + 1
+  System::Call 'ADVAPI32::RegQueryValueExW(pr0, t r9, p0, *i.r1, p0, *i0r2)i.r3'
+  ; 234 = ERROR_MORE_DATA: NULL data buffer, so this is a type and size probe.
+  ; 2 = ERROR_FILE_NOT_FOUND: there is no Path value yet.
+  ${If} $R3 == 0
+  ${OrIf} $R3 == 234
+    StrCpy $R6 $R1
+  ${ElseIf} $R3 == 2
+    StrCpy $R6 0
+  ${EndIf}
+  ReadRegStr $R5 HKCU "Environment" "Path"
+  ; "no value" and "empty value" have to agree; when they do not, the type was
+  ; not established and PATH must not be rewritten.
+  ${If} $R6 == 0
+  ${AndIf} $R5 != ""
+    StrCpy $R6 -1
+  ${EndIf}
+!macroend
+
 Function AddToUserPath
-  ReadRegStr $0 HKCU "Environment" "Path"
-  ${StrStr} $1 "$0" "$INSTDIR"
-  ${IfNot} $1 == ""
+  !insertmacro ReadUserPathRaw
+  StrCpy $7 "$R5"                    ; original text, for PrevPath and rollback
+  ${StrStr} $R7 "$7" "$INSTDIR"
+  ${IfNot} $R7 == ""
     DetailPrint "PATH already contains $INSTDIR"
     Return
   ${EndIf}
-  WriteRegStr HKCU "${APP_KEY}" "PrevPath" "$0"
-  ${If} $0 == ""
-    WriteRegStr HKCU "Environment" "Path" "$INSTDIR"
+
+  StrCpy $8 0
+  ${If} $R6 == 0
+    StrCpy $8 1
+  ${EndIf}
+  StrCpy $R9 $R6
+  ${If} $R9 == 0
+    ; Nothing stored yet: create it the way the Windows environment editor does.
+    StrCpy $R9 ${DSHTRAIL_REG_EXPAND_SZ}
+  ${EndIf}
+  ${If} $R9 != ${DSHTRAIL_REG_SZ}
+  ${AndIf} $R9 != ${DSHTRAIL_REG_EXPAND_SZ}
+    DetailPrint "PATH left unchanged: unknown registry type for HKCU\Environment\Path."
+    IfSilent +2
+    MessageBox MB_ICONINFORMATION|MB_OK "${HINT_PATH_KEPT_INSTALL}"
+    Return
+  ${EndIf}
+
+  ; Never hand this to the fixed-size NSIS string half way: losing the tail of
+  ; someone's PATH is the accident this function exists to prevent.
+  ${If} $R2 > 0
+    IntOp $R4 $R2 / 2                ; bytes -> characters, terminator included
   ${Else}
-    WriteRegStr HKCU "Environment" "Path" "$0;$INSTDIR"
+    StrCpy $R4 0
+  ${EndIf}
+  IntOp $R4 $R4 + 280                ; room for ";$INSTDIR" and the terminator
+  ${If} $R4 >= ${NSIS_MAX_STRLEN}
+    DetailPrint "PATH left unchanged: the existing value is too long to rewrite safely."
+    IfSilent +2
+    MessageBox MB_ICONINFORMATION|MB_OK "${HINT_PATH_KEPT_INSTALL}"
+    Return
+  ${EndIf}
+
+  WriteRegStr HKCU "${APP_KEY}" "PrevPath" "$7"
+  ${If} $7 == ""
+    StrCpy $R7 "$INSTDIR"
+  ${Else}
+    StrCpy $R7 "$7;$INSTDIR"
+  ${EndIf}
+  ${If} $R9 == ${DSHTRAIL_REG_EXPAND_SZ}
+    WriteRegExpandStr HKCU "Environment" "Path" "$R7"
+  ${Else}
+    WriteRegStr HKCU "Environment" "Path" "$R7"
+  ${EndIf}
+
+  ; Check what actually landed. If the type moved, undo the write instead of
+  ; shipping a PATH whose %VAR% entries no longer resolve.
+  !insertmacro ReadUserPathRaw
+  ${If} $R6 != $R9
+    ${If} $8 == 1
+      DeleteRegValue HKCU "Environment" "Path"
+    ${ElseIf} $R9 == ${DSHTRAIL_REG_EXPAND_SZ}
+      WriteRegExpandStr HKCU "Environment" "Path" "$7"
+    ${Else}
+      WriteRegStr HKCU "Environment" "Path" "$7"
+    ${EndIf}
+    DeleteRegValue HKCU "${APP_KEY}" "PrevPath"
+    DetailPrint "PATH left unchanged: writing it back did not keep its registry type."
+    IfSilent +2
+    MessageBox MB_ICONINFORMATION|MB_OK "${HINT_PATH_KEPT_INSTALL}"
+    Return
   ${EndIf}
   DetailPrint "PATH  + $INSTDIR"
 FunctionEnd
@@ -119,15 +224,28 @@ Section "Uninstall"
 
   ; Restore PATH only if it still looks exactly like what we wrote. If the user
   ; has edited PATH since, leaving it alone is the smaller surprise.
-  ReadRegStr $0 HKCU "Environment" "Path"
+  !insertmacro ReadUserPathRaw
   ReadRegStr $1 HKCU "${APP_KEY}" "PrevPath"
   ; Build the expected value in a variable: a ';' written directly inside a
   ; LogicLib condition starts a comment and silently truncates the comparison.
   StrCpy $2 "$1;$INSTDIR"
-  ${If} $0 == $2
-    WriteRegStr HKCU "Environment" "Path" "$1"
-  ${ElseIf} $0 == "$INSTDIR"
+  ${If} $R5 == $2
+    ; Put the original back with the type it had; falling back to REG_SZ here
+    ; would do the same damage the install path exists to avoid.
+    ${If} $R6 == ${DSHTRAIL_REG_EXPAND_SZ}
+      WriteRegExpandStr HKCU "Environment" "Path" "$1"
+      DetailPrint "PATH  - $INSTDIR"
+    ${ElseIf} $R6 == ${DSHTRAIL_REG_SZ}
+      WriteRegStr HKCU "Environment" "Path" "$1"
+      DetailPrint "PATH  - $INSTDIR"
+    ${Else}
+      DetailPrint "PATH left unchanged: could not confirm its registry type."
+      IfSilent +2
+      MessageBox MB_ICONINFORMATION|MB_OK "${HINT_PATH_KEPT_UNINSTALL}"
+    ${EndIf}
+  ${ElseIf} $R5 == "$INSTDIR"
     DeleteRegValue HKCU "Environment" "Path"
+    DetailPrint "PATH  - $INSTDIR"
   ${Else}
     DetailPrint "PATH was edited after install; leaving it as it is."
   ${EndIf}

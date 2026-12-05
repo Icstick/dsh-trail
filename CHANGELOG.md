@@ -14,6 +14,17 @@ All notable changes to `dsh-trail` are documented in this file.
 - **小债清理（D7 / D8 / D12 / D13 / D14）**：显式 `colorMode` 优先于环境 `NO_COLOR`；`clipTailTo()` 保留 ANSI SGR 与 OSC 8 样式；`/copy` 不可用时提示 `dsh-trail copy <shortId>` 兜底命令；`<120` 列窄屏保留紧凑后台任务计数；`README.md` 增补 MCP「安全与权限边界」。
 - **大文件拆分（D2）**：将 `view.mjs`、`render-events.mjs`、`screen.mjs`、`home-menu.mjs` 拆成 9 个同级子模块（零循环依赖，对外导出与 `types/index.d.ts` 零破坏）；`api.mjs` 的客户端核心改由 H1 的 `src/core/client.mjs` 承担，Phase 5 拆出的 `api-watch` / `api-turn` / `api-pending` 三件与它重复，已删除只留一套。
 
+### 审查批次修复（2026-12-05，`fix/review-batch`）
+
+一轮独立审查（六路并行 + Critic/Challenger/Auditor 三道验证门）挖出的缺陷，逐条修在自己的文件里：
+
+- **缓存回放污染（P0）**：`promptAndWait` 曾把 daemon 缓存里上一轮的 `turn/end` 当成本轮结束，2ms 内返回历史答案。现在 `follow` 带显式 `replay` 选项，`promptAndWait` 与四条一次性读（`exportMarkdown`、MCP `read_session`、CLI `copy` / `export`）一律走 live；结算从「只看 seq」升级为「seq + 轮次归属」，`session/state` 读不到 cursor 时不再拿快照游标顶替。`replay:false` 是硬要求，连接没有 live 通道时抛 `ERR_REPLAY_UNAVAILABLE` 而不是静默退化。
+- **分屏 memo 抖动与两万行悬崖**：折行缓存改为按宽度分桶 + 两代容量淘汰。6000 行左右分屏交替从 57.2ms/帧降到 0.2ms；越过两万逻辑行不再整表清空（那条路径会让每帧重折全文且永不恢复，实测 214ms/帧）。
+- **净化器**：剥离 Unicode 双向控制符与行/段分隔符（U+202A–202E、2066–2069、200E/200F、061C、2028/2029），ZWJ / VS15 / VS16 / 组合符一律保留——审批摘要与工具输出里的视觉重排不再可能。
+- **Windows 安装器 PATH 保型**：`ReadRegStr` 读原始串 + `RegQueryValueExW` 探类型 + 按原类型写回；写后复检不符即回滚。旧版用 `WriteRegStr` 会把 `REG_EXPAND_SZ` 降级成字面量，装一次就让 `%VAR%` 条目从 PATH 里消失。长 PATH 超过 NSIS 定长上限时放弃修改并提示，不截断。
+- **交互五条**：审批卡的 `in-flight` 锁（连按不再重复提交）、层栈按「最后打开的先拿」、粘贴卡死的逃生口与看门狗（尾随 ESC 不再被误判成真 Esc，跨块关标记不再发包）、`ui.editing` 带上会话归属、审批卡失败累计后的本地放弃路径。
+- **测试与 CI**：`T1-F9.2` 的窗格头匹配从宽松子串收紧为 `[●○]\s+#id`；`harness.self` 在受控 `core.autocrlf=false` 下建仓；`ci.yml` 新增 e2e job；`test/e2e/run.mjs` 前置 dist 新鲜度检查；20k 耗时判据改成相对基准（冷帧比例）而不是绝对毫秒。
+
 ## [0.4.0] - 2026-12-03
 
 正式版：把 0.3.x 之后的会话索引、顶置状态栏、过程事件风格、diff 渲染与真彩色收口到一处。预发布在 `release/v0.4.0-rc.1` 分支上验过（未打 tag），正式版由该分支合入 `master` 后发布。

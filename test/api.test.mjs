@@ -50,6 +50,20 @@ test('src/api.mjs exposes clean headless client and all 30 public module surface
   let closed = false
   let inited = false
   const rpcCalls = []
+  // No cache in this mock, so the live stream and the replay stream are the same
+  // generator. Both names have to exist: replay:false is a requirement now, and
+  // a connection that cannot serve it errors instead of silently replaying.
+  const followFrames = async function* ({ signal }) {
+    yield {
+      type: 'snapshot',
+      header: { id: 's1', cwd: 'D:/proj' },
+      projections: { values: { title: 'API 导出测试' } },
+      cursor: 1,
+      hasMore: false,
+      records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }] } } }],
+    }
+    if (signal?.aborted) return
+  }
   const mockConn = {
     base: 'http://127.0.0.1:3080',
     authority: '127.0.0.1:3080',
@@ -70,17 +84,8 @@ test('src/api.mjs exposes clean headless client and all 30 public module surface
       if (method === 'session/prompt') return { accepted: true }
       return {}
     },
-    async *replayFollow({ signal }) {
-      yield {
-        type: 'snapshot',
-        header: { id: 's1', cwd: 'D:/proj' },
-        projections: { values: { title: 'API 导出测试' } },
-        cursor: 1,
-        hasMore: false,
-        records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }] } } }],
-      }
-      if (signal?.aborted) return
-    },
+    followSession: followFrames,
+    replayFollow: followFrames,
     close() { closed = true },
   }
 
@@ -610,6 +615,44 @@ test('createClient promptAndWait() handles completion, error, timeout, AbortSign
   assert.equal(resDelayed.status, 'completed')
   assert.equal(resDelayed.text, 'late snapshot ok')
 
+  await client.close()
+})
+
+test('promptAndWait() settles a pre-aborted signal with a complete zeroed stats object and sends nothing', async () => {
+  const rpcCalls = []
+  const mockConn = {
+    base: 'http://127.0.0.1:3080',
+    async init() {},
+    async checkStatus() { return { status: 'connected' } },
+    async rpc(method) { rpcCalls.push(method); return {} },
+    async *followSession() {
+      throw new Error('a pre-aborted prompt must not open a stream')
+    },
+  }
+  const client = api.createClient({ connectionManager: mockConn })
+  const ac = new AbortController()
+  ac.abort('already aborted')
+
+  const res = await client.promptAndWait('s1', 'never sent', { signal: ac.signal, cancelOnAbort: true })
+
+  assert.equal(res.status, 'cancelled')
+  assert.equal(res.sessionId, 's1')
+  assert.equal(typeof res.requestId, 'string')
+  assert.ok(res.requestId.length > 0)
+  assert.equal(res.text, '')
+  assert.equal(res.reasoning, '')
+  assert.equal(res.turn, null)
+  assert.equal(res.seq, null)
+  // A cancelled call still returns the shape its callers destructure: all four
+  // counters present and zero, durationMs measured from the call itself.
+  assert.deepEqual(Object.keys(res.stats).sort(), ['deltas', 'durationMs', 'events', 'steps', 'toolCalls'])
+  assert.deepEqual(
+    { events: res.stats.events, toolCalls: res.stats.toolCalls, steps: res.stats.steps, deltas: res.stats.deltas },
+    { events: 0, toolCalls: 0, steps: 0, deltas: 0 },
+  )
+  assert.equal(typeof res.stats.durationMs, 'number')
+  assert.ok(res.stats.durationMs >= 0)
+  assert.deepEqual(rpcCalls, [], 'nothing may reach the host')
   await client.close()
 })
 

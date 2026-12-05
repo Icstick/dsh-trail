@@ -52,6 +52,98 @@ const SYNC_ON = ESC + '?2026h'
 const SYNC_OFF = ESC + '?2026l'
 const CURSOR_TAIL_RE = /\x1b\[\d+;\d+H\x1b\[\?25h$/u
 
+// How many widths the wrap memo keeps side by side, and how many lines one
+// generation of one width may hold before it ages out. Both are caches: a miss
+// costs one re-wrap, so the fix for a full cache has to be eviction, never a
+// wholesale clear.
+const MEMO_MAX_WIDTHS = 4
+const MEMO_LINES_PER_GENERATION = 32768
+
+/**
+ * Wrap memo, bucketed by column width and bounded per bucket.
+ *
+ * A single Map reused across widths cannot survive split panes: two panes of
+ * different widths alternate every frame, so clearing on a width change emptied
+ * the cache - and re-wrapped the whole transcript - twice per frame. Keeping the
+ * last few widths side by side makes the alternation free.
+ *
+ * Each width holds two generations rather than one Map, because eviction has to
+ * cost O(1). Dropping the oldest entry one at a time looks fine until the
+ * transcript is longer than the cache: a sequential scan then re-inserts what it
+ * just evicted, so every line misses on every frame and the churn itself is pure
+ * overhead. Ageing a whole generation out is O(1): a transcript that fits in two
+ * generations stays fully cached (including the streaming tail), and one that
+ * does not falls back to re-wrapping - the same cost the unmemoised path pays -
+ * instead of getting slower.
+ */
+class WrapMemo {
+  constructor(maxWidths = MEMO_MAX_WIDTHS, maxLines = MEMO_LINES_PER_GENERATION) {
+    this.maxWidths = maxWidths
+    this.maxLines = maxLines
+    this.buckets = new Map()
+    this.current = null
+    this.currentWidth = 0
+  }
+
+  /** Bucket for `columns`, created or re-promoted as most recently used. */
+  bucketFor(columns) {
+    if (this.currentWidth === columns && this.current !== null) return this.current
+    let bucket = this.buckets.get(columns)
+    if (bucket === undefined) {
+      bucket = { hot: new Map(), cold: new Map() }
+      this.buckets.set(columns, bucket)
+      // Map iteration order is insertion order: the first key is the stalest.
+      if (this.buckets.size > this.maxWidths) {
+        this.buckets.delete(this.buckets.keys().next().value)
+      }
+    } else {
+      // Re-insert so this width stops looking like the stale one.
+      this.buckets.delete(columns)
+      this.buckets.set(columns, bucket)
+    }
+    this.current = bucket
+    this.currentWidth = columns
+    return bucket
+  }
+
+  /** Store one line in the hot generation, ageing the previous one out in O(1). */
+  store(bucket, raw, rows) {
+    if (this.maxLines > 0 && bucket.hot.size >= this.maxLines) {
+      bucket.cold = bucket.hot
+      bucket.hot = new Map()
+    }
+    bucket.hot.set(raw, rows)
+  }
+
+  /** Entries held for the most recently used width. */
+  get size() {
+    if (this.current === null) return 0
+    return this.current.hot.size + this.current.cold.size
+  }
+
+  get(raw) {
+    if (this.current === null) return undefined
+    const hit = this.current.hot.get(raw)
+    return hit !== undefined ? hit : this.current.cold.get(raw)
+  }
+
+  has(raw) {
+    return this.current !== null && (this.current.hot.has(raw) || this.current.cold.has(raw))
+  }
+
+  set(raw, rows) {
+    this.store(this.bucketFor(this.currentWidth), raw, rows)
+    return this
+  }
+
+  /** Forget every width; the next frame re-wraps what it draws. */
+  clear() {
+    this.buckets.clear()
+    this.current = null
+    this.currentWidth = 0
+  }
+}
+
 export class Screen {
   constructor(stream = process.stdout) {
     this.stream = stream
@@ -64,8 +156,7 @@ export class Screen {
     this.lastBody = 0
     this.palette = null
     this.layoutMetrics = null
-    this.memo = new Map()
-    this.memoWidth = 0
+    this.memo = new WrapMemo()
     // Row cache: index 0 is the outer top border, 1..rows are body/composer rows.
     this.rowCache = []
     this.rowGeometry = ''
@@ -296,24 +387,28 @@ export class Screen {
   follow() { this.scrollFromBottom = 0 }
 
   /**
-   * Screen rows for one logical line, memoised when cacheable. Transient lines
-   * (such as streaming deltas) bypass the memo so they do not evict stable history.
+   * Screen rows for one logical line, memoised per width when cacheable.
+   * Transient lines (such as streaming deltas) bypass the memo so they do not
+   * evict stable history.
    */
   rowsOf(line, columns, { cacheable = true } = {}) {
-    if (this.memoWidth !== columns) {
-      this.memo = new Map()
-      this.memoWidth = columns
-    }
     const isObj = line !== null && typeof line === 'object'
     const raw = isObj ? String(line.text ?? '') : String(line ?? '')
     const allowCache = cacheable && (!isObj || line.cacheable !== false)
     if (!allowCache) return wrapLine(raw, columns)
 
-    const hit = this.memo.get(raw)
-    if (hit !== undefined) return hit
+    const memo = this.memo
+    // The frame that just drew used one width for every line; only a real
+    // width change pays for the bucket lookup.
+    const bucket = memo.currentWidth === columns && memo.current !== null
+      ? memo.current
+      : memo.bucketFor(columns)
+    const hot = bucket.hot.get(raw)
+    if (hot !== undefined) return hot
+    const cold = bucket.cold.get(raw)
+    if (cold !== undefined) return cold
     const rows = wrapLine(raw, columns)
-    if (this.memo.size > 20000) this.memo.clear()
-    this.memo.set(raw, rows)
+    memo.store(bucket, raw, rows)
     return rows
   }
 

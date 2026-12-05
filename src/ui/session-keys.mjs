@@ -9,6 +9,7 @@ import { tokenizeKeys, normalizeKey } from './keymap.mjs'
 import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { findToggleTarget, toggleThinkingFold, toggleUnitFold } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
+import { findPasteEscape } from './bottom.mjs'
 
 const INCOMPLETE_CSI_OR_SS3_RE = /(?:\x1b\[[0-9:;<=>?]*[ -/]*|\x1bO)$/u
 const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
@@ -415,8 +416,15 @@ export function attachKeys(ctx, input = process.stdin) {
       if (!pending) return
       const stateFlags = { needsCompletionRefresh: false }
       if (bottom.state.pasting) {
-        bottom.handleKey(pending, bottomCtx)
+        // The held ESC was a possible marker prefix; no marker followed, so it was a
+        // real Esc press. It ends the paste, and because the composer hands it back
+        // the key goes on to the layer stack exactly like an ordinary Esc.
+        const consumed = bottom.handleKey(pending, bottomCtx)
         syncUiFlags()
+        if (!consumed) {
+          const status = dispatchTokens(tokenizeKeys(pending), stateFlags)
+          if (status === 'quit') return
+        }
         scheduleRedraw()
       } else {
         const status = dispatchTokens(tokenizeKeys(pending), stateFlags)
@@ -440,6 +448,22 @@ export function attachKeys(ctx, input = process.stdin) {
 
     while (rest.length > 0) {
       if (bottom.state.pasting) {
+        // A paste the terminal never closes must still let go. Ctrl+C, Ctrl+Z, and an
+        // Esc that is not the start of a sequence end it here, before the chunk reaches
+        // the composer, so the key keeps flowing down to its own handler
+        // (Ctrl+C -> app:cancel). A trailing ESC is not one of those: it may be the
+        // first byte of a closing marker the kernel split across chunks, so it is held
+        // as a marker prefix below and only read as an Esc press when nothing follows.
+        const escapeAt = findPasteEscape(rest, { trailingEsc: false })
+        if (escapeAt !== -1) {
+          const head = rest.slice(0, escapeAt)
+          if (head.length > 0) bottom.handleKey(head, bottomCtx)
+          bottom.endPaste?.()
+          syncUiFlags()
+          stateFlags.needsCompletionRefresh = true
+          rest = rest.slice(escapeAt)
+          continue
+        }
         const endAt = rest.indexOf('\u001b[201~')
         if (endAt !== -1) {
           const body = rest.slice(0, endAt)

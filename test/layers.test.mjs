@@ -99,3 +99,101 @@ test('equal-priority layers preserve push order and entries() skips empty layers
   assert.deepEqual(layers.entries().map(e => e.id), ['first', 'second'])
   assert.deepEqual(layers.lines(), ['a', '', 'b'])
 })
+test('between two open layers the one opened last takes the key, not the higher priority', () => {
+  const layers = createLayers()
+  const seen = []
+  let cardOpen = false
+  let listOpen = false
+  // Fixed priority would put the card (30) over the list (20) for its whole life.
+  layers.push({
+    id: 'list',
+    priority: 20,
+    modal: true,
+    isOpen: () => listOpen,
+    lines: () => (listOpen ? ['l1'] : []),
+    handleKey: key => { seen.push('list:' + key); return false },
+  })
+  layers.push({
+    id: 'pending',
+    priority: 30,
+    modal: true,
+    isOpen: () => cardOpen,
+    lines: () => (cardOpen ? ['p1'] : []),
+    handleKey: key => { seen.push('pending:' + key); return false },
+  })
+
+  cardOpen = true
+  layers.handleKey('x', {})
+  listOpen = true
+  layers.handleKey('y', {})
+  assert.deepEqual(seen, ['pending:x', 'list:y'])
+
+  // And when the card goes away and comes back, it is the newest layer again.
+  cardOpen = false
+  layers.handleKey('z', {})
+  cardOpen = true
+  layers.handleKey('w', {})
+  assert.deepEqual(seen, ['pending:x', 'list:y', 'list:z', 'pending:w'])
+})
+
+test('a modal that refuses a key stops the scan: the layers under it never see it', () => {
+  const layers = createLayers()
+  const seen = []
+  let cardOpen = false
+  let listOpen = false
+  layers.push({
+    id: 'pending',
+    priority: 30,
+    modal: true,
+    isOpen: () => cardOpen,
+    lines: () => (cardOpen ? ['p1'] : []),
+    // The card would happily take a digit -- that is exactly the leak to stop.
+    handleKey: key => { seen.push('pending:' + key); return key === '1' },
+  })
+  layers.push({
+    id: 'list',
+    priority: 20,
+    modal: true,
+    isOpen: () => listOpen,
+    lines: () => (listOpen ? ['l1'] : []),
+    handleKey: key => { seen.push('list:' + key); return false },
+  })
+
+  cardOpen = true
+  layers.handleKey('x', {})
+  listOpen = true
+  assert.equal(layers.handleKey('1', {}), false, 'the list refused it and the card must not act on it')
+  assert.deepEqual(seen, ['pending:x', 'list:1'])
+})
+
+test('blocksBelow:false lets a declined key reach the layer underneath', () => {
+  const layers = createLayers()
+  const seen = []
+  let panelOpen = false
+  let cardOpen = false
+  layers.push({
+    id: 'pending',
+    priority: 30,
+    modal: true,
+    isOpen: () => cardOpen,
+    lines: () => (cardOpen ? ['p1'] : []),
+    handleKey: key => { seen.push('pending:' + key); return key === 'y' },
+  })
+  layers.push({
+    id: 'panel',
+    priority: 10,
+    modal: true,
+    isOpen: () => panelOpen,
+    lines: () => (panelOpen ? ['q1'] : []),
+    // A reader panel covering the card hands the key back instead of eating it.
+    blocksBelow: () => false,
+    handleKey: key => { seen.push('panel:' + key); return key === '\u001b' },
+  })
+
+  cardOpen = true
+  layers.handleKey('x', {})
+  panelOpen = true
+  assert.equal(layers.handleKey('y', {}), true, 'the key fell through the panel to the card')
+  assert.deepEqual(seen, ['pending:x', 'panel:y', 'pending:y'])
+})
+

@@ -724,7 +724,12 @@ async function main() {
         BASE: conn.base,
         cookie: conn.cookie,
         authority: conn.authority,
+        // tail follows and wants the history it missed, so it keeps the
+        // replaying follow. copy/export read once and stop at the first
+        // snapshot: through the daemon cache that snapshot is whatever was
+        // written last, so they get the live stream instead.
         followSession: options => conn.replayFollow(options),
+        followLiveSession: options => conn.followSession(options),
         openStream: options => conn.openStream(options),
       }),
       version: getVersion(),
@@ -744,6 +749,7 @@ async function main() {
       theme: config.theme,
       colorMode: config.colorMode,
       followSession: options => conn.replayFollow(options),
+      followLiveSession: options => conn.followSession(options),
       open,
       openStream: options => conn.openStream(options),
     })

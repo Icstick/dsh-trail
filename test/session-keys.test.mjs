@@ -801,3 +801,124 @@ test('tool pane and activePanel key routing: prefix, quit, and modal layers take
   assert.equal(exits, 1)
   detach()
 })
+test('Ctrl+C during a stuck paste still reaches app:cancel instead of being eaten', () => {
+  const { input, ui, calls, bottom, detach } = harness()
+  input.emit('data', '\u001b[200~')
+  input.emit('data', 'draft')
+  assert.equal(bottom.state.pasting, true)
+  assert.equal(ui.input, 'draft')
+
+  // The terminal never sent the closing marker. Ctrl+C has to leave the paste and
+  // then do what Ctrl+C does: clear the draft first.
+  input.emit('data', '\u0003')
+  assert.equal(bottom.state.pasting, false, 'the paste lock is released')
+  assert.equal(ui.input, '', 'the draft is cleared by app:cancel')
+  assert.equal(calls.cancel, 0, 'a non-empty composer clears text before cancelling')
+
+  input.emit('data', '\u0003')
+  assert.equal(calls.cancel, 1, 'the empty composer cancels the turn')
+
+  input.emit('data', 'z')
+  assert.equal(ui.input, 'z', 'ordinary typing works again')
+  detach()
+})
+
+test('P1: a closing marker split right after ESC closes the paste instead of Escaping the card', () => {
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-split-end',
+    agentId: 'session-0',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'ok' },
+  })
+  const settled = []
+  const { input, ui, calls, layers, bottom, detach } = harness()
+  layers.push(createPendingLayer({ pending, ui, settlePending: outcome => { settled.push(outcome) } }))
+
+  // The kernel hands the closing marker over in two chunks: ESC, then "[201~".
+  input.emit('data', '\u001b[200~')
+  input.emit('data', 'hello world\u001b')
+  input.emit('data', '[201~')
+
+  assert.deepEqual(settled, [], 'the split marker is not an Esc press on the approval card')
+  assert.equal(ui.input, 'hello world', 'the rest of the marker never becomes composer text')
+  assert.equal(bottom.state.pasting, false, 'the paste ends on its own closing marker')
+  assert.equal(bottom.state.pastingBurst, false)
+  assert.equal(calls.cancel, 0)
+  detach()
+})
+
+test('a lone Esc inside a stuck paste ends it and still reaches the top layer', async () => {
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-lone-esc',
+    agentId: 'session-0',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'ok' },
+  })
+  const settled = []
+  const { input, ui, layers, bottom, detach } = harness()
+  layers.push(createPendingLayer({ pending, ui, settlePending: outcome => { settled.push(outcome) } }))
+
+  input.emit('data', '\u001b[200~')
+  input.emit('data', 'draft')
+  input.emit('data', '\u001b')
+  assert.equal(bottom.state.pasting, true, 'a trailing ESC is held as a possible marker prefix')
+
+  await new Promise(resolve => setTimeout(resolve, 40))
+  assert.equal(bottom.state.pasting, false, 'nothing followed, so the held ESC ends the paste')
+  assert.deepEqual(settled, [{ kind: 'next' }], 'and the Esc key reaches the card')
+  detach()
+})
+
+test('a stale card says so on the card and can be dropped locally without the Host', () => {
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-stale',
+    agentId: 'session-0',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'ok' },
+  })
+  pending.markStale()
+  const ui = { input: '' }
+  let dropped = 0
+  const layer = createPendingLayer({
+    pending,
+    ui,
+    discardPending: item => { dropped += 1; pending.remove(item.eventId) },
+  })
+  const plain = layer.lines({ width: 72 }).map(stripAnsi).join('\n')
+  assert.ok(plain.includes('可能已失效'), plain)
+  assert.ok(plain.includes('x 本地丢弃'), plain)
+  assert.equal(layer.handleKey('x'), true)
+  assert.equal(dropped, 1)
+  assert.equal(pending.items.length, 0)
+})
+
+test('an in-flight decision swallows the decision keys but never holds Ctrl+C hostage', () => {
+  const { input, ui, calls, layers, detach } = harness()
+  const pending = createPending()
+  pending.add({
+    type: 'waterfall',
+    eventId: 'ev-flight',
+    agentId: 'session-0',
+    event: 'approval/request',
+    request: { toolName: 'bash', reason: 'ok' },
+  })
+  pending.markInFlight('ev-flight')
+  const settled = []
+  layers.push(createPendingLayer({ pending, ui, settlePending: outcome => settled.push(outcome) }))
+
+  input.emit('data', 'y')
+  assert.deepEqual(settled, [], 'a second decision is not sent while the first is in flight')
+  input.emit('data', '\u001b')
+  assert.deepEqual(settled, [], 'and Esc does not transfer it either')
+
+  input.emit('data', '\u0003')
+  assert.equal(calls.cancel, 1, 'Ctrl+C still reaches app:cancel')
+  detach()
+})
+

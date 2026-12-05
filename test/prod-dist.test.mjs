@@ -687,3 +687,135 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
     fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 })
+
+// The Windows installers rewrite HKCU\Environment\Path, which is normally
+// REG_EXPAND_SZ and holds references such as %LOCALAPPDATA%\agy\bin. Both of them
+// used to read that value through an API that expands it and write it back as a
+// plain string, which turns every %VAR% entry into a dead literal path and takes
+// those tools off PATH for good. These two tests pin the rule down: the first on
+// the source of both installers, the second on install.ps1's pure string/type
+// helpers - pulled out of the script's AST and evaluated, so the download-and-
+// install body never runs and no registry key is ever opened.
+test('installers write HKCU\\Environment\\Path back with the registry type it already has', () => {
+  const psRaw = fs.readFileSync(path.join(ROOT, 'install.ps1'), 'utf8')
+  assert.equal(psRaw.includes('\r\n'), false, 'install.ps1 must use LF line endings')
+  const psCode = psRaw
+    .split('\n')
+    .filter(line => { const t = line.trim(); return t !== '' && t.startsWith('#') === false })
+    .join('\n')
+  // The PowerShell registry provider expands REG_EXPAND_SZ on read and writes
+  // String on write: one round trip through it is exactly the bug.
+  assert.equal(/Get-ItemProperty|Set-ItemProperty/u.test(psCode), false, 'install.ps1 must not rewrite PATH through the registry provider')
+  assert.match(psCode, /DoNotExpandEnvironmentNames/u)
+  assert.match(psCode, /GetValueKind\(/u)
+  assert.match(psCode, /SetValue\('Path', \$Value, \$Kind\)/u)
+  for (const fn of ['Split-PathList', 'Join-PathList', 'Test-PathEntry', 'Remove-PathEntry', 'Resolve-UserPathKind']) {
+    assert.match(psCode, new RegExp('function\\s+' + fn + '\\b', 'u'), 'install.ps1 lost ' + fn)
+  }
+
+  const nsiRaw = fs.readFileSync(path.join(ROOT, 'deploy', 'windows', 'dsh-trail.nsi'), 'utf8')
+  assert.equal(nsiRaw.includes('\r\n'), false, 'dsh-trail.nsi must use LF line endings')
+  const nsiLines = nsiRaw
+    .split('\n')
+    .filter(line => { const t = line.trim(); return t !== '' && t.startsWith(';') === false })
+  const nsi = nsiLines.join('\n')
+  // ReadRegStr hands the stored text back as it is; ReadRegExpandStr is the one
+  // that expands, and expanding before writing bakes the variables in for good.
+  assert.equal(/ReadRegExpandStr/u.test(nsi), false, 'ReadRegExpandStr would write an expanded PATH back')
+  assert.match(nsi, /System::Call 'ADVAPI32::RegQueryValueExW\(/u, 'NSIS has no instruction for the value type; advapi32 has to be asked directly')
+  assert.match(nsi, /\$\{If\} \$R9 == \$\{DSHTRAIL_REG_EXPAND_SZ\}\n\s+WriteRegExpandStr HKCU "Environment" "Path"/u, 'install must keep REG_EXPAND_SZ')
+  assert.match(nsi, /\$\{If\} \$R6 == \$\{DSHTRAIL_REG_EXPAND_SZ\}\n\s+WriteRegExpandStr HKCU "Environment" "Path"/u, 'uninstall must keep REG_EXPAND_SZ')
+  nsiLines.forEach((line, i) => {
+    if (line.includes('WriteRegStr HKCU "Environment" "Path"') === false) return
+    const before = nsiLines[i - 1] ?? ''
+    assert.ok(
+      /\$\{Else\}$/u.test(before) || /\$\{ElseIf\} \$R6 == \$\{DSHTRAIL_REG_SZ\}$/u.test(before),
+      'nsi line ' + (i + 1) + ': a REG_SZ write of PATH must sit in a branch that proved the value is REG_SZ',
+    )
+  })
+})
+
+const PATH_DRIVER = [
+  "$ErrorActionPreference = 'Stop'",
+  "$errs = $null",
+  "$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:INSTALL_PS1, [ref]$null, [ref]$errs)",
+  "if (@($errs).Count -gt 0) { throw (\"install.ps1 does not parse: \" + $errs[0].Message) }",
+  "$fns = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)",
+  "Invoke-Expression (($fns | ForEach-Object { $_.Extent.Text }) -join [string][char]10)",
+  "$raw = '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\'",
+  "$parts = @(Split-PathList $raw)",
+  "$dir = 'C:\\Users\\me\\AppData\\Local\\Programs\\dsh-trail'",
+  "$slash = [string][char]92",
+  "$r = [ordered]@{}",
+  "$r.names = @($fns | ForEach-Object { $_.Name })",
+  "$r.parts = $parts",
+  "$r.joined = (Join-PathList (@($parts) + $dir))",
+  "$r.hasDir = (Test-PathEntry -Parts (@($parts) + $dir) -Directory $dir)",
+  "$r.hasDirWithSlash = (Test-PathEntry -Parts @($dir + $slash) -Directory $dir)",
+  "$r.hasMissing = (Test-PathEntry -Parts $parts -Directory $dir)",
+  "$r.trimmed = (Join-PathList @(Remove-PathEntry -Parts (@($parts + $dir)) -Directory $dir))",
+  "$r.removedAll = (Join-PathList @(Remove-PathEntry -Parts @($dir) -Directory $dir))",
+  "$r.emptyInput = (Join-PathList @(Split-PathList ''))",
+  "$r.emptyEntries = @(Split-PathList 'a;;b')",
+  "$r.kindString = (Resolve-UserPathKind ([Microsoft.Win32.RegistryValueKind]::String)).ToString()",
+  "$r.kindExpand = (Resolve-UserPathKind ([Microsoft.Win32.RegistryValueKind]::ExpandString)).ToString()",
+  "$r.kindAbsent = (Resolve-UserPathKind $null).ToString()",
+  "$r.kindMultiRefused = ($null -eq (Resolve-UserPathKind ([Microsoft.Win32.RegistryValueKind]::MultiString)))",
+  "$r.kindDwordRefused = ($null -eq (Resolve-UserPathKind ([Microsoft.Win32.RegistryValueKind]::DWord)))",
+  "$r | ConvertTo-Json -Compress -Depth 5"
+]
+  .join('\n')
+
+
+test('install.ps1 PATH helpers keep %VAR% entries verbatim and never re-type the value', t => {
+  if (process.platform !== 'win32') {
+    t.skip('the helpers run under Windows PowerShell 5.1')
+    return
+  }
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  // -ExecutionPolicy Bypass only outranks the LocalMachine scope; a domain
+  // policy outranking it would make this fail for a reason that is not ours.
+  const policy = spawnSync(psExe, ['-NoProfile', '-Command',
+    '(Get-ExecutionPolicy -List | Where-Object { $_.Scope -in @("MachinePolicy","UserPolicy") -and $_.ExecutionPolicy -ne "Undefined" }).Count',
+  ], { encoding: 'utf8', timeout: 10000 })
+  if (Number(String(policy.stdout ?? '').trim() || 0) > 0) {
+    t.skip('a MachinePolicy/UserPolicy execution policy outranks -ExecutionPolicy Bypass')
+    return
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-path-kind-'))
+  try {
+    const driverPath = path.join(tmpRoot, 'probe.ps1')
+    fs.writeFileSync(driverPath, PATH_DRIVER)
+    const res = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', driverPath], {
+      encoding: 'utf8',
+      env: { ...process.env, INSTALL_PS1: path.join(ROOT, 'install.ps1') },
+      timeout: 30000,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    const out = JSON.parse(res.stdout.trim().split('\n').pop())
+
+    for (const fn of ['Split-PathList', 'Join-PathList', 'Test-PathEntry', 'Remove-PathEntry', 'Resolve-UserPathKind']) {
+      assert.ok(out.names.includes(fn), 'install.ps1 no longer defines ' + fn)
+    }
+    assert.deepEqual(out.parts, ['%LOCALAPPDATA%\\agy\\bin', '%PNPM_HOME%\\bin', 'C:\\Tools\\'])
+    assert.equal(out.joined, '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\;C:\\Users\\me\\AppData\\Local\\Programs\\dsh-trail')
+    // Nothing was expanded on the way through: the %VAR% references are still text.
+    assert.equal(out.joined.includes('%LOCALAPPDATA%'), true)
+    assert.equal(/AppData\\Local\\agy/u.test(out.joined), false, 'an entry was expanded')
+    assert.equal(out.hasDir, true)
+    assert.equal(out.hasDirWithSlash, true, 'a trailing backslash must not defeat the comparison')
+    assert.equal(out.hasMissing, false)
+    assert.equal(out.trimmed, '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\', 'uninstall removes only its own entry')
+    assert.equal(out.removedAll, '')
+    assert.equal(out.emptyInput, '')
+    assert.deepEqual(out.emptyEntries, ['a', 'b'], 'empty PATH entries are dropped, not kept as separators')
+    assert.equal(out.kindString, 'String')
+    assert.equal(out.kindExpand, 'ExpandString', 'REG_EXPAND_SZ has to stay REG_EXPAND_SZ')
+    assert.equal(out.kindAbsent, 'ExpandString', 'a new PATH is created the way Windows creates it')
+    assert.equal(out.kindMultiRefused, true)
+    assert.equal(out.kindDwordRefused, true)
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})

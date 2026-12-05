@@ -52,24 +52,137 @@ function Get-Target {
   }
 }
 
+# --- user PATH ---------------------------------------------------------------
+#
+# HKCU\Environment\Path is normally REG_EXPAND_SZ and refers to variables such as
+# %LOCALAPPDATA% and %PNPM_HOME%. Get-ItemProperty hands that value back already
+# expanded, and Set-ItemProperty writes it out as REG_SZ - so one round trip turns
+# every %VAR% entry into a literal path that no longer resolves. Those tools drop
+# off PATH for good, and an uninstall can no longer put them back. Read and write
+# therefore go through Microsoft.Win32.RegistryKey, which can return the raw text
+# (DoNotExpandEnvironmentNames) and write it back with its original value type.
+#
+# Split-PathList, Join-PathList, Test-PathEntry, Remove-PathEntry and
+# Resolve-UserPathKind are pure string/type logic; test/prod-dist.test.mjs
+# exercises exactly those, without going near a real registry.
+
+function Split-PathList {
+  param([string] $Raw)
+  if ([string]::IsNullOrEmpty($Raw)) { return @() }
+  return @($Raw -split ';' | Where-Object { $_ -ne '' })
+}
+
+function Join-PathList {
+  param([string[]] $Parts)
+  return (@($Parts) -join ';')
+}
+
+function Test-PathEntry {
+  param([string[]] $Parts, [string] $Directory)
+  $want = $Directory.TrimEnd('\')
+  foreach ($part in @($Parts)) { if ($part.TrimEnd('\') -eq $want) { return $true } }
+  return $false
+}
+
+function Remove-PathEntry {
+  param([string[]] $Parts, [string] $Directory)
+  $want = $Directory.TrimEnd('\')
+  return @(@($Parts) | Where-Object { $_.TrimEnd('\') -ne $want })
+}
+
+function Resolve-UserPathKind {
+  # Registry type PATH has to be written back with. $null means "do not touch it":
+  # only REG_SZ and REG_EXPAND_SZ can be rewritten without changing what the value
+  # means. A Path that does not exist yet is created as REG_EXPAND_SZ, the type
+  # Windows' own environment editor uses.
+  param($Kind)
+  if ($null -eq $Kind) { return [Microsoft.Win32.RegistryValueKind]::ExpandString }
+  if ($Kind -eq [Microsoft.Win32.RegistryValueKind]::String) { return [Microsoft.Win32.RegistryValueKind]::String }
+  if ($Kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) { return [Microsoft.Win32.RegistryValueKind]::ExpandString }
+  return $null
+}
+
+function Get-UserPathState {
+  # Raw, unexpanded PATH text and the registry type it is stored with.
+  # Kind is $null when HKCU\Environment\Path does not exist.
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+  if ($null -eq $key) { return [pscustomobject]@{ Value = ''; Kind = $null } }
+  try {
+    $name = @($key.GetValueNames() | Where-Object { $_ -eq 'Path' })[0]
+    if (-not $name) { return [pscustomobject]@{ Value = ''; Kind = $null } }
+    $raw = [string] $key.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    return [pscustomobject]@{ Value = $raw; Kind = $key.GetValueKind($name) }
+  } finally {
+    $key.Close()
+  }
+}
+
+function Set-UserPathState {
+  param([string] $Value, $Kind)
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  try { $key.SetValue('Path', $Value, $Kind) } finally { $key.Close() }
+}
+
+function Remove-UserPathVariable {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  if ($null -eq $key) { return }
+  try { $key.DeleteValue('Path', $false) } finally { $key.Close() }
+}
+
+function Restore-UserPathState {
+  param($State)
+  if ($null -eq $State.Kind) { Remove-UserPathVariable; return }
+  Set-UserPathState -Value $State.Value -Kind $State.Kind
+}
+
 function Remove-FromUserPath([string] $dir) {
-  $key = 'HKCU:\Environment'
-  $current = (Get-ItemProperty -Path $key -Name Path -ErrorAction SilentlyContinue).Path
-  if (-not $current) { return }
-  $parts = $current -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $dir.TrimEnd('\') }
-  Set-ItemProperty -Path $key -Name Path -Value ($parts -join ';')
+  try {
+    $state = Get-UserPathState
+    if ($null -eq $state.Kind) { return }
+    $kind = Resolve-UserPathKind $state.Kind
+    if ($null -eq $kind) {
+      Write-Warning "HKCU\Environment\Path is stored as $($state.Kind), which cannot be rewritten safely; PATH was left alone. Remove '$dir' yourself."
+      return
+    }
+    $parts = @(Split-PathList $state.Value)
+    $kept = @(Remove-PathEntry -Parts $parts -Directory $dir)
+    if ((Join-PathList $kept) -eq (Join-PathList $parts)) { return }
+    if ($kept.Count -eq 0) {
+      Remove-UserPathVariable
+    } else {
+      Set-UserPathState -Value (Join-PathList $kept) -Kind $kind
+      if ((Get-UserPathState).Kind -ne $kind) {
+        Restore-UserPathState -State $state
+        Write-Warning "Writing PATH did not keep its registry type ($($state.Kind)); the previous value was restored. Remove '$dir' yourself."
+      }
+    }
+  } catch {
+    Write-Warning "Could not update PATH: $($_.Exception.Message)"
+  }
 }
 
 function Add-ToUserPath([string] $dir) {
-  $key = 'HKCU:\Environment'
-  $current = (Get-ItemProperty -Path $key -Name Path -ErrorAction SilentlyContinue).Path
-  $parts = @()
-  if ($current) { $parts = @($current -split ';' | Where-Object { $_ }) }
-  if ($parts -notcontains $dir) {
-    Set-ItemProperty -Path $key -Name Path -Value (($parts + $dir) -join ';')
+  try {
+    $state = Get-UserPathState
+    $kind = Resolve-UserPathKind $state.Kind
+    if ($null -eq $kind) {
+      Write-Warning "HKCU\Environment\Path is stored as $($state.Kind), which cannot be rewritten safely; PATH was left alone. Add '$dir' yourself."
+      return
+    }
+    $parts = @(Split-PathList $state.Value)
+    if (Test-PathEntry -Parts $parts -Directory $dir) {
+      Write-Host "  PATH  already contains $dir"
+      return
+    }
+    Set-UserPathState -Value (Join-PathList (@($parts) + $dir)) -Kind $kind
+    if ((Get-UserPathState).Kind -ne $kind) {
+      Restore-UserPathState -State $state
+      Write-Warning "Writing PATH did not keep its registry type ($($state.Kind)); the previous value was restored. Add '$dir' yourself."
+      return
+    }
     Write-Host "  PATH  + $dir"
-  } else {
-    Write-Host "  PATH  already contains $dir"
+  } catch {
+    Write-Warning "Could not update PATH: $($_.Exception.Message)"
   }
 }
 

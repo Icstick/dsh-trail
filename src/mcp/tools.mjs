@@ -235,10 +235,15 @@ const TOOL_SPECS = [
 
       let snapshot = null
       try {
+        // A read is a question about the session as it is now. Through the
+        // daemon cache the first snapshot is whatever was last written there --
+        // often just a header -- so the live stream is the only one that answers
+        // it. (replay:false is enforced by the client, not best-effort.)
         for await (const frame of client.watchSession(sessionId, {
           maxMessages,
           assistantStream: true,
           includeSnapshot: true,
+          replay: false,
           signal: combinedSignal,
         })) {
           if (frame?.kind === 'snapshot') {

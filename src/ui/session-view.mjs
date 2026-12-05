@@ -9,7 +9,7 @@ import {
   MIN_HORIZONTAL_PANE_HEIGHT,
 } from './screen.mjs'
 import { MASCOT_MODES } from './ascii-art.mjs'
-import { createPending, isApproval } from '../session/pending.mjs'
+import { createPending, isApproval, LOCAL_DISCARD_FAILURES } from '../session/pending.mjs'
 import { createDetails } from './detail.mjs'
 import { createTheme, normalizeContrast } from './theme.mjs'
 import { normalizeArtPack } from './art-pack.mjs'
@@ -306,6 +306,7 @@ export async function openSession({
         extra = nextPane.extra
         ui.anchor = null
         ui.selectedCodeBlock = null
+        ui.editing = null
       }
       if (ui.search && activeSessionPane()?.sessionId !== ui.search.sessionId) {
         ui.search = null
@@ -331,6 +332,7 @@ export async function openSession({
       ui.cursor = 0
       ui.anchor = null
       ui.selectedCodeBlock = null
+      ui.editing = null
       state = pane.state
       extra = pane.extra
     }
@@ -354,6 +356,10 @@ export async function openSession({
     if (switchedSession) {
       ui.anchor = null
       ui.selectedCodeBlock = null
+      // A borrowed composer (editing a queued item) belongs to the session it came
+      // from: keeping it across a switch is how an edit meant for one queue got sent
+      // to another.
+      ui.editing = null
     }
     if (ui.search && sp?.sessionId !== ui.search.sessionId) {
       ui.search = null
@@ -810,14 +816,39 @@ export async function openSession({
       toast.show('事件流未就绪', { level: 'warn', paneIndex: focus })
       return
     }
+    // Take the lock before the await. `item` is a snapshot taken before the request,
+    // so without it two quick "y" presses both reach the rpc and the Host sees the
+    // same eventId answered twice.
+    if (!pending.markInFlight(item.eventId)) return
+    requestUrgentRedraw()
     try {
       await rpc('$events/result', { clientId: ui.clientId, eventId: item.eventId, outcome })
+      pending.markAnswered(item.eventId)
       pending.remove(item.eventId)
       toast.show(outcome.kind === 'result' ? '已提交' : '已转交其他端', { level: 'success', paneIndex: focus })
     } catch (error) {
-      const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 50)
-      toast.show('提交失败：' + msg, { level: 'error', paneIndex: focus })
+      // The card stays, and it now says how many times this has failed: once the
+      // count reaches the limit it offers a way out that does not need the Host.
+      pending.clearInFlight(item.eventId)
+      const failures = pending.recordFailure(item.eventId)
+      const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 40)
+      const tail = failures >= LOCAL_DISCARD_FAILURES ? ' · 按 x 本地丢弃' : ''
+      toast.show('提交失败（第 ' + failures + ' 次）：' + msg + tail, { level: 'error', paneIndex: focus })
     }
+    requestUrgentRedraw()
+  }
+
+  /**
+   * Give up on the head card here, without the Host. Honest about the cost: the
+   * Host may still be waiting for an answer nobody can send any more.
+   */
+  const discardPending = (target = null) => {
+    const item = target ?? pending.first
+    if (!item) return
+    pending.markAnswered(item.eventId)
+    pending.remove(item.eventId)
+    toast.show('已本地丢弃（Host 可能仍在等待）', { level: 'warn', paneIndex: focus })
+    requestUrgentRedraw()
   }
 
   const answerApproval = async decision => {
@@ -931,11 +962,19 @@ export async function openSession({
   })
   const refreshCompletions = completions.refresh
 
-  // Stack order by priority (10 < 20 < 30 < 40): trajectory -> list -> pending -> completion.
+  // Draw order is by priority (10 < 20 < 30 < 40): trajectory -> list -> pending -> completion.
+  // Key order is "whatever was opened last goes first", which layers.mjs derives from
+  // the isOpen hooks below -- an approval card that arrives behind an open panel must
+  // not take the panel's Esc, and a list opened after a card must keep its 1-9.
+  const popupOpen = () => {
+    const popup = ui.popupOverride
+    return Array.isArray(popup) ? popup.length > 0 : Boolean(popup)
+  }
   layers.push({
     id: 'trajectory',
     priority: 10,
     modal: true,
+    isOpen: popupOpen,
     lines: () => ui.popupOverride ?? [],
     handleKey: rawKey => {
       if (!ui.popupOverride) return false
@@ -947,7 +986,8 @@ export async function openSession({
       return false
     },
   })
-  layers.push(createListLayer(ui))
+  const listLayer = createListLayer(ui)
+  layers.push({ ...listLayer, isOpen: () => Boolean(ui.list) })
   layers.push(createPendingLayer({
     pending,
     ui,
@@ -956,9 +996,14 @@ export async function openSession({
     answerApproval,
     answerPending,
     toggleOption,
+    discardPending,
     isSplit: () => split,
   }))
-  layers.push(createCompletionLayer({ ui, refreshCompletions, requestRedraw: requestUrgentRedraw, submit }))
+  const completionLayer = createCompletionLayer({ ui, refreshCompletions, requestRedraw: requestUrgentRedraw, submit })
+  layers.push({
+    ...completionLayer,
+    isOpen: () => Array.isArray(ui.completions) && ui.completions.length > 0,
+  })
 
   // The home screen creates a Session and hands the typed line over, so the first
   // prompt is sent for the user rather than left sitting in the composer.

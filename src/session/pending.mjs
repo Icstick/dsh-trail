@@ -5,6 +5,9 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clip } from '../render/text-utils.mjs'
 
 export const DEFAULT_MAX_PENDING = 64
+// After this many failed submissions the card offers a local discard: the Host may
+// still be waiting, but the view must stop holding the keyboard hostage.
+export const LOCAL_DISCARD_FAILURES = 3
 
 export function createPending(options) {
   const { maxItems = DEFAULT_MAX_PENDING } =
@@ -28,7 +31,14 @@ export function createPending(options) {
         questions,
         request,
         selected: new Set(),
+        // answered: a decision for this card has been taken (sent, or dropped here).
+        // inFlight: that decision is on its way and must not be sent twice.
+        // failCount: submissions that came back as errors; stale: a reconnect means
+        // the Host may no longer know this eventId at all.
         answered: false,
+        inFlight: false,
+        failCount: 0,
+        stale: false,
       })
       return true
     },
@@ -36,6 +46,54 @@ export function createPending(options) {
       const index = items.findIndex(item => item.eventId === eventId)
       if (index >= 0) items.splice(index, 1)
       return index >= 0
+    },
+    /**
+     * Take the settle lock for one card. False when the card is gone or a decision
+     * for it is already in flight -- that is what stops a second "y" from sending
+     * the same eventId twice.
+     */
+    markInFlight(eventId) {
+      const item = items.find(entry => entry.eventId === eventId)
+      if (!item || item.inFlight) return false
+      item.inFlight = true
+      return true
+    },
+    /** Release the lock after a failed send so the reader can try again. */
+    clearInFlight(eventId) {
+      const item = items.find(entry => entry.eventId === eventId)
+      if (!item || !item.inFlight) return false
+      item.inFlight = false
+      return true
+    },
+    /** The decision has been taken: sent to the Host, or dropped in this view. */
+    markAnswered(eventId) {
+      const item = items.find(entry => entry.eventId === eventId)
+      if (!item) return false
+      item.answered = true
+      return true
+    },
+    /** Count one failed submission and return the running total. */
+    recordFailure(eventId) {
+      const item = items.find(entry => entry.eventId === eventId)
+      if (!item) return 0
+      item.failCount = (Number.isInteger(item.failCount) ? item.failCount : 0) + 1
+      return item.failCount
+    },
+    /**
+     * A reconnect with a new clientId means the old connection's cards can no
+     * longer be answered; mark them so the card can say so. Returns how many were
+     * newly marked. A lock held by a request the old connection will never answer
+     * is dropped: otherwise the card could never be dealt with again.
+     */
+    markStale() {
+      let marked = 0
+      for (const item of items) {
+        item.inFlight = false
+        if (item.stale) continue
+        item.stale = true
+        marked += 1
+      }
+      return marked
     },
     clear() {
       const cleared = items.length

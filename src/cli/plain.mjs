@@ -13,9 +13,16 @@ import { resolveExportFormat, formatSession } from '../ui/export-format.mjs'
 import { buildSessionIndex } from '../ui/session-index.mjs'
 import { readArchivedSet } from '../ui/workspaces.mjs'
 
-export function createPlain({ rpc, BASE, cookie, followSession, openStream, authority, stdout = process.stdout, env = process.env }) {
+export function createPlain({ rpc, BASE, cookie, followSession, followLiveSession, openStream, authority, stdout = process.stdout, env = process.env }) {
   const write = text => { stdout.write(String(text ?? '')) }
   const writeLine = text => { stdout.write(String(text ?? '') + '\n') }
+  // `tail` follows the session and wants the history it missed, so it keeps
+  // `followSession` (the replaying follow). `copy` and `export` read once and
+  // stop at the first snapshot: through a daemon cache that snapshot can be the
+  // last one written, which is not the session as it is now -- they need the
+  // live follow. main.mjs injects it separately; a caller that only has one
+  // follow keeps the old behaviour.
+  const followLive = typeof followLiveSession === 'function' ? followLiveSession : followSession
 
   const list = async (argsOrOpts = {}) => {
     const options = Array.isArray(argsOrOpts)
@@ -177,7 +184,7 @@ export function createPlain({ rpc, BASE, cookie, followSession, openStream, auth
       signal: controller.signal,
     }
     try {
-      for await (const frame of followSession(followOpts)) {
+      for await (const frame of followLive(followOpts)) {
         state.ingest(frame)
         if (frame?.type === 'snapshot') {
           sawSnapshot = true
@@ -224,7 +231,7 @@ export function createPlain({ rpc, BASE, cookie, followSession, openStream, auth
       signal: controller.signal,
     }
     try {
-      for await (const frame of followSession(followOpts)) {
+      for await (const frame of followLive(followOpts)) {
         state.ingest(frame)
         if (frame?.type === 'snapshot') {
           sawSnapshot = true
