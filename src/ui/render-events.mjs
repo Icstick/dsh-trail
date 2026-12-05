@@ -14,7 +14,6 @@ import {
   mutedStyle,
   capabilityOf,
   conciseToolAction,
-  shortToolVerb,
   extractToolTarget,
   formatRightAlignedRow,
   buildPill,
@@ -29,20 +28,17 @@ import {
 } from './render-tools.mjs'
 import {
   renderThinkingBlock,
-  renderReasoningBlock,
   renderProcessGroup,
 } from './render-process-group.mjs'
 
 export {
   capabilityOf,
   conciseToolAction,
-  shortToolVerb,
   extractToolTarget,
   formatRightAlignedRow,
   buildPill,
   extractToolResultText,
   renderThinkingBlock,
-  renderReasoningBlock,
   renderProcessGroup,
 }
 

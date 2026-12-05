@@ -19,7 +19,8 @@
 | **A6** 帧预算合并器 / **A7** 硬件滚动区域 | `feat/v0.5-phase2-render`（`frame-scheduler.mjs`、`screen.mjs`、`session-view.mjs`、`VirtualScreen`） |
 | **B3** Toast 淡入淡出 & 流式呼吸游标 / **B6** `contrast` 旋钮 | `feat/v0.5-phase3-visual`（`toast.mjs`、`spin.mjs`、`view.mjs`、`config.mjs`、`theme.mjs`、`/contrast`） |
 | **C 期一/二/三** 只读 `/files`、`pane.kind` 分屏、`/git` 面板 | `feat/v0.5-phase4-panels`（`file-browser.mjs`、`file-pane.mjs`、`git-panel.mjs`、`git-pane.mjs`、`pane.mjs`、`session-split.mjs`） |
-| **D2** 五大文件模块化拆分 | `feat/v0.5-phase5-refactor`（`view-*`、`render-*`、`api-*`、`screen-*`、`home-*` 共 12 个同级子模块，0 循环依赖） |
+| **D2** 五大文件模块化拆分 | `feat/v0.5-phase5-refactor`（`view-*`、`render-*`、`screen-*`、`home-*` 共 9 个同级子模块，0 循环依赖） |
+| **H1** `dsh-trail/core` 库入口与纯函数抽取 | `refactor/core-and-prompt`（`src/core/client.mjs` 承担客户端核心，`event-stream.mjs`、`session/frames`、`session/prompt`、`session/turn-events`、`session/turn-recorder`、`predicates.mjs` 为可单测纯函数；`api.mjs` 退为 71 行门面） |
 
 > 只读面板边界（C 线已按此实现）：本机回环可执行全量目录/文件/只读 git 预览；远程 Host 自动降级为 browse-only（标题标注「· 远端（只列不读）」，不执行写操作或远端命令）。
 

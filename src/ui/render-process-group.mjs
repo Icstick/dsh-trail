@@ -135,8 +135,6 @@ export function renderThinkingBlock({
   return renderThinkingStyle2({ allLines, lineCount, summary, dur, streaming, expanded, spinChar, safeWidth, pal })
 }
 
-export const renderReasoningBlock = renderThinkingBlock
-
 const summarizeProcessSteps = (visibleSteps, group, now) => {
   let doneCount = 0
   let runningCount = 0

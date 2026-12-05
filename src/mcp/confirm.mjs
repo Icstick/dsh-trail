@@ -2,14 +2,8 @@
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clip } from '../render/text-utils.mjs'
 
-export const READ_ONLY_TOOLS = new Set([
-  'list_sessions',
-  'read_session',
-  'list_pending',
-  'export_markdown',
-  'doctor',
-])
-
+// Anything not listed here is read-only; a second list of read-only names would
+// only give us two places to drift apart.
 export const WRITE_TOOLS = new Set([
   'create_session',
   'send_prompt',
