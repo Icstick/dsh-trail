@@ -250,14 +250,18 @@ test('UT-SEC-09: openStream exercises highWater/lowWater backpressure and aborts
       // works by pausing the underlying socket, which only stops the NEXT read:
       // anything the ws layer already buffered still arrives as a message. With
       // setImmediate the 100-item burst lands inside the 32-item window and the
-      // stream overflows before the pause can take effect. A millisecond between
-      // batches lets the consumer drain, so the test measures backpressure
-      // rather than the scheduler.
-      for (let batch = 0; batch < 10; batch += 1) {
-        for (let j = 0; j < 10; j += 1) {
-          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: batch * 10 + j }))
+      // stream overflows before the pause can take effect.
+      //
+      // Batches are 5 with 5ms between them, not 10 with 1ms: a 1ms timer is not
+      // a reliable slice on every runner (macOS CI collapsed it and overflowed
+      // at 30 queued), while 5 keeps the worst case at 5 batches = 25, under the
+      // 32 window. The window is what this test measures — the pacing should not
+      // decide whether it passes.
+      for (let batch = 0; batch < 20; batch += 1) {
+        for (let j = 0; j < 5; j += 1) {
+          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: batch * 5 + j }))
         }
-        await new Promise(resolve => setTimeout(resolve, 1))
+        await new Promise(resolve => setTimeout(resolve, 5))
       }
       ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
     })
