@@ -2,7 +2,7 @@
 
 All notable changes to `dsh-trail` are documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-05
 
 ### 新增与改进
 - **渲染底座（A6 / A7）**：新增 16ms 帧预算合并器 `frame-scheduler.mjs`（区分交互/resize `urgent` 帧与流式高频节流）；`screen.mjs` 实现受守卫保护的硬件滚动区域（`DECSTBM` + `CSI S/T`，200×60 单行追加滚动输出 127 B ≤ 500 B），并升级 E2E `VirtualScreen` 支持滚动指令。
@@ -37,12 +37,6 @@ All notable changes to `dsh-trail` are documented in this file.
 - **流式加载、协议与投影修复**：修复流式树与 `projections`（兼容 `projections.values.*` 与扁平 `projections.*`）实时更新、侧栏指标缺失、滚动与折叠状态同步等 11 项问题。
 - **统一会话索引与工作区分组（`feat/session-lists`）**：新增 `session-index.mjs`，统一 `list`、`picker`、`/sessions`、Home 分屏选择的归档/子代理过滤、工作区折叠分组、`paintMatch` 标题高亮、CLI smoke 与压力基准测试。
 - **CI 与 Pre-release 工作流**：CI 支持 `feat/**`、`fix/**`、`release/**` 及 Ubuntu 压力测试，`release.yml` 支持带 `-` 后缀 tag 自动标记 GitHub Prerelease。
-
-## [Unreleased]
-
-### 库入口：`dsh-trail/core`
-- **只想要客户端的人不用再拖走整个 TUI。** 新增子路径导出 `dsh-trail/core`（`dist/core.mjs`，**276 KB**；完整入口 `.` 仍是 929 KB）。客户端搬进 `src/core/client.mjs`，只依赖 `connect/`、`session/`、`event-stream.mjs` 和一个纯格式化器；`src/api.mjs` 从 1,262 行缩到 72 行，退化成"完整入口 + 转出客户端"。
-- 加了一条守卫测试：core 的依赖里不许出现 `cli/`、`daemon/`、`mcp/` 或渲染层（`ui/` 只放行 `export-md.mjs`）。
 
 ## [0.3.1] - 2026-12-02
 

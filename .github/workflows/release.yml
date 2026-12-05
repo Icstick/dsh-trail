@@ -291,6 +291,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify tag matches package.json
+        # A tag that disagrees with the manifest ships a binary whose --version,
+        # installer name and release page all disagree with each other.
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME matches package.json $version"
+
       - name: Download all target archives
         uses: actions/download-artifact@v4
         with:

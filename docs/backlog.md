@@ -33,6 +33,20 @@
 | **D6** | 不能删会话 | 外部依赖：Host 没暴露删除 RPC |
 | **D9** | 集成测试依赖真 Host | 外部依赖：CI 环境无运行中 Host，只能本地联调 |
 
+### v0.5.0 之后（2026-12-05 审查批次遗留）
+
+| # | 项 | 现状与判据 |
+|---|---|---|
+| **R1** | `WrapMemo` 缺跨桶总预算 | 换成「4 个宽度 × 2 代 × 32768 条」常驻，最坏 26 万条。判据：加一个全局上限，超出按 LRU 跨桶淘汰，6000 行双宽交替仍 ≤ 5ms/帧 |
+| **R2** | 审批卡的 settle 锁没有超时 | Host 挂住时卡片停在「提交中」，y/n 被吞且 x 不可用（要 stale 或失败 3 次才解锁）。判据：超过 rpc 超时后解锁并提示 |
+| **R3** | `.nsi` 从未真编译过 | 本机无 makensis，新测试只查源码文本。首次真编译发生在 release workflow。判据：v0.5.0 的 release 跑通即算验过 |
+| **R4** | `install.ps1` 的动态测试在 ubuntu 上 skip | PATH 保型的运行时行为只在 Windows 开发机上验过。判据：给 ubuntu 补一条不碰注册表的纯函数用例，或明确标注平台限制 |
+| **R5** | `release.yml` 的 Actions 未锁 SHA | 全用可变 tag，而 release job 持 `contents: write`。判据：换成 40 位 commit SHA + `persist-credentials: false` |
+| **R6** | 安装脚本不校验 `SHA256SUMS.txt` | 下载即执行。判据：先拉校验和比对，失败中止 |
+| **R7** | 净化器只有一档 | display 与 archive 共用，导出 Markdown 时 tab 被换成两个空格（Makefile 会坏）。判据：分 transport / display / archive 三档，各有测试锚点 |
+| **R8** | `assert.ok(res.stats.durationMs >= 0)` 恒真 | `durationMs` 就是 `Math.max(0, ·)`。判据：换成 `> 0` 或删掉（同测试已有区分力更强的断言） |
+| **R9** | 界面文案 1277 条散在 52 个文件 | 无 i18n 层。判据：先做「清单化」——收进一张常量表、把宽度从文案里剥出来，抽完渲染测试照旧绿；加语言是之后的事 |
+
 ### F 不做
 
 - 换框架（Ink / OpenTUI / Ratatui）：OpenTUI 要 Bun + Zig 原生插件，与 SEA 单二进制冲突；Ink 把 2.9 MB 源码依赖带进现在 960 KB 的单文件；Ratatui 等于重写。
