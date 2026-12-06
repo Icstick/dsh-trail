@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Syntax check (every src module)
+        run: npm run check
+
       - name: Type declarations (tsc --noEmit)
         run: npm run check:types
 

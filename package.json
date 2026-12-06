@@ -49,7 +49,7 @@
     "build": "node scripts/build-bundle.mjs",
     "build:sea": "node scripts/build-sea.mjs",
     "prepack": "npm run build",
-    "check": "node --check src/main.mjs",
+    "check": "node scripts/check-syntax.mjs",
     "check:types": "tsc -p tsconfig.json",
     "tail": "node src/main.mjs tail",
     "list": "node src/main.mjs list"
