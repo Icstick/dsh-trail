@@ -228,7 +228,7 @@ export function createConnectionManager({
     }
   }
 
-  const init = async () => {
+  const initUnchecked = async () => {
     let resolvedViaAutoProbe = false
 
     if (explicitProbe) {
@@ -317,6 +317,17 @@ export function createConnectionManager({
     return state
   }
 
+  const init = async () => {
+    try {
+      return await initUnchecked()
+    } catch (error) {
+      // A failed init leaves whatever it already dialed running behind it: the
+      // caller only sees the error, so nothing else would ever stop that tunnel.
+      cleanupTunnel()
+      throw error
+    }
+  }
+
   const checkStatus = async () => {
     // True only when the archived set actually arrived. A caller that cannot
     // tell "nothing is archived" from "could not read the set" lists archived
@@ -384,8 +395,9 @@ export function createConnectionManager({
       if (state.openStream && state.cookie) {
         let timer = null
         try {
+          const workspaceTimeoutMs = 1200
           const timeoutPromise = new Promise(resolve => {
-            timer = setTimeout(() => resolve(null), 1200)
+            timer = setTimeout(() => resolve(null), workspaceTimeoutMs)
             timer.unref?.()
           })
           const reg = await Promise.race([
@@ -394,6 +406,10 @@ export function createConnectionManager({
               BASE: state.base,
               cookie: state.cookie,
               authority: state.authority,
+              // The reader owns the same deadline: on timeout it aborts its own
+              // stream and clears its timer, so giving up here no longer leaves a
+              // live WebSocket and a pending timeout behind.
+              timeoutMs: workspaceTimeoutMs,
             }),
             timeoutPromise,
           ])

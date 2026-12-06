@@ -76,10 +76,19 @@ export async function* openStream({
   }
 
   socket.on('open', () => {
-    socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args } }))
+    // A send that throws inside this ws listener would escape as a process-level
+    // exception. A failed open frame is the heartbeat's call, not the socket's.
+    try { socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args } })) } catch {}
     alive = true
     if (Number.isFinite(pingIntervalMs) && pingIntervalMs > 0) {
       pingTimer = setInterval(() => {
+        // A paused socket is not being read, so the pong for the last ping cannot
+        // arrive: judging the peer dead here killed a stream that was merely
+        // waiting on its reader. Resume restarts the countdown below.
+        if (paused) {
+          alive = true
+          return
+        }
         if (!alive) {
           failure = Object.assign(
             new Error('stream ' + endpoint + ': heartbeat timeout'),
@@ -165,6 +174,9 @@ export async function* openStream({
         }
         if (paused && queued() <= lowWater) {
           paused = false
+          // Pings sent while paused went unanswered by construction, so start the
+          // countdown over here instead of failing on the first tick after resume.
+          alive = true
           try { socket._socket?.resume?.() } catch {}
         }
         if (frame.type === 'error') {

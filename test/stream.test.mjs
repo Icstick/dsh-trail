@@ -373,3 +373,40 @@ test('Tier5 Finding 1: followSession always sends assistantStream: true on wire 
     await srv.close()
   }
 })
+
+test('P1-8: openStream survives a heartbeat window spent paused by backpressure', async () => {
+  // 7 items against maxInbox 8 push the inbox past its 75% high-water mark, so the
+  // client pauses the underlying socket. A paused socket cannot deliver the pong for
+  // the next ping: before P1-8 the heartbeat read that silence as a dead peer and
+  // killed a stream that was merely waiting on its reader.
+  const srv = await startWsServer(ws => {
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw))
+      if (msg.type !== 'open') return
+      for (let i = 0; i < 7; i += 1) {
+        ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: i }))
+      }
+      setTimeout(() => {
+        try { ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId })) } catch {}
+      }, 220)
+    })
+  })
+  try {
+    const received = []
+    for await (const item of openStream({
+      base: srv.base,
+      cookie: 'dsh=x',
+      endpoint: 'session/follow',
+      args: {},
+      maxInbox: 8,
+      pingIntervalMs: 40,
+    })) {
+      received.push(item)
+      // Stay quiet across several ping intervals while the stream is paused.
+      if (received.length === 1) await new Promise(resolve => setTimeout(resolve, 220))
+    }
+    assert.deepEqual(received, [0, 1, 2, 3, 4, 5, 6])
+  } finally {
+    await srv.close()
+  }
+})

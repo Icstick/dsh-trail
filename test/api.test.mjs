@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { WebSocketServer } from 'ws'
 import * as api from '../src/api.mjs'
+import { openStream } from '../src/connect/stream.mjs'
 import { parseArgs, formatUsage, KNOWN_COMMANDS } from '../src/cli/args.mjs'
 import { createPromptHistory } from '../src/ui/prompt-history.mjs'
 import { abortableSleep } from '../src/connect/sleep.mjs'
@@ -1340,6 +1342,67 @@ test('Tier5 Finding 2: startEventsLoop clean-close resets eventsClientId so resp
   assert.deepEqual(resultCalls, [
     { clientId: 'cid-2', eventId: 'ev-1', outcome: { kind: 'result', value: 'allowed-once' } },
   ])
+  await client.close()
+})
+
+test('P1-12c: a reconnected $events stream drops the requests of the connection that died', async t => {
+  // Real sockets, and the first connection is killed without a close frame: an
+  // unexpected drop rather than the clean EOF Tier5 Finding 2 covers. A request
+  // that arrived on the dead connection must not be offered again after the
+  // reconnect -- the Host routes $events/result by the clientId it arrived on.
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise(resolve => wss.once('listening', resolve))
+  const { port } = wss.address()
+  let connections = 0
+  wss.on('connection', ws => {
+    const index = (connections += 1)
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw))
+      if (msg.type !== 'open') return
+      if (index === 1) {
+        ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'ready', clientId: 'cid-dead' } }))
+        ws.send(JSON.stringify({
+          type: 'item',
+          streamId: msg.streamId,
+          value: {
+            type: 'waterfall',
+            eventId: 'ev-dead',
+            agentId: 's1',
+            event: 'approval/tool',
+            request: { toolName: 'bash' },
+          },
+        }))
+        setTimeout(() => { try { ws.terminate() } catch {} }, 20)
+        return
+      }
+      ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'ready', clientId: 'cid-alive' } }))
+    })
+  })
+  t.after(async () => {
+    for (const client of wss.clients) client.terminate()
+    await new Promise(resolve => wss.close(resolve))
+  })
+
+  const mockConn = {
+    base: `http://127.0.0.1:${port}`,
+    cookie: 'c=1',
+    async init() {},
+    async checkStatus() { return { status: 'connected' } },
+    async rpc(method) {
+      if (method === 'session/state') return { cursor: 1, pendingInput: [] }
+      return {}
+    },
+    openStream,
+    async *followSession() {},
+  }
+  const client = api.createClient({ connectionManager: mockConn })
+  t.after(() => client.close())
+  const first = await client.listPending('s1', { settleMs: 60 })
+  assert.deepEqual(first.map(item => item.requestId), ['ev-dead'])
+
+  const second = await client.listPending('s1', { settleMs: 60 })
+  assert.equal(connections, 2, 'the second listPending() must reconnect $events')
+  assert.deepEqual(second.map(item => item.requestId), [], 'the dead connection\'s request must not survive the reconnect')
   await client.close()
 })
 

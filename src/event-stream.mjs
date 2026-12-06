@@ -80,6 +80,14 @@ export function createEventStream({
           if (isClosed() || streamCtrl.signal.aborted) break
           if (!isPlainObject(frame)) continue
           if (frame.type === 'ready') {
+            // A ready frame opens a new connection. Requests collected on the previous
+            // one carry no clientId of their own, but the Host routes $events/result
+            // by the connection it came from -- replying to them now would wait for an
+            // answer that can never arrive. Whatever the Host still wants is replayed
+            // on this connection; state-sourced items come from session/state and stay.
+            for (const [id, item] of pending) {
+              if (item?.source === 'events') pending.delete(id)
+            }
             clientId = frame.clientId != null ? String(frame.clientId) : null
             finishReady()
           } else if (frame.type === 'waterfall') {

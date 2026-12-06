@@ -388,3 +388,74 @@ test('Tier5 Finding 3: checkStatus() clears and unrefs its 1200ms workspace time
   // a leaking build still lands above it, a slow runner no longer does.
   assert.ok(elapsed < 1200, `expected prompt exit without 1200ms timer leak, took ${elapsed}ms`)
 })
+
+test('P1-12a: a failed init() stops the SSH tunnel it already dialed', async () => {
+  const tunnelStops = []
+  const remoteEntry = { name: 'remote-fail', base: 'http://127.0.0.1:13083', ssh: 'cloud-fail', ssh_remote_port: 3080 }
+  const conn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [remoteEntry] },
+    hostEntry: remoteEntry,
+    base: 'http://127.0.0.1:13083',
+    // Missing cookie file: init() fails after the tunnel is already dialed.
+    cookieFile: path.join(os.tmpdir(), 'dsh-attach-missing-' + randomBytes(6).toString('hex') + '.cookie'),
+    allowUnauthenticated: false,
+    deps: {
+      createTunnel: ({ ssh }) => ({ ready: Promise.resolve(), stop: () => tunnelStops.push(ssh) }),
+      signCookie: () => 'cookie-x',
+      createRpc: () => async () => ({ items: [] }),
+    },
+  })
+
+  await assert.rejects(() => conn.init(), err => err.code === 'ERR_COOKIE_FILE_MISSING')
+  assert.deepEqual(tunnelStops, ['cloud-fail'], 'the tunnel dialed before the failure must be stopped')
+})
+
+test('P1-12b: checkStatus() closes the workspace stream it abandons at its 1200ms deadline', async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/session/list') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ type: 'server-response', rpcId: null, result: { ok: true, value: { items: [] } } }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  // Handshake only: no workspace baseline ever arrives, so checkStatus() gives up at
+  // its 1200ms deadline and has to close the stream it abandoned.
+  let connections = 0
+  const wss = new WebSocketServer({ server, path: '/api/remote.mux' })
+  wss.on('connection', () => { connections += 1 })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const conn = createConnectionManager({
+    config: { base: `http://127.0.0.1:${port}` },
+    base: `http://127.0.0.1:${port}`,
+    allowUnauthenticated: true,
+    env: { DSH_TRAIL_AUTO_PROBE: '0' },
+    deps: { signCookie: () => 'dsh-auth-mock=cookie' },
+  })
+  t.after(async () => {
+    conn.cleanup()
+    for (const client of wss.clients) client.terminate()
+    await new Promise(resolve => wss.close(resolve))
+    await new Promise(resolve => server.close(resolve))
+  })
+
+  await conn.init()
+  const startedAt = Date.now()
+  const st = await conn.checkStatus()
+  const elapsed = Date.now() - startedAt
+  assert.equal(st.status, 'connected')
+  assert.ok(elapsed >= 1100, `checkStatus() must still give up at its 1200ms deadline, took ${elapsed}ms`)
+  assert.equal(connections, 1, 'the workspace stream must have actually connected')
+
+  // The abandoned stream belongs to checkStatus(): leaving it to the reader's own
+  // 2500ms timeout keeps a socket (and a slot) alive after the caller has moved on.
+  // 800ms is deliberately shorter than that 2500ms fallback -- a build that only
+  // lets readWorkspaces time out on its own still holds the socket here.
+  const deadline = Date.now() + 800
+  while (wss.clients.size > 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.equal(wss.clients.size, 0, 'the abandoned workspace WebSocket must be closed once checkStatus() returns')
+})
