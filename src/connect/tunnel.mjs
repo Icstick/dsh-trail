@@ -7,6 +7,7 @@ function waitForPort(port, timeoutMs, onFail, registerCancel) {
   const deadline = Date.now() + timeoutMs
   return new Promise((resolve, reject) => {
     let retryTimer = null
+    let deadlineTimer = null
     let activeSocket = null
     let done = false
     const finishReject = error => {
@@ -15,6 +16,10 @@ function waitForPort(port, timeoutMs, onFail, registerCancel) {
       if (retryTimer) {
         clearTimeout(retryTimer)
         retryTimer = null
+      }
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer)
+        deadlineTimer = null
       }
       activeSocket?.destroy?.()
       reject(error)
@@ -26,8 +31,18 @@ function waitForPort(port, timeoutMs, onFail, registerCancel) {
         clearTimeout(retryTimer)
         retryTimer = null
       }
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer)
+        deadlineTimer = null
+      }
       resolve()
     }
+    // The deadline needs its own timer: a dial that neither connects nor errors
+    // (a filtered port) never reaches the check in the error handler below, so
+    // the retry loop -- and the caller awaiting it -- would never end.
+    deadlineTimer = setTimeout(() => {
+      finishReject(new Error('tunnel did not open 127.0.0.1:' + port + ' in time'))
+    }, timeoutMs)
     registerCancel?.(() => {
       const failure = onFail?.()
       if (failure) finishReject(new Error(failure))

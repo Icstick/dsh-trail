@@ -167,7 +167,12 @@ export function createRpc(baseOrOptions, maybeCookie, maybeOptions = {}) {
             return
           }
           if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) || envelope.type !== 'server-response') {
-            finishReject(new Error(method + ': unexpected envelope'))
+            // An error answer (401 / 502 / a proxy page) is often JSON that is not
+            // an envelope; dropping the status left the caller unable to tell it
+            // from a client-side bug.
+            const err = new Error(method + ': unexpected envelope (HTTP ' + response.statusCode + ')')
+            err.statusCode = response.statusCode
+            finishReject(err)
             return
           }
           const result = envelope.result

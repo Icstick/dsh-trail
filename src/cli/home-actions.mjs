@@ -477,7 +477,18 @@ export function createHomeActions(ctx) {
       if (!trimmed) return
       const parts = trimmed.split(':')
       const profile = (parts[0] ?? '').trim()
-      const port = parts[1] ? Number(parts[1].trim()) : 3080
+      const rawPort = (parts[1] ?? '').trim()
+      const port = rawPort ? Number(rawPort) : 3080
+      if (!profile) {
+        setNotice('profile 不能为空：输入 profile 或 profile:port', true)
+        draw()
+        return
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        setNotice('端口要是 1-65535 的整数：' + rawPort, true)
+        draw()
+        return
+      }
       await runAsyncOp(`启动 ${profile} (:${port})…`, async () => {
         if (typeof actions?.bootLocalHost !== 'function') {
           throw new Error('当前环境不支持启动 Host')
