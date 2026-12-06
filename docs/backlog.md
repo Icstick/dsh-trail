@@ -42,7 +42,7 @@
 | **R3** | `.nsi` 的语法未在本机验过 | 本机无 makensis，新测试只查源码文本；v0.5.0 的 release 已真编译通过一次，属验过。留着是提醒：改 `.nsi` 后要等 release 才知道对不对 |
 | **R4** | `install.ps1` 的动态测试在 ubuntu 上 skip | PATH 保型的运行时行为只在 Windows 开发机上验过。判据：给 ubuntu 补一条不碰注册表的纯函数用例，或明确标注平台限制 |
 | **R5** | `release.yml` 的 Actions 未锁 SHA | 全用可变 tag，而 release job 持 `contents: write`。判据：换成 40 位 commit SHA + `persist-credentials: false` |
-| **R6** | 安装脚本不校验 `SHA256SUMS.txt` | 下载即执行。判据：先拉校验和比对，失败中止 |
+| ~~**R6**~~ | ~~安装脚本不校验 `SHA256SUMS.txt`~~ | 2026-12-06 已做：两个脚本解压前比对，失败 `exit 1` 且不留半装目录；缺校验文件默认硬失败，`--allow-unverified` 显式绕过 |
 | **R7** | 净化器只有一档 | display 与 archive 共用，导出 Markdown 时 tab 被换成两个空格（Makefile 会坏）。判据：分 transport / display / archive 三档，各有测试锚点 |
 | **R8** | `assert.ok(res.stats.durationMs >= 0)` 恒真 | `durationMs` 就是 `Math.max(0, ·)`。判据：换成 `> 0` 或删掉（同测试已有区分力更强的断言） |
 | **R9** | 界面文案 1277 条散在 52 个文件 | 无 i18n 层。判据：先做「清单化」——收进一张常量表、把宽度从文案里剥出来，抽完渲染测试照旧绿；加语言是之后的事 |

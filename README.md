@@ -75,6 +75,8 @@ curl -fsSL .../install.sh | sh -s -- --prefix "$HOME/.local"
 curl -fsSL .../install.sh | sh -s -- --uninstall
 ```
 
+两个脚本都会在解压之前比对同一 release 的 `SHA256SUMS.txt`，不匹配就中止，而且不会留下半装的目录。发布里**没有**校验文件时默认也中止——能替换压缩包的人同样能剥掉校验文件，把这种情形降级成警告，等于给这道闸门留一条零成本的旁路。确实要装有这类问题的老版本时，显式加 `--allow-unverified`（Windows 是 `-AllowUnverified`），它会继续，但往 stderr 写一行警告。
+
 ### 从源码
 
 需要 Node.js >= 22.19.0。
