@@ -89,11 +89,14 @@ ShowUninstDetails show
   ; also accepts an expandable string, so asking it first reports every PATH as
   ; REG_SZ and the write below then downgrades it -- which is the bug this probe
   ; exists to prevent.
-  System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 4, p 0, p 0, p 0) i .R3'
+  ; RRF_NOEXPAND (0x10000000) keeps RegGetValueW from expanding the value before it
+  ; answers; without it an expandable string is reported as REG_SZ and written back
+  ; as one. 0x10000004 = NOEXPAND | REG_EXPAND_SZ, 0x10000002 = NOEXPAND | REG_SZ.
+  System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 0x10000004, p 0, p 0, p 0) i .R3'
   ${If} $R3 == 0
     StrCpy $R6 2
   ${Else}
-    System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 2, p 0, p 0, p 0) i .R3'
+    System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 0x10000002, p 0, p 0, p 0) i .R3'
     ${If} $R3 == 0
       StrCpy $R6 1
     ${ElseIf} $R3 == 2
