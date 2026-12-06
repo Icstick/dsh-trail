@@ -271,6 +271,37 @@ test('P0-6: attach with an SSH tunnel never adds process SIGINT/SIGTERM listener
   assert.deepEqual(tunnelStops, ['cloud'])
 })
 
+test('a detached child is handed its own tunnel port, overriding the one in the config', async () => {
+  const ports = []
+  const remoteEntry = { name: 'remote3', base: 'http://127.0.0.1:13093', ssh: 'cloud3', ssh_local_port: 13093, ssh_remote_port: 3080 }
+  const previous = process.env.DSH_TRAIL_SSH_LOCAL_PORT
+  process.env.DSH_TRAIL_SSH_LOCAL_PORT = '13193'
+  try {
+    const conn = createConnectionManager({
+      config: { base: 'http://127.0.0.1:3080', hosts: [remoteEntry] },
+      hostEntry: remoteEntry,
+      base: 'http://127.0.0.1:13093',
+      allowUnauthenticated: true,
+      deps: {
+        createTunnel: ({ localPort }) => {
+          ports.push(localPort)
+          return { ready: Promise.resolve(), stop: () => {} }
+        },
+        signCookie: authority => 'cookie-' + authority,
+        createRpc: () => async () => ({ items: [] }),
+      },
+    })
+    await conn.init()
+    conn.cleanup()
+    // The config names the port the parent is bound to; the override is the only way
+    // a detached child can dial the same host without racing for it.
+    assert.deepEqual(ports, [13193])
+  } finally {
+    if (previous === undefined) delete process.env.DSH_TRAIL_SSH_LOCAL_PORT
+    else process.env.DSH_TRAIL_SSH_LOCAL_PORT = previous
+  }
+})
+
 test('P0-6: cleanup() during the ssh dial window still stops the pending tunnel', async () => {
   let releaseTunnel = () => {}
   const tunnelGate = new Promise(resolve => { releaseTunnel = resolve })

@@ -202,7 +202,13 @@ export function createConnectionManager({
   const startTunnelFor = async (entry, base) => {
     if (!entry?.ssh) return null
     let localPort
-    if (entry.ssh_local_port !== undefined) {
+    // A detached child reads the same config, and that config names the port this
+    // process is already bound to. The parent hands a free one over through the
+    // environment so the two ssh processes never race for the same port.
+    const overridePort = Number(process.env.DSH_TRAIL_SSH_LOCAL_PORT)
+    if (Number.isInteger(overridePort) && overridePort >= 1 && overridePort <= 65535) {
+      localPort = overridePort
+    } else if (entry.ssh_local_port !== undefined) {
       localPort = Number(entry.ssh_local_port)
     } else {
       let parsedUrl

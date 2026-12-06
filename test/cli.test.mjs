@@ -398,6 +398,22 @@ test('serve --detach tears its own tunnel down before spawning the child', () =>
   assert.ok(branch.includes("childArgv.push('--session', id)"), 'child must inherit the resolved session ids: ' + branch)
 })
 
+test('the Home-launched serve dials its own tunnel instead of borrowing ours', () => {
+  const source = fs.readFileSync(MAIN, 'utf8')
+  const start = source.indexOf('start: async ({ recent = 5 } = {}) => {')
+  assert.ok(start > 0, 'daemon.start not found in src/main.mjs')
+  const end = source.indexOf('const childPid = await spawnDetachedServe', start)
+  assert.ok(end > start, 'daemon.start end not found')
+  const branch = source.slice(start, end)
+
+  // Inheriting our base only works while this process is alive: it names a loopback
+  // port our own ssh owns. The child has to dial the host itself, on a port we do
+  // not hold, or the cache stops following anything once the TUI exits.
+  assert.ok(branch.includes('DSH_TRAIL_SSH_LOCAL_PORT'), 'child must be given its own tunnel port: ' + branch)
+  assert.ok(branch.includes("extraEnv.DSH_TRAIL_BASE = ''"), 'our base must not leak into the child: ' + branch)
+  assert.ok(branch.includes('--host'), 'child follows the host by name: ' + branch)
+})
+
 test('--host=value syntax, --boot-timeout validation, and obsolete dsh-attach.mjs removal', () => {
   const dir = sandbox()
   const cFile = cookieFile(dir)

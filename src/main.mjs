@@ -6,6 +6,7 @@
 // CLI or the full-screen session view.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
 import { homeDir, credentialsFile } from './connect/credentials.mjs'
@@ -685,6 +686,18 @@ async function main() {
       return { exitCode: res?.exitCode ?? 1, report: res?.report, text }
     }
 
+    // A port nothing is listening on, for handing to a detached child. Reserved and
+    // released rather than picked from the config, which names the port we hold.
+    const findFreeLocalPort = () => new Promise((resolve, reject) => {
+      const probe = net.createServer()
+      probe.unref()
+      probe.once('error', reject)
+      probe.listen(0, '127.0.0.1', () => {
+        const chosen = probe.address()?.port
+        probe.close(() => (chosen ? resolve(chosen) : reject(new Error('could not reserve a local port'))))
+      })
+    })
+
     const daemon = {
       status: () => inspectServeStatus(CACHE_ROOT),
       statusLines: async () => (await inspectServeStatus(CACHE_ROOT)).lines,
@@ -694,17 +707,37 @@ async function main() {
         if (current.running) {
           throw new Error('serve 已在运行 (pid ' + current.pid + ')')
         }
+        const entry = conn.hostEntry
+        const entryName = entry?.name
+        const namedEntry = typeof entryName === 'string'
+          && entryName !== ''
+          && !['default', 'probe', 'manual', 'boot'].includes(entryName)
+        // Over an SSH tunnel our base is a loopback port this process owns. A child
+        // told to follow it works only while we are alive; when we exit the ssh that
+        // holds that port goes with us and the cache follows nothing. Give the child
+        // the host name and a port we are not using, so it dials its own tunnel and
+        // the two ssh processes stay independent.
+        const tunnelled = Boolean(entry?.ssh && namedEntry)
+        const hostForChild = tunnelled ? entryName : hostName
         const args = ['serve', '--recent', String(recent), '--cache-dir', CACHE_ROOT]
         // The daemon is its own process: without the current --config / --host /
         // --cookie-file it would start on the defaults and follow another Host.
         args.push('--config', CONFIG_PATH)
-        if (hostName !== undefined) args.push('--host', hostName)
+        if (hostForChild !== undefined) args.push('--host', hostForChild)
         const cookieFile = flag('--cookie-file')
         if (cookieFile) args.push('--cookie-file', cookieFile)
+        const extraEnv = {}
+        if (tunnelled) {
+          extraEnv.DSH_TRAIL_SSH_LOCAL_PORT = String(await findFreeLocalPort())
+          // In the child this wins over --host and would name our dying port.
+          extraEnv.DSH_TRAIL_BASE = ''
+        } else {
+          extraEnv.DSH_TRAIL_BASE = conn.base
+        }
         const childPid = await spawnDetachedServe({
           argv: args,
           cacheRoot: CACHE_ROOT,
-          extraEnv: { DSH_TRAIL_BASE: conn.base },
+          extraEnv,
         })
         return `serve 已后台启动 (pid ${childPid} · 最近 ${recent} 个会话)`
       },
