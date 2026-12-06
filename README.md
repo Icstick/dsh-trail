@@ -261,8 +261,9 @@ base = "http://127.0.0.1:3080"
 ## 开发与测试
 
 ```bash
-npm run check      # 语法检查
-npm test           # 离线单元测试
+npm run check       # 语法检查
+npm run check:types # 类型声明检查（tsc --noEmit，CI 同款门禁）
+npm test            # 离线单元测试
 npm run build      # 构建单文件 Bundle
 npm run build:sea  # 构建 SEA 单二进制
 DSH_TRAIL_BASE=http://127.0.0.1:3080 npm run test:live  # 在线集成测试

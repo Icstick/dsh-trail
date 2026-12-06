@@ -137,13 +137,13 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 
 ```bash
 npm run check     # 入口语法检查（node --check src/main.mjs）
-npm test          # 离线单元测试（test/ 顶层 89 个文件；用例数以本次运行为准）
+npm test          # 离线单元测试（test/ 顶层 90 个文件；用例数以本次运行为准）
 npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
 
-### 单元测试套件清单（105 个测试文件）
+### 单元测试套件清单（106 个测试文件）
 
-`test/` 顶层 89 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 1 个自检套件，合计 105 个测试文件 / 约 4.97 万行（2026-12-06 实测，含本轮新增的 `installer-nsis` 与 `fresh-session-turn`）。（`0.4.0` 基线里 `NO_COLOR=1` 下有 3 条显式 `colorMode` 用例受环境影响，已在 Phase 1 D13 修正。）
+`test/` 顶层 90 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 1 个自检套件，合计 106 个测试文件（2026-12-06 实测，含本轮新增的 `installer-nsis`、`fresh-session-turn` 与 `serve-lock-readonly`）。（`0.4.0` 基线里 `NO_COLOR=1` 下有 3 条显式 `colorMode` 用例受环境影响，已在 Phase 1 D13 修正。）
 
 | 套件 | 覆盖 |
 |---|---|
