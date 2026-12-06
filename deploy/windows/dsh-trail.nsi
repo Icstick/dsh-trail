@@ -88,7 +88,9 @@ ShowUninstDetails show
   ; "Path" against the root returns ERROR_FILE_NOT_FOUND every time and the
   ; type probe below would never establish anything. Open the subkey first.
   ; KEY_READ (0x20019) is enough for a query.
-  System::Call 'ADVAPI32::RegOpenKeyExW(p $R0, t $9, i 0, i 0x20019, *p .R7) i .R8'
+  ; phkResult is one HKEY, i.e. four bytes in a 32-bit installer: read it as an
+  ; int. `*p .R7` left the variable at zero even though the call succeeded.
+  System::Call 'ADVAPI32::RegOpenKeyExW(p $R0, t $9, i 0, i 0x20019, *i .R7) i .R8'
   ${If} $R8 == 0
   ${AndIf} $R7 != 0
     ; NULL data buffer: this is a type and size probe.
