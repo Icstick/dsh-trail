@@ -58,7 +58,10 @@ jobs:
           $fixture = '%USERPROFILE%\bin;C:\Tools\dsh-trail-old;%PNPM_HOME%\bin'
           if ($original) { $fixture = $fixture + ';' + $original }
           $key.SetValue('Path', $fixture, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+          $seededKind = $key.GetValueKind('Path')
           $key.Close()
+          "seeded kind: $seededKind" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($seededKind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw "seed wrote $seededKind, not ExpandString" }
           "seeded: $fixture" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Install silently
