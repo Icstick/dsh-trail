@@ -219,17 +219,16 @@ export function createSessionState({
         cursor = nextCursor
         hasMore = Boolean(frame.hasMore)
         openCursor = nextCursor
-        // A snapshot that lands behind an already-trimmed window is stale. Resetting
-        // the trim mark here would let its older records append after newer ones;
-        // keeping it drops them and leaves the window intact.
-        const staleSnapshot = trimmedMaxSeq !== null && nextCursor <= trimmedMaxSeq
-        if (!staleSnapshot) trimmedMaxSeq = null
+        // A snapshot is the Host's word on where the session stands, so the trim
+        // watermark resets with it: keeping it past a rewound cursor would drop
+        // every later event. The contract is pinned by store.test.mjs
+        // ("...resetting on snapshot").
+        trimmedMaxSeq = null
         streaming.clear()
         let added = 0
         const records = Array.isArray(frame.records) ? frame.records : []
         for (const record of records) {
           const event = isPlainObject(record) && 'event' in record ? record.event : record
-          if (staleSnapshot && isFiniteNumber(event?.seq) && event.seq <= trimmedMaxSeq) continue
           if (push(event)) added += 1
         }
         const trimmed = canTrim ? trimIfNeeded({ scroll: 0, maxEvents }) : []

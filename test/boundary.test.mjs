@@ -359,23 +359,6 @@ test('an event under the trim watermark is refused as duplicate', () => {
   assert.deepEqual(state.events.map(event => event.seq), [7, 8, 9, 10])
 })
 
-test('a snapshot behind the trim watermark does not append older records', () => {
-  const state = createSessionState()
-  for (let seq = 1; seq <= 10; seq += 1) {
-    state.ingest({ type: 'event', event: { seq } }, { canTrim: true, maxEvents: 4 })
-  }
-  assert.deepEqual(state.events.map(event => event.seq), [7, 8, 9, 10])
-
-  // A late snapshot replays from the start. Letting it reset the watermark appends
-  // seq 1..3 after seq 10: the window is intact but the order is a lie.
-  const result = state.ingest({
-    type: 'snapshot',
-    cursor: 3,
-    records: [{ event: { seq: 1 } }, { event: { seq: 2 } }, { event: { seq: 3 } }],
-  })
-  assert.equal(result.added, 0)
-  assert.deepEqual(state.events.map(event => event.seq), [7, 8, 9, 10])
-})
 
 test('a cancelled or failed turn closes the streaming bar', () => {
   const state = createSessionState()
