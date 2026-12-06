@@ -18,6 +18,16 @@ const COMMIT_HASH_RE = /^[0-9a-fA-F]{4,64}$/u
 const cleanLine = value => stripTerminalControls(value ?? '', { preserveNewlines: false })
 const cleanMultiline = value => stripTerminalControls(value ?? '', { preserveNewlines: true })
 
+// Windows paths are case-insensitive: fold case so C:\Repo and c:\repo agree.
+const foldPathCase = value => (process.platform === 'win32' ? value.toLowerCase() : value)
+
+/** True when `candidate` resolves to `root` itself or to something below it. */
+function isPathInside(root, candidate) {
+  const base = foldPathCase(path.resolve(root))
+  const other = foldPathCase(path.resolve(candidate))
+  return other === base || other.startsWith(base + path.sep)
+}
+
 /** Decode C-style git quoted paths (e.g. `"a\\tb"` or octal UTF-8 escapes) before sanitizing. */
 function decodeGitPath(raw) {
   const str = String(raw ?? '')
@@ -440,15 +450,22 @@ export function createGitPanel(options = {}) {
     const safePath = cleanLine(entry.path)
     const root = path.resolve(cwd)
     const target = path.resolve(root, entry.path)
-    if (target !== root && !target.startsWith(root + path.sep)) {
-      return {
-        title: safePath,
-        sourceType: 'untracked',
-        copyValue: safePath,
-        rawLines: [],
-        truncated: false,
-        error: '路径越界，拒绝读取',
-      }
+    const outOfBounds = () => ({
+      title: safePath,
+      sourceType: 'untracked',
+      copyValue: safePath,
+      rawLines: [],
+      truncated: false,
+      error: '路径越界，拒绝读取',
+    })
+    if (!isPathInside(root, target)) return outOfBounds()
+    // The lexical check above cannot see through symlinks: an entry that looks inside the
+    // repository may resolve outside it. Re-check the real paths. If resolution fails
+    // (ENOENT and friends) fall through to statSync below, which reports the same error.
+    try {
+      if (!isPathInside(fs.realpathSync(root), fs.realpathSync(target))) return outOfBounds()
+    } catch {
+      /* unresolvable path: handled by the statSync error branch below */
     }
     let stat
     try {

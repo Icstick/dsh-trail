@@ -193,6 +193,54 @@ describe('createGitPanel remote and security guards', () => {
     }
   })
 
+  it('rejects untracked preview of a symlink that escapes the repository', async t => {
+    const repoDir = makeTempDir('dsh-trail-git-symlink-')
+    const outsideDir = makeTempDir('dsh-trail-git-outside-')
+    try {
+      fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'TOP-SECRET-OUTSIDE\n')
+      fs.writeFileSync(path.join(repoDir, 'inside.txt'), 'inside-content\n')
+      try {
+        fs.symlinkSync(path.join(outsideDir, 'secret.txt'), path.join(repoDir, 'link.txt'), 'file')
+      } catch (err) {
+        t.skip(`此环境无法创建符号链接（${err.code ?? err.message}），跳过逃逸用例`)
+        return
+      }
+
+      const panel = createGitPanel({
+        cwd: repoDir,
+        autoLoad: false,
+        runGit: async args => {
+          if (args[0] === 'status') {
+            return [
+              '# branch.oid (initial)',
+              '# branch.head main',
+              '? link.txt',
+              '? inside.txt',
+            ].join('\n')
+          }
+          if (args[0] === 'log') return ''
+          throw new Error('Unexpected git command: ' + args.join(' '))
+        },
+      })
+
+      await panel.refresh()
+      await panel.openDiff()
+      assert.equal(panel.mode, 'diff')
+      const escaped = panel.renderLines(80, COLOR_PALETTE, { height: 12 }).lines.map(stripAnsi).join('\n')
+      assert.ok(escaped.includes('路径越界'), 'a symlink escaping the repo must be rejected')
+      assert.ok(!escaped.includes('TOP-SECRET-OUTSIDE'), 'outside content must not be rendered')
+
+      panel.leaveDiff()
+      panel.handleKey('j')
+      await panel.openDiff()
+      const inside = panel.renderLines(80, COLOR_PALETTE, { height: 12 }).lines.map(stripAnsi).join('\n')
+      assert.ok(inside.includes('+inside-content'), 'in-repo untracked files must still preview')
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true })
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
+  })
+
   it('caps diff preview at 2000 lines', async () => {
     const longDiff = [
       '--- a/big.txt',
