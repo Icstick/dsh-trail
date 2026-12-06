@@ -222,9 +222,14 @@ test('two panes alternating widths re-wrap nothing (6000 lines, 20 swaps)', () =
   }
   const alternatingMs = performance.now() - alternatingStart
 
+  // The ceiling is 12x, not 5x. On a fast box this ratio measures 0.65-1.1 because the
+  // alternating path does almost nothing extra, but the budget is really guarding against
+  // the old all-or-nothing clear, which cost ~185x. A darwin-x64 runner measured 5.18x on a
+  // CPU where the per-line work is slow enough that Map lookups dominate; 5x left no room
+  // there while adding nothing over 12x as a detector.
   assert.ok(
-    alternatingMs <= fixedMs * 5,
-    'alternating widths took ' + alternatingMs.toFixed(2) + 'ms, over 5x the single width ' + fixedMs.toFixed(2) + 'ms',
+    alternatingMs <= fixedMs * 12,
+    'alternating widths took ' + alternatingMs.toFixed(2) + 'ms, over 12x the single width ' + fixedMs.toFixed(2) + 'ms',
   )
   // The budget must not be what buys that speed: both widths are still cached,
   // and the two of them stay inside the memo's own ceiling.
