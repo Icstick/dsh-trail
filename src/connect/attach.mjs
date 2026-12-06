@@ -109,6 +109,9 @@ export function createConnectionManager({
     credentialPath: null,
     sourceLabel: baseFromEnv ? '环境变量 (DSH_TRAIL_BASE)' : defaultSourceLabel(initialHostEntry, initialBase, hostName),
     tunnel: null,
+    // A tunnel still inside its ssh handshake: state.tunnel is only assigned once
+    // ready, so without this slot cleanup() during the dial window cannot reach it.
+    pendingTunnel: null,
     booted: null,
     rpc: null,
     followSession: null,
@@ -118,6 +121,8 @@ export function createConnectionManager({
   }
 
   const cleanupTunnel = () => {
+    try { state.pendingTunnel?.stop?.() } catch {}
+    state.pendingTunnel = null
     try { state.tunnel?.stop?.() } catch {}
     state.tunnel = null
   }
@@ -206,12 +211,12 @@ export function createConnectionManager({
     }
     const remotePort = Number(entry.ssh_remote_port ?? 3080)
     const tunnel = createTunnelImpl({ ssh: entry.ssh, localPort, remotePort })
-    const onTunnelSignal = () => {
-      try { tunnel?.stop?.() } catch {}
-      process.exit(130)
-    }
-    process.on('SIGINT', onTunnelSignal)
-    process.on('SIGTERM', onTunnelSignal)
+    // A library must not install process-level signal handlers or exit the process:
+    // the embedding host (MCP server, SDK caller) owns SIGINT/SIGTERM. Teardown stays
+    // on cleanup() -- main.mjs registers it on process exit, client.close() and
+    // switchHost() call it directly.
+    // Reachable by cleanup() while the handshake is still in flight.
+    state.pendingTunnel = tunnel
     try {
       await tunnel.ready
       return tunnel
@@ -219,8 +224,7 @@ export function createConnectionManager({
       try { tunnel?.stop?.() } catch {}
       throw error
     } finally {
-      process.off('SIGINT', onTunnelSignal)
-      process.off('SIGTERM', onTunnelSignal)
+      if (state.pendingTunnel === tunnel) state.pendingTunnel = null
     }
   }
 

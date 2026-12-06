@@ -230,6 +230,78 @@ test('interactive reprobe, switchHost, connectCustomBase, and bootLocalHost rebi
   assert.equal(conn.cookie, 'dsh-auth-launch=ok')
 })
 
+test('P0-6: attach with an SSH tunnel never adds process SIGINT/SIGTERM listeners, and cleanup() still stops the tunnel', async () => {
+  const sigintBefore = process.listenerCount('SIGINT')
+  const sigtermBefore = process.listenerCount('SIGTERM')
+
+  let releaseTunnel = () => {}
+  const tunnelGate = new Promise(resolve => { releaseTunnel = resolve })
+  const tunnelStops = []
+  const remoteEntry = { name: 'remote', base: 'http://127.0.0.1:13080', ssh: 'cloud', ssh_remote_port: 3080 }
+
+  const conn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [remoteEntry] },
+    hostEntry: remoteEntry,
+    base: 'http://127.0.0.1:13080',
+    allowUnauthenticated: true,
+    deps: {
+      createTunnel: ({ ssh }) => ({ ready: tunnelGate, stop: () => tunnelStops.push(ssh) }),
+      signCookie: authority => 'cookie-' + authority,
+      createRpc: () => async () => ({ items: [] }),
+    },
+  })
+
+  // Mid-startup the tunnel is still dialing. That window is where the library used
+  // to install SIGINT/SIGTERM handlers and process.exit(130), killing an embedding
+  // host (MCP server, SDK caller) that owns its own signal policy.
+  let settled = false
+  const initPromise = conn.init().then(value => { settled = true; return value })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false, 'init() should still be waiting on tunnel.ready')
+  assert.equal(process.listenerCount('SIGINT'), sigintBefore)
+  assert.equal(process.listenerCount('SIGTERM'), sigtermBefore)
+
+  releaseTunnel()
+  await initPromise
+  assert.equal(process.listenerCount('SIGINT'), sigintBefore)
+  assert.equal(process.listenerCount('SIGTERM'), sigtermBefore)
+
+  // Teardown now belongs to cleanup(), which main.mjs and client.close() call.
+  conn.cleanup()
+  assert.deepEqual(tunnelStops, ['cloud'])
+})
+
+test('P0-6: cleanup() during the ssh dial window still stops the pending tunnel', async () => {
+  let releaseTunnel = () => {}
+  const tunnelGate = new Promise(resolve => { releaseTunnel = resolve })
+  const tunnelStops = []
+  const remoteEntry = { name: 'remote2', base: 'http://127.0.0.1:13082', ssh: 'cloud2', ssh_remote_port: 3080 }
+
+  const conn = createConnectionManager({
+    config: { base: 'http://127.0.0.1:3080', hosts: [remoteEntry] },
+    hostEntry: remoteEntry,
+    base: 'http://127.0.0.1:13082',
+    allowUnauthenticated: true,
+    deps: {
+      createTunnel: ({ ssh }) => ({ ready: tunnelGate, stop: () => tunnelStops.push(ssh) }),
+      signCookie: authority => 'cookie-' + authority,
+      createRpc: () => async () => ({ items: [] }),
+    },
+  })
+
+  // A dial is still in flight: state.tunnel has not been assigned yet, so this is
+  // exactly the window where a naive cleanup() finds nothing to stop.
+  const initPromise = conn.init().catch(error => error)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(tunnelStops, [], 'the tunnel must still be dialing')
+
+  conn.cleanup()
+  assert.deepEqual(tunnelStops, ['cloud2'], 'cleanup() must stop a tunnel that has not finished dialing')
+
+  releaseTunnel()
+  await initPromise
+})
+
 test('Tier5 Finding 3: checkStatus() clears and unrefs its 1200ms workspace timeout so standalone client connect()+close() exits promptly', async t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-attach-timer-'))
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }))
