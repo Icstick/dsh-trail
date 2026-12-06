@@ -43,6 +43,24 @@ import { createFilePane } from './file-pane.mjs'
 import { createGitPane } from './git-pane.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 
+// The transport puts a 15s deadline on every Host call (src/connect/rpc.mjs). A
+// settle is not an ordinary call: the reader is looking at a card that says it is
+// waiting, and every key that would answer it is swallowed until the lock drops.
+// Ten seconds is long enough that a Host still busy with the step that asked for
+// the approval can answer, short enough that a black-holed request stops owning
+// the keyboard before the reader gives up on the view.
+export const SETTLE_TIMEOUT_MS = 10_000
+
+const settleTimeoutError = ms => {
+  const error = new Error('Host did not confirm the settle within ' + ms + 'ms')
+  error.code = 'ERR_SETTLE_TIMEOUT'
+  return error
+}
+
+// The toast spells the deadline out, so a short injected deadline reads as the
+// milliseconds it is instead of rounding down to '0 秒'.
+const settleDeadlineLabel = ms => (ms >= 1000 ? Math.round(ms / 1000) + ' 秒' : Math.round(ms) + ' 毫秒')
+
 export async function openSession({
   sessionId,
   secondId,
@@ -70,6 +88,7 @@ export async function openSession({
   isLocalHost,
   bellOnPending,
   bellOnTurnEnd,
+  settleTimeoutMs,
   colorMode,
   env = process.env,
   stream = process.stdout,
@@ -115,6 +134,11 @@ export async function openSession({
   let currentShowSparkline = typeof rawShowSparkline === 'boolean' ? rawShowSparkline : true
   const resolvedColorMode = colorMode ?? safeConfig.colorMode ?? 'auto'
 
+  // One deadline for one settle attempt. Callers (and tests) may inject a shorter
+  // one; anything that is not a positive finite number falls back to the default.
+  const settleDeadlineMs = Number.isFinite(settleTimeoutMs) && settleTimeoutMs > 0
+    ? settleTimeoutMs
+    : SETTLE_TIMEOUT_MS
   const pending = createPending()
   const details = createDetails(safeConfig.details)
   let currentThemeName = typeof safeConfig.theme === 'string'
@@ -821,21 +845,60 @@ export async function openSession({
     // same eventId answered twice.
     if (!pending.markInFlight(item.eventId)) return
     requestUrgentRedraw()
+
+    // The lock gets a deadline of its own. Without one a Host that never answers
+    // keeps every decision key swallowed and canDiscard false forever: the card
+    // says 'waiting for the Host' and nothing the reader presses can change that.
+    const controller = new AbortController()
+    let timer = null
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timer = null
+        // Ask the transport to stop the request it may still be holding; whatever
+        // it answers afterwards is ignored, because the race below has settled.
+        controller.abort()
+        reject(settleTimeoutError(settleDeadlineMs))
+      }, settleDeadlineMs)
+      timer.unref?.()
+    })
+
     try {
-      await rpc('$events/result', { clientId: ui.clientId, eventId: item.eventId, outcome })
+      const attempt = Promise.resolve().then(() =>
+        rpc('$events/result', { clientId: ui.clientId, eventId: item.eventId, outcome }, controller.signal))
+      // One attempt, one verdict. A late reject from the abandoned request is not a
+      // second failure, and a late resolve must not answer a card the reader has
+      // already been told to retry.
+      await Promise.race([attempt, deadline])
       pending.markAnswered(item.eventId)
       pending.remove(item.eventId)
       toast.show(outcome.kind === 'result' ? '已提交' : '已转交其他端', { level: 'success', paneIndex: focus })
     } catch (error) {
+      // The card may be gone by now (dropped after a reconnect); then there is
+      // nothing to report and no attempt to count.
+      if (!pending.items.some(entry => entry.eventId === item.eventId)) return
       // The card stays, and it now says how many times this has failed: once the
       // count reaches the limit it offers a way out that does not need the Host.
       pending.clearInFlight(item.eventId)
       const failures = pending.recordFailure(item.eventId)
-      const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 40)
       const tail = failures >= LOCAL_DISCARD_FAILURES ? ' · 按 x 本地丢弃' : ''
-      toast.show('提交失败（第 ' + failures + ' 次）：' + msg + tail, { level: 'error', paneIndex: focus })
+      if (error?.code === 'ERR_SETTLE_TIMEOUT') {
+        // 'Unconfirmed', not 'the connection is gone': the card must not be marked
+        // stale here, or three slow answers would read as a broken event stream.
+        toast.show(
+          '提交超时（第 ' + failures + ' 次）：Host 在 ' + settleDeadlineLabel(settleDeadlineMs) + '内没有确认 · 可重试' + tail,
+          { level: 'error', paneIndex: focus },
+        )
+      } else {
+        const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 40)
+        toast.show('提交失败（第 ' + failures + ' 次）：' + msg + tail, { level: 'error', paneIndex: focus })
+      }
+    } finally {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      requestUrgentRedraw()
     }
-    requestUrgentRedraw()
   }
 
   /**

@@ -15,6 +15,9 @@ const flush = async (rounds = 8) => {
   for (let i = 0; i < rounds; i += 1) await new Promise(resolve => setImmediate(resolve))
 }
 
+// Real time: a settle deadline is a timer, and setImmediate rounds never advance one.
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
 const createFakeTty = (columns = 100, rows = 30) => {
   const chunks = []
   const stream = {
@@ -1811,12 +1814,14 @@ test('a second y while the first $events/result is in flight is swallowed, not s
   await flush()
   assert.ok(stripAnsi(stream.text).includes('[授权] write_file'))
 
-  input.emit('data', 'y')
-  await flush()
-  input.emit('data', 'y')
-  await flush()
+  // Ten quick presses, not two: the lock has to hold for a burst, not just for
+  // the one key that raced the first send.
+  for (let press = 0; press < 10; press += 1) {
+    input.emit('data', 'y')
+    await flush()
+  }
   const results = mocks.calls.rpc.filter(call => call.method === '$events/result')
-  assert.equal(results.length, 1, 'the second y must not send the same eventId again')
+  assert.equal(results.length, 1, 'ten quick y presses must not send the same eventId again')
   assert.deepEqual(results[0].args.outcome, { kind: 'result', value: 'allowed-once' })
 
   release?.()
@@ -1865,6 +1870,204 @@ test('a settle that keeps failing counts the failures, keeps the card, and offer
   const plain = stripAnsi(stream.text)
   assert.ok(plain.includes('提交失败 3 次'), 'the card says how often it failed: ' + plain.slice(-600))
   assert.ok(plain.includes('x 本地丢弃'), 'the way out is advertised once the limit is reached')
+
+  stream.clear()
+  input.emit('data', 'x')
+  await flush()
+  assert.equal(
+    mocks.calls.rpc.filter(call => call.method === '$events/result').length, 3,
+    'a local discard talks to nobody',
+  )
+  assert.equal(stripAnsi(stream.text).includes('[授权] write_file'), false, 'the card is gone from the frame')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('a settle the Host never answers times out, releases the card, and lets the keys through', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  // The first $events/result never comes back: the Host is hung, or the network is
+  // a black hole. Only the injected deadline below can end the attempt.
+  const hang = { on: true, release: null }
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-timeout' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-timeout',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm', callId: 'c-timeout' },
+      },
+    ],
+    rpcHandler: async method => {
+      if (method === '$events/result' && hang.on) {
+        await new Promise(resolve => { hang.release = resolve })
+      }
+      return {}
+    },
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    settleTimeoutMs: 400,
+    stream,
+    input,
+  })
+  await flush()
+  const results = () => mocks.calls.rpc.filter(call => call.method === '$events/result')
+
+  input.emit('data', 'y')
+  await flush()
+  assert.equal(results().length, 1)
+  assert.ok(stripAnsi(stream.text).includes('已发出 · 等待 Host 确认'), 'the card starts out waiting')
+
+  // Inside the deadline the lock still swallows a second y: one attempt, one send.
+  input.emit('data', 'y')
+  await flush()
+  assert.equal(results().length, 1, 'a second y inside the deadline is still swallowed')
+
+  stream.clear()
+  await sleep(600)
+  await flush()
+  const timedOut = stripAnsi(stream.text)
+  assert.ok(timedOut.includes('提交超时（第 1 次）'), 'the reader is told the attempt timed out: ' + timedOut.slice(-400))
+  assert.equal(timedOut.includes('已发出 · 等待 Host 确认'), false, 'the in-flight row is gone')
+  assert.equal(timedOut.includes('事件流已重连'), false, 'a timeout is not a reconnect')
+
+  // The lock is released: the next y is a retry, not a swallowed key.
+  hang.on = false
+  stream.clear()
+  input.emit('data', 'y')
+  await flush()
+  assert.equal(results().length, 2, 'the card is answerable again after the timeout')
+  assert.ok(stripAnsi(stream.text).includes('已提交'), 'the retry reports success')
+
+  // The request the view gave up on may still land; it must not resurrect the card.
+  hang.release?.()
+  await flush()
+  assert.equal(stripAnsi(stream.text).includes('[授权] write_file'), false, 'the settled card stays settled')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('a timed-out settle counts once and never marks the card stale', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  let attempts = 0
+  let lateReject = null
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-timeout-count' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-timeout-count',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm' },
+      },
+    ],
+    rpcHandler: (method) => {
+      if (method !== '$events/result') return {}
+      attempts += 1
+      // The first attempt hangs and is abandoned at the deadline; it rejects late,
+      // after the view has already given up on it.
+      if (attempts === 1) return new Promise((_, reject) => { lateReject = reject })
+      return Promise.reject(new Error('ECONNRESET'))
+    },
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    settleTimeoutMs: 400,
+    stream,
+    input,
+  })
+  await flush()
+
+  input.emit('data', 'n')
+  await flush()
+  assert.equal(attempts, 1)
+  await sleep(600)
+  await flush()
+  let plain = stripAnsi(stream.text)
+  assert.ok(plain.includes('提交超时（第 1 次）'), 'the timeout is reported as unconfirmed: ' + plain.slice(-400))
+  assert.ok(plain.includes('提交失败 1 次'), 'the card counts the timeout as one failure')
+
+  // The abandoned request rejects now. It is the same attempt, so it must not add a
+  // second failure and must not turn the card into a stale one.
+  lateReject?.(new Error('late ECONNRESET'))
+  await flush()
+  plain = stripAnsi(stream.text)
+  assert.ok(plain.includes('提交失败 1 次'), 'a late reject is not a second failure')
+  assert.equal(plain.includes('提交失败（第 2 次）'), false, 'no second failure toast')
+  assert.equal(plain.includes('事件流已重连'), false, 'timeouts never mark the card stale')
+
+  // A real failure on the retry is counted on its own.
+  input.emit('data', 'n')
+  await flush()
+  assert.equal(attempts, 2, 'the card was still answerable')
+  assert.ok(stripAnsi(stream.text).includes('提交失败（第 2 次）'), 'the retry failure is the second one')
+
+  input.emit('data', '\u0004')
+  await done
+})
+
+test('three timed-out settles unlock the local discard, so a hung Host cannot hold the card hostage', async () => {
+  const { stream, input } = createFakeTty(90, 30)
+  const mocks = baseMocks({
+    eventsFrames: [
+      { type: 'ready', clientId: 'client-timeout-discard' },
+      {
+        type: 'waterfall',
+        eventId: 'ev-timeout-discard',
+        agentId: 'session-1',
+        event: 'approval/request',
+        request: { toolName: 'write_file', reason: 'confirm' },
+      },
+    ],
+    // Every attempt hangs: the reader has no answer to wait for, only a way out.
+    rpcHandler: async method => {
+      if (method === '$events/result') await new Promise(() => {})
+      return {}
+    },
+  })
+  const done = openSession({
+    sessionId: 'session-1',
+    BASE: 'http://127.0.0.1:2830',
+    cookie: 'c=1',
+    rpc: mocks.rpc,
+    config: { colorMode: 'none' },
+    followSession: mocks.followSession,
+    openStream: mocks.openStream,
+    settleTimeoutMs: 100,
+    stream,
+    input,
+  })
+  await flush()
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    input.emit('data', 'y')
+    await flush()
+    await sleep(300)
+    await flush()
+  }
+  const attempts = mocks.calls.rpc.filter(call => call.method === '$events/result')
+  assert.equal(attempts.length, 3, 'each timeout releases the lock so the reader can retry')
+  const plain = stripAnsi(stream.text)
+  assert.ok(plain.includes('提交失败 3 次'), 'three timeouts are three failures: ' + plain.slice(-600))
+  assert.ok(plain.includes('x 本地丢弃'), 'the way out is advertised once the limit is reached')
+  assert.equal(plain.includes('事件流已重连'), false, 'none of this was a reconnect')
 
   stream.clear()
   input.emit('data', 'x')

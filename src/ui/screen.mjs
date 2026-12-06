@@ -59,8 +59,35 @@ const CURSOR_TAIL_RE = /\x1b\[\d+;\d+H\x1b\[\?25h$/u
 const MEMO_MAX_WIDTHS = 4
 const MEMO_LINES_PER_GENERATION = 32768
 
+// The total the memo may hold, in estimated bytes. Four widths x two
+// generations x 32768 lines bounds the entry count at 262144 but says nothing
+// about what those entries weigh, and the same 262144 entries run from a few MB
+// of short status lines to ~800 MB of wrapped tool output. Bytes are the thing
+// that grows, so bytes are what gets a ceiling. 32 MiB is twice the measured
+// cost of the widest case this client keeps on purpose - a 3000-event transcript
+// live at four widths, ~1.4 KB an entry, 16.9 MB - and a fraction of the old
+// worst case, so the cap only ever bites a transcript that was never going to
+// fit anyway.
+export const MEMO_MAX_BYTES = 32 * 1024 * 1024
+
+// A memo entry near enough to what V8 keeps: a Map slot and the rows array for
+// the entry, a small string object plus its array slot per row, and UTF-16's two
+// bytes per code unit. Charged once per stored line, from lengths the wrap has
+// already produced - accounting never walks the text a second time.
+const MEMO_ENTRY_OVERHEAD = 64
+const MEMO_ROW_OVERHEAD = 24
+const MEMO_CHAR_BYTES = 2
+const MEMO_GENERATION_SLOTS = ['hot', 'cold']
+
+/** Estimated bytes one memo entry occupies: the key, its rows, and their slots. */
+function memoEntryBytes(raw, rows) {
+  let bytes = MEMO_ENTRY_OVERHEAD + MEMO_CHAR_BYTES * raw.length
+  for (const row of rows) bytes += MEMO_ROW_OVERHEAD + MEMO_CHAR_BYTES * row.length
+  return bytes
+}
+
 /**
- * Wrap memo, bucketed by column width and bounded per bucket.
+ * Wrap memo, bucketed by column width and bounded per bucket *and* in total.
  *
  * A single Map reused across widths cannot survive split panes: two panes of
  * different widths alternate every frame, so clearing on a width change emptied
@@ -75,14 +102,53 @@ const MEMO_LINES_PER_GENERATION = 32768
  * generations stays fully cached (including the streaming tail), and one that
  * does not falls back to re-wrapping - the same cost the unmemoised path pays -
  * instead of getting slower.
+ *
+ * Per-bucket bounds were the hole: four widths x two generations x 32768 lines is
+ * a bound on entries, not on memory, and the entries are the transcript. The
+ * total is therefore capped in estimated bytes (MEMO_MAX_BYTES) and eviction
+ * reaches across widths - the stalest generation of any width goes first, so a
+ * second pane cannot keep a share the first has already lost, and neither is
+ * cleared outright.
  */
-class WrapMemo {
-  constructor(maxWidths = MEMO_MAX_WIDTHS, maxLines = MEMO_LINES_PER_GENERATION) {
+export class WrapMemo {
+  /**
+   * @param maxWidths how many widths stay live
+   * @param maxLines lines one generation may hold (0 = no line bound)
+   * @param maxBytes estimated bytes the whole memo may hold (0 = no byte bound)
+   */
+  constructor(maxWidths = MEMO_MAX_WIDTHS, maxLines = MEMO_LINES_PER_GENERATION, maxBytes = MEMO_MAX_BYTES) {
     this.maxWidths = maxWidths
     this.maxLines = maxLines
+    this.maxBytes = maxBytes
+    // Half the budget per generation, so the two generations of one width add up
+    // to the budget exactly: what fits is never aged out, and what does not fit
+    // anywhere fails over to re-wrapping instead of evicting its own tail.
+    this.maxGenerationBytes = maxBytes > 0 ? Math.max(1, Math.floor(maxBytes / 2)) : 0
+    // One line may not claim more than this slice of the budget: caching a single
+    // outsized line would evict thousands of useful ones and still re-wrap on the
+    // frame that draws it, which is the more expensive of the two mistakes.
+    this.maxEntryBytes = maxBytes > 0 ? Math.max(1, Math.floor(maxBytes / 8)) : 0
     this.buckets = new Map()
+    // Creation counter: the oldest live generation carries the smallest stamp.
+    this.seq = 0
+    this.totalBytes = 0
+    this.totalEntries = 0
     this.current = null
     this.currentWidth = 0
+  }
+
+  /** One generation: wrapped rows plus what they cost, stamped with its birth. */
+  newGeneration() {
+    this.seq += 1
+    return { seq: this.seq, map: new Map(), cost: 0 }
+  }
+
+  /** Drop the memo's accounting for a generation; the Map itself is the GC's. */
+  retire(gen) {
+    if (gen === null) return
+    this.totalBytes -= gen.cost
+    this.totalEntries -= gen.map.size
+    gen.cost = 0
   }
 
   /** Bucket for `columns`, created or re-promoted as most recently used. */
@@ -90,11 +156,11 @@ class WrapMemo {
     if (this.currentWidth === columns && this.current !== null) return this.current
     let bucket = this.buckets.get(columns)
     if (bucket === undefined) {
-      bucket = { hot: new Map(), cold: new Map() }
+      bucket = { hot: this.newGeneration(), cold: null }
       this.buckets.set(columns, bucket)
       // Map iteration order is insertion order: the first key is the stalest.
       if (this.buckets.size > this.maxWidths) {
-        this.buckets.delete(this.buckets.keys().next().value)
+        this.forget(this.buckets.keys().next().value)
       }
     } else {
       // Re-insert so this width stops looking like the stale one.
@@ -106,29 +172,92 @@ class WrapMemo {
     return bucket
   }
 
+  /** Forget one width, its generations and the bytes they were charged. */
+  forget(columns) {
+    const bucket = this.buckets.get(columns)
+    if (bucket === undefined) return
+    this.buckets.delete(columns)
+    this.retire(bucket.hot)
+    this.retire(bucket.cold)
+    if (this.current === bucket) {
+      this.current = null
+      this.currentWidth = 0
+    }
+  }
+
   /** Store one line in the hot generation, ageing the previous one out in O(1). */
   store(bucket, raw, rows) {
-    if (this.maxLines > 0 && bucket.hot.size >= this.maxLines) {
-      bucket.cold = bucket.hot
-      bucket.hot = new Map()
+    const cost = memoEntryBytes(raw, rows)
+    if (this.maxEntryBytes > 0 && cost > this.maxEntryBytes) return
+    if (bucket.hot.map.has(raw) || (bucket.cold !== null && bucket.cold.map.has(raw))) return
+    const hot = bucket.hot
+    if ((this.maxLines > 0 && hot.map.size >= this.maxLines)
+      || (this.maxGenerationBytes > 0 && hot.cost + cost > this.maxGenerationBytes)) {
+      this.age(bucket)
     }
-    bucket.hot.set(raw, rows)
+    const gen = bucket.hot
+    gen.map.set(raw, rows)
+    gen.cost += cost
+    this.totalBytes += cost
+    this.totalEntries += 1
+    if (this.maxBytes > 0 && this.totalBytes > this.maxBytes) this.trim(gen)
+  }
+
+  /** Age the hot generation into cold and start a fresh hot; O(1), never a clear. */
+  age(bucket) {
+    this.retire(bucket.cold)
+    bucket.cold = bucket.hot
+    bucket.hot = this.newGeneration()
+  }
+
+  /**
+   * Evict whole generations until the total fits again, stalest first, whichever
+   * width holds them. `live` - the generation the frame in flight is writing - is
+   * never a candidate: evicting it would throw away the lines just wrapped and the
+   * next frame would pay for them again.
+   *
+   * The scan covers at most maxWidths buckets of two generations each, so it stays
+   * a constant per eviction and never walks the transcript.
+   */
+  trim(live) {
+    while (this.totalBytes > this.maxBytes) {
+      let bucket = null
+      let slot = null
+      let stalest = null
+      for (const candidate of this.buckets.values()) {
+        for (const key of MEMO_GENERATION_SLOTS) {
+          const gen = candidate[key]
+          if (gen === null || gen === live || gen.cost === 0) continue
+          if (stalest === null || gen.seq < stalest.seq) {
+            stalest = gen
+            bucket = candidate
+            slot = key
+          }
+        }
+      }
+      // Nothing left to evict: the one generation being written is what is over
+      // budget, and the alternative to keeping it is re-wrapping every frame.
+      if (stalest === null) return
+      bucket[slot] = slot === 'hot' ? this.newGeneration() : null
+      this.retire(stalest)
+    }
   }
 
   /** Entries held for the most recently used width. */
   get size() {
     if (this.current === null) return 0
-    return this.current.hot.size + this.current.cold.size
+    return this.current.hot.map.size + (this.current.cold === null ? 0 : this.current.cold.map.size)
   }
 
   get(raw) {
     if (this.current === null) return undefined
-    const hit = this.current.hot.get(raw)
-    return hit !== undefined ? hit : this.current.cold.get(raw)
+    const hit = this.current.hot.map.get(raw)
+    return hit !== undefined ? hit : (this.current.cold === null ? undefined : this.current.cold.map.get(raw))
   }
 
   has(raw) {
-    return this.current !== null && (this.current.hot.has(raw) || this.current.cold.has(raw))
+    if (this.current === null) return false
+    return this.current.hot.map.has(raw) || (this.current.cold !== null && this.current.cold.map.has(raw))
   }
 
   set(raw, rows) {
@@ -139,6 +268,8 @@ class WrapMemo {
   /** Forget every width; the next frame re-wraps what it draws. */
   clear() {
     this.buckets.clear()
+    this.totalBytes = 0
+    this.totalEntries = 0
     this.current = null
     this.currentWidth = 0
   }
@@ -403,10 +534,12 @@ export class Screen {
     const bucket = memo.currentWidth === columns && memo.current !== null
       ? memo.current
       : memo.bucketFor(columns)
-    const hot = bucket.hot.get(raw)
+    const hot = bucket.hot.map.get(raw)
     if (hot !== undefined) return hot
-    const cold = bucket.cold.get(raw)
-    if (cold !== undefined) return cold
+    if (bucket.cold !== null) {
+      const cold = bucket.cold.map.get(raw)
+      if (cold !== undefined) return cold
+    }
     const rows = wrapLine(raw, columns)
     memo.store(bucket, raw, rows)
     return rows

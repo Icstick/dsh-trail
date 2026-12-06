@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
   Screen,
+  WrapMemo,
+  MEMO_MAX_BYTES,
   clampSplitRatio,
   computeVerticalPaneWidths,
   computeHorizontalPaneHeights,
@@ -224,6 +226,23 @@ test('two panes alternating widths re-wrap nothing (6000 lines, 20 swaps)', () =
     alternatingMs <= fixedMs * 5,
     'alternating widths took ' + alternatingMs.toFixed(2) + 'ms, over 5x the single width ' + fixedMs.toFixed(2) + 'ms',
   )
+  // The budget must not be what buys that speed: both widths are still cached,
+  // and the two of them stay inside the memo's own ceiling.
+  assert.deepEqual(alternating.visibleWindow(lines, 99, 30, 0).rows, lines.slice(-30))
+  assert.equal(
+    alternating.memo.totalEntries,
+    2 * lines.length,
+    'both widths are still cached after the alternation, got ' + alternating.memo.totalEntries + ' entries',
+  )
+  assert.equal(
+    alternating.memo.maxBytes,
+    MEMO_MAX_BYTES,
+    'a Screen built without options is not budgeted',
+  )
+  assert.ok(
+    alternating.memo.totalBytes <= alternating.memo.maxBytes,
+    'the memo is over its budget: ' + alternating.memo.totalBytes + ' > ' + alternating.memo.maxBytes,
+  )
 })
 
 test('a transcript past the old 20k cap keeps its memo (20002 lines, three warm frames)', () => {
@@ -295,6 +314,87 @@ test('rowsOf and visibleWindow bypass memo for transient/streaming lines', () =>
   screen.visibleRows(['a', 'b', 'tail-1', 'tail-2'], 40, 10, 0, { transientTail: 1 })
   assert.equal(screen.memo.has('tail-1'), true)
   assert.equal(screen.memo.has('tail-2'), false)
+})
+
+test('ageing a generation does not lose the lines it aged out', () => {
+  const { screen } = screenOf()
+  // Two lines per generation and no byte budget: the swap is what is under test.
+  screen.memo = new WrapMemo(4, 2, 0)
+  const alpha = screen.rowsOf('alpha', 40)
+  const beta = screen.rowsOf('beta', 40)
+  assert.strictEqual(screen.rowsOf('alpha', 40), alpha, 'same width, same line: one wrap')
+
+  // A third line fills the hot generation, so alpha and beta age into cold.
+  const gamma = screen.rowsOf('gamma', 40)
+  assert.strictEqual(screen.rowsOf('alpha', 40), alpha, 'the aged-out generation is still a hit')
+  assert.strictEqual(screen.rowsOf('beta', 40), beta)
+  assert.strictEqual(screen.rowsOf('gamma', 40), gamma)
+
+  // Two more lines age gamma's generation out in turn and retire alpha's.
+  screen.rowsOf('delta', 40)
+  screen.rowsOf('epsilon', 40)
+  assert.strictEqual(screen.rowsOf('gamma', 40), gamma, 'the generation that was hot last swap survives this one')
+  const rewrapped = screen.rowsOf('alpha', 40)
+  assert.notStrictEqual(rewrapped, alpha, 'two swaps back the line is no longer cached')
+  assert.deepEqual(rewrapped, alpha, 'and re-wrapping it still gives the same rows')
+})
+
+test('a flood far past the memo budget is capped to it and keeps the newest lines', () => {
+  const budget = 512 * 1024
+  const { screen } = screenOf()
+  // No line bound: the byte budget is the only ceiling under test.
+  screen.memo = new WrapMemo(4, 0, budget)
+  const line = i => 'line ' + i + ' ' + 'x'.repeat(240)
+  const flood = Array.from({ length: 4000 }, (_, i) => line(i))
+  // ~1.1 KB per entry is ~4.5 MB against a 512 KB budget: far too much to keep.
+  screen.visibleWindow(flood, 99, 30, 0)
+
+  assert.ok(
+    screen.memo.totalBytes <= budget,
+    'the memo holds ' + screen.memo.totalBytes + ' bytes against a budget of ' + budget,
+  )
+  assert.ok(
+    screen.memo.totalEntries < flood.length / 4,
+    'the memo kept ' + screen.memo.totalEntries + ' of ' + flood.length + ' lines',
+  )
+  // What was used last is what survived: the newest line is served from the memo
+  // instead of being re-wrapped, which is the whole point of a cache under
+  // pressure - the budget may not turn into a clear.
+  const tail = flood[flood.length - 1]
+  const tailRows = screen.memo.get(tail)
+  assert.notEqual(tailRows, undefined, 'the newest line was evicted')
+  assert.strictEqual(screen.rowsOf(tail, 99), tailRows, 'the newest line is served from the memo')
+  // And it is the stale end that paid for it.
+  assert.equal(screen.memo.get(flood[0]), undefined, 'the oldest line is still cached')
+})
+
+test('one budget covers every width: a second pane evicts the first instead of getting its own', () => {
+  const budget = 64 * 1024
+  const { screen } = screenOf()
+  screen.memo = new WrapMemo(4, 0, budget)
+  const line = (tag, i) => tag + ' ' + i + ' ' + 'x'.repeat(240)
+  const left = Array.from({ length: 200 }, (_, i) => line('left', i))
+  screen.visibleWindow(left, 99, 30, 0)
+  const leftTail = screen.memo.get(left[left.length - 1])
+  assert.notEqual(leftTail, undefined, 'the left pane is not cached to begin with')
+  assert.ok(screen.memo.totalBytes <= budget, 'one width stays inside the budget')
+
+  const right = Array.from({ length: 200 }, (_, i) => line('right', i))
+  screen.visibleWindow(right, 100, 30, 0)
+  assert.ok(
+    screen.memo.totalBytes <= budget,
+    'two widths share one budget, got ' + screen.memo.totalBytes + ' bytes',
+  )
+  assert.equal(screen.memo.buckets.size, 2, 'both widths stay live')
+  const rightTail = screen.memo.get(right[right.length - 1])
+  assert.notEqual(rightTail, undefined, 'the newest pane was not cached')
+  // The left pane was the stalest, so the shared budget took its lines: a width
+  // does not get a private share just because it has its own bucket.
+  assert.notStrictEqual(
+    screen.rowsOf(left[left.length - 1], 99),
+    leftTail,
+    'the stale pane kept a private share of the budget',
+  )
 })
 
 test('drawPanes tracks independent paneMetrics, sets lastTotal/lastBody to focused pane, and pads │ on both sides', () => {

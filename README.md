@@ -2,7 +2,7 @@
 
 DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与桌面版 / Web 共享同一份会话和事件流。
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.5.1-blue.svg)](package.json)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-339933.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -63,14 +63,14 @@ curl -fsSL https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.sh
 
 ```powershell
 # Windows：锁版本 / 换目录 / 卸载
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Version 0.5.0
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Version 0.5.1
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -InstallDir D:\tools\dsh-trail -NoPath
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Uninstall
 ```
 
 ```bash
 # Linux / macOS：锁版本 / 换前缀 / 卸载
-curl -fsSL .../install.sh | sh -s -- 0.5.0
+curl -fsSL .../install.sh | sh -s -- 0.5.1
 curl -fsSL .../install.sh | sh -s -- --prefix "$HOME/.local"
 curl -fsSL .../install.sh | sh -s -- --uninstall
 ```
