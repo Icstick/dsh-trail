@@ -10,7 +10,7 @@
 
 | 维度 | 实测基线 |
 |---|---|
-| 源码规模 | **115 个 `.mjs` 模块 / ~37.5K 行**（`src/ui/` 占 ~59%，`src/cli/` 占 ~13%，`src/core/` + `connect/` + `daemon/` + `mcp/` + `session/` + `render/` 占 ~28%） |
+| 源码规模 | **115 个 `.mjs` 模块 / 35,373 行**（2026-12-06 实测）（`src/ui/` 占 ~59%，`src/cli/` 占 ~13%，`src/core/` + `connect/` + `daemon/` + `mcp/` + `session/` + `render/` 占 ~28%） |
 | 离线单测基线 | `npm test`：**1152 / 1152 通过**（耗时 15.6s；其中 `test/mcp-server.test.mjs` 因下文 `P0-3` 定时器泄漏单独占用 ~15s） |
 | 交付产物 | `dist/dsh-trail.mjs`（1.25 MB）、`dist/dsh-trail.cjs`、`dist/api.mjs`（1.04 MB）、`dist/core.mjs`（278 KB）、6 平台 Node SEA 与 Windows NSIS |
 | 已有核心优势 | Grapheme/CJK 避头尾排版、4 级色彩降级与 37 语义角色、行级差分 + `DECSET 2026` + `DECSTBM` 硬件滚动区、非回环明文阻断、全链路控制符净化、SHA-pinned CI 与 `SHA256SUMS.txt` 强校验 |
@@ -21,14 +21,14 @@
 ```mermaid
 flowchart TD
   subgraph Entry["入口与适配器"]
-    MAIN["src/main.mjs (818L)"]
-    API["src/api.mjs (71L 门面 + 12条死导入)"]
+    MAIN["src/main.mjs (766L)"]
+    API["src/api.mjs (69L 门面 + 15条死导入)"]
     MCP["src/mcp/* (1639L)"]
     CLI["src/cli/home* + picker + doctor"]
   end
 
   subgraph Core["预期无头核心 (dsh-trail/core)"]
-    CLIENT["src/core/client.mjs (1270L)"]
+    CLIENT["src/core/client.mjs (1175L)"]
     EVS["src/event-stream.mjs (206L)"]
     SESS["src/session/* (store + pending + 4个浅辅助模块)"]
     CONN["src/connect/* (attach + rpc + stream + tunnel + boot + probe)"]
@@ -39,11 +39,11 @@ flowchart TD
     PANES["pane + file-browser/file-pane + git-panel/git-pane"]
     VIEW["view / view-cache / view-folding / view-grouping"]
     REND["render-events / render-tools / render-process-group / screen*"]
-    THEME["theme (1037L) + art-pack + ascii-* + width + background + export-md"]
+    THEME["theme (989L) + art-pack + ascii-* + width + background + export-md"]
   end
 
   subgraph Daemon["常驻缓存守护"]
-    DAEM["serve + relay + cache + replay + digest + control + service (915L)"]
+    DAEM["serve + relay + cache + replay + digest + control + service (853L)"]
   end
 
   CFG["src/config.mjs (613L)"]
@@ -319,6 +319,10 @@ flowchart LR
 
 ## 七、全阶段验证计划
 
+> **门禁口径（2026-12-06 实测修正）**：本仓库当前有 2 条已知环境红（另一条线在修 `test/prod-dist.test.mjs`，勿并发改动），所以「`npm test` 全绿」在执行层面写作「除这两条已知红外全绿」，它们修掉后恢复字面口径。
+> 类型门禁 `npm run check:types` 已接入（`tsconfig.json` + CI 一步），`.nsi` 也已在本机用 NSIS 3.13 真编译通过（`makensis` exit 0）。
+> 但安装器的**运行时**行为（`HKCU\Environment\Path` 的实际写入）在本机沙箱里验不了——NSIS 安装器在此环境一律 exit 2,连只建目录的最简探针都跑不起来——只能由 CI `workflow_dispatch` 或真机安装验证。
+
 ### 7.1 自动化验证命令（每条短分支合入 `master` 前必跑）
 
 ```powershell
@@ -353,3 +357,14 @@ node --test test/core-entry.test.mjs   # 校验 dist/core.mjs 传递依赖零 ui
    - `/files` 目录浏览模式下验证鼠标滚轮自由滚动；`/git` 验证 `i` 插入 `@路径`、`/` 实时过滤、符号链接越界拒读；
    - `dsh-trail resume`（存在子代理时）验证 `Tab` 正常循环 `全部/运行中/当前目录`、`Ctrl+A` 切换子代理；
    - `dsh-trail export <id> --format json` 与 `/copy code` 含 `\t` 的 Makefile 代码块，验证 Tab 完整保留且控制台无转义注入。
+
+### 7.3 执行勘误（2026-12-06 落地时逐条核对）
+
+计划写完后按源码核对，下面几条与代码不符，落地时按勘误执行（不要照原文改）：
+
+- **P1-12 (b) `boot.mjs` 安全 stdio：不成立。** `boot.mjs:101` 的 stdio 已经是 `ignore/pipe/pipe`——stdin 早就 ignore，父进程不持有写端，拿不到 EPIPE/SIGPIPE（Windows 上更没有 SIGPIPE）。stdout 的 `pipe` 是 `e82f324` 特意改的，`--boot` 要靠它从 web profile 的输出里取 launch URL 换会话 cookie，改成 ignore/inherit 等于废掉这个能力。真正的隐患在反方向（客户端退出后 Host 再写 stdout/stderr 会 EPIPE），正解是让 Host 把 URL 落到文件、客户端读文件（参照 `daemon/control.mjs:183` 的 logFd 做法），属设计改动。
+- **P1-1 措辞：不是「映射错了」，是「没有映射」。** `ART_PACK_TOKEN_OVERRIDES` 的 preset 键只有 mono/midnight/nord-mist/catppuccin-mocha/paper-light/violet-frost 六个规范名；`default`/`dark`/`light` 三个别名预设查不到对应表，切 artPack 静默 no-op。修法是补别名表。
+- **P1-2 取色归属：`renderInlineEditDiff` 不自己取色。** 树轨颜色由调用方（`render-process-group.mjs`）预上色后作为 `indent` 传进来，被 `stripTerminalControls` 整段剥掉。修法是在 indent 上保留 SGR，而不是去改取色逻辑。
+- **量化基线：模块数与总行数实测准确（115 个 / 35,373 行），单文件行数系统性偏高。** 实测：`main.mjs` 766（计划写 818）、`client.mjs` 1175（1270）、`theme.mjs` 989（1037）、`service.mjs` 853（915）、`api.mjs` 69（71）。引用行数时以实测为准。
+- **死导入数量：`api.mjs` 实际 15 条（计划写 12），`client.mjs` 实际 1 条（计划写 3）。**
+

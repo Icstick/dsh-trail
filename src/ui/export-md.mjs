@@ -55,11 +55,24 @@ export function extractSessionExportData(state, { sessionId, includeTools = fals
       entries.push({ kind: 'tool_call', seq, time, name, arguments: args })
       continue
     }
-    if (withTools && event.type === 'tool/error') {
-      const msg = cleanInline(event.data?.error ?? event.data?.message ?? '')
-      if (msg) {
-        counts.toolErrors += 1
-        entries.push({ kind: 'tool_error', seq, time, error: msg })
+    if (withTools && (event.type === 'tool/error' || event.type === 'tool/result')) {
+      // A failed tool reports through tool/result with isError set (sometimes on
+      // data, sometimes on data.message); only tool/error was being captured, so
+      // the export showed a call that produced no result and no reason.
+      const failed = event.type === 'tool/error'
+        || Boolean(event.data?.isError)
+        || Boolean(event.data?.failed)
+        || Boolean(event.data?.message?.isError)
+      if (failed) {
+        const raw = event.data?.error
+          ?? event.data?.message?.error
+          ?? event.data?.message?.text
+          ?? (typeof event.data?.message === 'string' ? event.data.message : '')
+        const msg = cleanInline(raw ?? '')
+        if (msg) {
+          counts.toolErrors += 1
+          entries.push({ kind: 'tool_error', seq, time, error: msg })
+        }
       }
     }
   }
