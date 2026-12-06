@@ -695,6 +695,12 @@ async function main() {
           throw new Error('serve 已在运行 (pid ' + current.pid + ')')
         }
         const args = ['serve', '--recent', String(recent), '--cache-dir', CACHE_ROOT]
+        // The daemon is its own process: without the current --config / --host /
+        // --cookie-file it would start on the defaults and follow another Host.
+        args.push('--config', CONFIG_PATH)
+        if (hostName !== undefined) args.push('--host', hostName)
+        const cookieFile = flag('--cookie-file')
+        if (cookieFile) args.push('--cookie-file', cookieFile)
         const childPid = await spawnDetachedServe({
           argv: args,
           cacheRoot: CACHE_ROOT,
@@ -784,7 +790,7 @@ async function main() {
       else if (command === 'tail') await cli.tail(rest, { json: hasFlag('--json') })
       else if (command === 'copy') await cli.copy(rest)
       else if (command === 'export') {
-        await cli.exportSession(rest, { out: flag('--out'), includeTools: hasFlag('--tools') })
+        await cli.exportSession(rest, { out: flag('--out'), includeTools: hasFlag('--tools'), format: flag('--format') })
       } else if (command === 'send') {
         await cli.send(rest, { steer: hasFlag('--steer'), json: hasFlag('--json') })
       } else if (command === 'open') {

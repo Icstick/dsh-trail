@@ -285,6 +285,62 @@ test('saveUserPreferences persists preferences safely while preserving [[hosts]]
   assert.equal(secondLoaded.hosts[0].name, 'prod')
 })
 
+test('saveUserPreferences keeps every details.*, treats [theme] as a table, and never leaves a temp file', async () => {
+  const dir = sandbox()
+  const cfgPath = path.join(dir, 'config.toml')
+  const configMod = await load()
+
+  fs.writeFileSync(cfgPath, [
+    'base = "http://127.0.0.1:3080"',
+    '',
+    '[theme]',
+    'preset = "midnight"',
+    'user = "36"',
+    '',
+    '[details]',
+    'system = "collapsed"',
+    '',
+    '[[hosts]]',
+    'name = "local"',
+    'base = "http://127.0.0.1:3080"',
+  ].join('\n'))
+
+  configMod.saveUserPreferences({
+    theme: { preset: 'nord-mist', user: '1;36', accent: '96' },
+    details: { system: 'full', toolCall: 'full', approval: 'hidden' },
+  }, cfgPath)
+
+  const raw = fs.readFileSync(cfgPath, 'utf8')
+  assert.match(raw, /^\[theme\]$/m)
+  assert.equal(/^theme\s*=/m.test(raw), false, 'the [theme] table must not be flattened: ' + raw)
+  const loaded = configMod.loadConfig(cfgPath)
+  assert.equal(loaded.theme.preset, 'nord-mist')
+  assert.equal(loaded.theme.user, '1;36')
+  assert.equal(loaded.theme.accent, '96')
+  assert.equal(loaded.details.system, 'full')
+  assert.equal(loaded.details.toolCall, 'full')
+  assert.equal(loaded.details.approval, 'hidden')
+  assert.equal(loaded.hosts.length, 1)
+  assert.deepEqual(
+    fs.readdirSync(dir).filter(name => name.endsWith('.tmp')),
+    [],
+    'the temp file is renamed away, never left behind',
+  )
+
+  // A preset picked from the menu keeps the table's role overrides.
+  configMod.saveUserPreferences({ theme: 'paper-light' }, cfgPath)
+  const afterPreset = configMod.loadConfig(cfgPath)
+  assert.equal(afterPreset.theme.preset, 'paper-light')
+  assert.equal(afterPreset.theme.user, '1;36')
+
+  // From sampleConfig the commented [details] template becomes a real table.
+  const fresh = path.join(dir, 'fresh.toml')
+  configMod.saveUserPreferences({ details: { job: 'full', subagent: 'inline' } }, fresh)
+  const freshLoaded = configMod.loadConfig(fresh)
+  assert.equal(freshLoaded.details.job, 'full')
+  assert.equal(freshLoaded.details.subagent, 'inline')
+})
+
 test('appearance normalizers, non-throwing fallbacks, sampleConfig, and round-trip persistence work', async () => {
   const dir = sandbox()
   const configMod = await load()

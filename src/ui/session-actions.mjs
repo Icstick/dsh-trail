@@ -109,6 +109,7 @@ export function createActions(ctx) {
       syntaxHighlight: ctx.syntaxHighlight,
       codeBlockPrefix: ctx.codeBlockPrefix,
       sessionId: targetSessionPane?.sessionId,
+      paneIndex: ctx.focus,
       workspaces, keymap, jumpToSeq, jumpSearch,
       // Commands that produce a Session (fork) open it in the pane they came from.
       openInPane: nextId => openInPane(targetSessionPane)(nextId),
@@ -143,6 +144,7 @@ export function createActions(ctx) {
       getMascotMode: ctx.getMascotMode,
       setMascotMode: ctx.setMascotMode,
       copy: ctx.copy,
+      stream: ctx.stream,
       osc52Available: ctx.osc52Available,
       clipboardWrite: ctx.clipboardWrite,
       clipboardExec: ctx.clipboardExec,

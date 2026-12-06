@@ -65,7 +65,7 @@ export const home = async ({
     syntaxHighlight: true,
     codeBlockPrefix: true,
     sidepanelWorkState: true,
-    outerBorder: false,
+    outerBorder: true,
     asciiArt: true,
     bellOnPending: true,
     bellOnTurnEnd: false,

@@ -259,3 +259,55 @@ test('an edit that stayed in its own session is still sent', async () => {
   })
 })
 
+test('a slash command note carries the focused pane index in a split', async () => {
+  const ui = { input: '/theme bogus', cursor: 12, completions: [], completionIndex: 0, steer: false }
+  const extra = { note: '', running: false, queueSize: 0 }
+  const toasts = []
+  const panes = [
+    { sessionId: 's-0', extra, refreshQueue: async () => {} },
+    { sessionId: 's-1', extra, refreshQueue: async () => {} },
+  ]
+  const actions = createActions({
+    rpc: async () => ({}),
+    ui,
+    panes,
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    toast: { show: (text, opts) => toasts.push({ text, opts }) },
+    noteTimer: () => {}, redraw: () => {}, restore: () => {}, openInPane: () => () => {},
+    get focus() { return 1 },
+    get state() { return {} },
+    get extra() { return panes[1].extra },
+  })
+  await actions.submit()
+  assert.match(toasts.at(-1).text, /未知主题/)
+  assert.equal(toasts.at(-1).opts.paneIndex, 1, 'the toast lands on the focused pane, not the first one')
+})
+
+test('/copy writes the OSC52 sequence to the injected stream', async () => {
+  const chunks = []
+  const stream = { isTTY: true, write: chunk => { chunks.push(String(chunk)); return true } }
+  const ui = { input: '/copy', cursor: 5, completions: [], completionIndex: 0, steer: false }
+  const extra = { note: '', running: false, queueSize: 0 }
+  const state = {
+    events: [{
+      seq: 1,
+      type: 'user/message',
+      time: 1,
+      data: { role: 'user', content: [{ type: 'text', text: '复制这段文字' }] },
+    }],
+  }
+  const actions = createActions({
+    rpc: async () => ({}),
+    ui,
+    panes: [{ sessionId: 'session-1', extra, refreshQueue: async () => {} }],
+    details: { get: () => 'line', set: () => null, describe: () => '' },
+    noteTimer: () => {}, redraw: () => {}, restore: () => {}, openInPane: () => () => {},
+    stream,
+    osc52Available: true,
+    get focus() { return 0 },
+    get state() { return state },
+    get extra() { return extra },
+  })
+  await actions.submit()
+  assert.ok(chunks.join('').includes('\u001b]52;'), 'the view stream receives the copy, not process.stdout')
+})

@@ -1,4 +1,5 @@
 // ~/.dsh-trail/config.toml: named Hosts, optional SSH tunnels, UI defaults.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -501,6 +502,49 @@ function formatTomlValue(value) {
   return null
 }
 
+/** The active [name] table's header and the line where the next table starts. */
+function findSectionRange(lines, name) {
+  const headerRe = new RegExp('^\\s*\\[\\s*' + name + '\\s*\\]\\s*(?:#.*)?$')
+  const headerIdx = lines.findIndex(line => headerRe.test(line))
+  if (headerIdx === -1) return null
+  let end = lines.length
+  for (let i = headerIdx + 1; i < lines.length; i += 1) {
+    if (/^\s*\[/.test(lines[i])) { end = i; break }
+  }
+  return { headerIdx, end }
+}
+
+/** Make sure an active [name] table exists, uncommenting the template when present. */
+function ensureSection(lines, name) {
+  if (findSectionRange(lines, name)) return
+  const commentedRe = new RegExp('^\\s*#\\s*\\[\\s*' + name + '\\s*\\]')
+  const commentedIdx = lines.findIndex(line => commentedRe.test(line))
+  if (commentedIdx !== -1) {
+    lines[commentedIdx] = '[' + name + ']'
+    return
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop()
+  lines.push('', '[' + name + ']')
+}
+
+/** Replace key = ... inside [name], reusing its commented template line, or insert it. */
+function setSectionEntry(lines, name, key, assignment) {
+  const range = findSectionRange(lines, name)
+  if (!range) return false
+  const activeRe = new RegExp('^\\s*' + key + '\\s*=')
+  const commentedRe = new RegExp('^\\s*#\\s*' + key + '\\s*=')
+  for (let i = range.headerIdx + 1; i < range.end; i += 1) {
+    if (activeRe.test(lines[i])) { lines[i] = assignment; return true }
+  }
+  for (let i = range.headerIdx + 1; i < range.end; i += 1) {
+    if (commentedRe.test(lines[i])) { lines[i] = assignment; return true }
+  }
+  let insertAt = range.end
+  while (insertAt > range.headerIdx + 1 && lines[insertAt - 1].trim() === '') insertAt -= 1
+  lines.splice(insertAt, 0, assignment)
+  return true
+}
+
 /**
  * Persist user UI preferences into config.toml without clobbering [[hosts]] or comments.
  * Validates the resulting TOML via parseConfigText() before writing to disk.
@@ -514,13 +558,17 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
   let firstSectionIdx = lines.findIndex(line => /^\s*\[/.test(line))
   if (firstSectionIdx === -1) firstSectionIdx = lines.length
 
+  // TOML cannot carry both `theme = "..."` and a [theme] table: the table wins.
+  const themeValue = Object.hasOwn(prefs, 'theme') ? prefs.theme : undefined
+  const themeTable = findSectionRange(lines, 'theme') !== null
+  const themeInTable = themeTable || isPlainObject(themeValue)
+
   const pendingRootInserts = []
   for (const key of PREF_KEYS) {
     if (!Object.hasOwn(prefs, key)) continue
+    if (key === 'theme' && themeInTable) continue
     let val = prefs[key]
-    if (key === 'theme' && val && typeof val === 'object') {
-      val = val.preset ?? val.name
-    } else if (key === 'statusBarLayout') {
+    if (key === 'statusBarLayout') {
       val = normalizeStatusBarLayout(val)
     } else if (key === 'processStyle') {
       val = normalizeProcessStyle(val)
@@ -558,42 +606,44 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
     lines.splice(insertAt, 0, ...pendingRootInserts)
   }
 
-  const sysLevel = prefs?.details?.system
-  if (typeof sysLevel === 'string' && LEVELS.system.includes(sysLevel)) {
-    const sysLine = `system = ${JSON.stringify(sysLevel)}`
-    const activeHeaderIdx = lines.findIndex(line => /^\s*\[details\]\s*(?:#.*)?$/.test(line))
-    if (activeHeaderIdx !== -1) {
-      let sectionEnd = lines.length
-      for (let i = activeHeaderIdx + 1; i < lines.length; i += 1) {
-        if (/^\s*\[/.test(lines[i])) { sectionEnd = i; break }
+  if (themeInTable) {
+    if (!themeTable) ensureSection(lines, 'theme')
+    const themeEntries = []
+    if (isPlainObject(themeValue)) {
+      for (const key of ['preset', 'name']) {
+        if (typeof themeValue[key] === 'string' && themeValue[key] !== '') themeEntries.push([key, themeValue[key]])
       }
-      let replaced = false
-      for (let i = activeHeaderIdx + 1; i < sectionEnd; i += 1) {
-        if (/^\s*(?:#\s*)?system\s*=/.test(lines[i])) {
-          lines[i] = sysLine
-          replaced = true
-          break
-        }
+      for (const role of SEMANTIC_ROLES) {
+        if (typeof themeValue[role] === 'string') themeEntries.push([role, themeValue[role]])
       }
-      if (!replaced) lines.splice(activeHeaderIdx + 1, 0, sysLine)
-    } else {
-      const commentedHeaderIdx = lines.findIndex(line => /^\s*#\s*\[details\]/.test(line))
-      if (commentedHeaderIdx !== -1) {
-        lines[commentedHeaderIdx] = '[details]'
-        let replaced = false
-        for (let i = commentedHeaderIdx + 1; i < lines.length; i += 1) {
-          if (/^\s*\[/.test(lines[i])) break
-          if (/^\s*#\s*system\s*=/.test(lines[i])) {
-            lines[i] = sysLine
-            replaced = true
-            break
-          }
-        }
-        if (!replaced) lines.splice(commentedHeaderIdx + 1, 0, sysLine)
-      } else {
-        while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop()
-        lines.push('', '[details]', sysLine)
-      }
+    } else if (typeof themeValue === 'string' && themeValue !== '') {
+      // A preset chosen from the menu keeps the table's role overrides.
+      themeEntries.push(['preset', themeValue])
+    }
+    for (const [key, value] of themeEntries) {
+      setSectionEntry(lines, 'theme', key, key + ' = ' + JSON.stringify(value))
+    }
+    // A flat root assignment left behind would be the same key twice.
+    let rootEnd = lines.findIndex(line => /^\s*\[/.test(line))
+    if (rootEnd === -1) rootEnd = lines.length
+    for (let i = 0; i < rootEnd; i += 1) {
+      if (/^\s*theme\s*=/.test(lines[i])) lines[i] = '# ' + lines[i]
+    }
+  }
+
+  const detailEntries = []
+  if (isPlainObject(prefs.details)) {
+    for (const category of CATEGORIES) {
+      if (!Object.hasOwn(prefs.details, category)) continue
+      const level = prefs.details[category]
+      if (!LEVELS[category].includes(level)) continue
+      detailEntries.push([category, category + ' = ' + JSON.stringify(level)])
+    }
+  }
+  if (detailEntries.length > 0) {
+    ensureSection(lines, 'details')
+    for (const [category, assignment] of detailEntries) {
+      setSectionEntry(lines, 'details', category, assignment)
     }
   }
 
@@ -605,9 +655,18 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
   if (process.platform !== 'win32') {
     try { fs.chmodSync(dir, 0o700) } catch {}
   }
-  fs.writeFileSync(filePath, nextText, { encoding: 'utf8', mode: 0o600 })
-  if (process.platform !== 'win32') {
-    try { fs.chmodSync(filePath, 0o600) } catch {}
+  // Write beside the target and rename over it: a crash or a failed write leaves
+  // the old config intact and never exposes a half-written file.
+  const tmpPath = filePath + '.' + process.pid + '.' + crypto.randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(tmpPath, nextText, { encoding: 'utf8', mode: 0o600 })
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(tmpPath, 0o600) } catch {}
+    }
+    fs.renameSync(tmpPath, filePath)
+  } catch (error) {
+    try { fs.unlinkSync(tmpPath) } catch {}
+    throw error
   }
   return filePath
 }

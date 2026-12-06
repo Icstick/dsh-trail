@@ -14,6 +14,7 @@ export const VALUE_FLAGS = new Set([
   '--recent',
   '--session',
   '--out',
+  '--format',
 ])
 
 export const BOOLEAN_FLAGS = new Set([
@@ -126,7 +127,8 @@ export function formatUsage(version, baseDisplay) {
     '  dsh-trail list [--all] [--json]                 列出会话（--all 含子代理）',
     '  dsh-trail tail <id> [n] [--json]                持续输出会话流',
     '  dsh-trail copy <id> [seq]                       输出单条消息',
-    '  dsh-trail export <id> [--out <file>] [--tools]  导出 Markdown',
+    '  dsh-trail export <id> [--out <file>] [--format md|html|json] [--tools]',
+    '                                                  导出会话（默认按文件扩展名）',
     '  dsh-trail send <id> <msg> [--steer] [--json]    发送消息',
     '  dsh-trail serve --session <id>...               后台缓存（支持 --recent <n>）',
     '  dsh-trail serve --detach|--status|--stop        管理后台缓存',
@@ -148,6 +150,7 @@ export function formatUsage(version, baseDisplay) {
     '  --cache-dir <path>       指定缓存目录（默认 ~/.dsh-trail/cache）',
     '  --max-messages <n>       serve 初始窗口消息数（默认 50）',
     '  --recent <n>             serve 跟随最近 n 个会话',
+    '  --format <md|html|json>  export 输出格式（默认按 --out 扩展名）',
     '  -v, --version            版本号',
     '  -h, --help               帮助',
     '',

@@ -19,7 +19,7 @@ import { createTheme } from '../src/ui/theme.mjs'
 import { runViewCommand } from '../src/ui/cmd-view.mjs'
 import { stripAnsi } from '../src/ui/width.mjs'
 
-const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit } = {}) => {
+const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit, toast } = {}) => {
   const input = new EventEmitter()
   input.setEncoding = () => {}
   input.resume = () => {}
@@ -51,7 +51,7 @@ const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit } = {})
   const details = createDetails({})
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => { calls.redraw += 1 } })
   const detach = attachKeys({
-    layout, ui, keymap, layers, details, bottom, config: {},
+    layout, ui, keymap, layers, details, bottom, config: {}, toast,
     refreshCompletions: () => { calls.refresh += 1; refreshCompletions?.() },
     redraw: () => { calls.redraw += 1 }, requestRedraw: () => { calls.redraw += 1 },
     noteTimer: () => {}, restore: () => { calls.restore += 1 },
@@ -537,6 +537,20 @@ test('regression BUG-A2: Ctrl+B x clears ui.anchor and ui.selectedCodeBlock when
   assert.equal(layout.split, false)
   assert.equal(ui.anchor, null)
   assert.equal(ui.selectedCodeBlock, null)
+  detach()
+})
+
+test('Ctrl+B x drops the borrowed composer and the closed pane toast', () => {
+  const cleared = []
+  const { input, ui, layout, detach } = harness({
+    panes: 2,
+    toast: { show() {}, clearForPane: index => cleared.push(index) },
+  })
+  ui.editing = { itemId: 'item-7', sessionId: 'session-0' }
+  input.emit('data', '\u0002x')
+  assert.equal(layout.panes.length, 1)
+  assert.equal(ui.editing, null, 'the composer no longer belongs to a queue item')
+  assert.deepEqual(cleared, [0], 'the toast pinned to the closed pane is cleared')
   detach()
 })
 

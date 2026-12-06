@@ -122,7 +122,9 @@ test('home renders honest connected, auth_failed, and disconnected attachment st
   ]
 
   for (const c of cases) {
-    const { stdin, stdout, screen, frames } = makeTty(80, 24)
+    // 100 columns: outerBorder is on by default now, and the 80-column frame clips
+    // the "401" out of the banner this test is about.
+    const { stdin, stdout, screen, frames } = makeTty(100, 24)
     const run = home({
       rpc: async () => ({}),
       open: async () => {},

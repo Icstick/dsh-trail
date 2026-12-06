@@ -146,9 +146,11 @@ export function attachKeys(ctx, input = process.stdin) {
           if (layout.panes.length <= 1) {
             showNote('只剩一格了', 'warn')
           } else {
-            const [closed] = layout.panes.splice(layout.focus, 1)
+            const closedIndex = layout.focus
+            const [closed] = layout.panes.splice(closedIndex, 1)
             closed.stop?.()
-            layout.focus = Math.min(layout.focus, layout.panes.length - 1)
+            toast?.clearForPane?.(closedIndex)
+            layout.focus = Math.min(closedIndex, layout.panes.length - 1)
             const isSession = p => Boolean(p) && (!p.kind || p.kind === 'session')
             const sp = typeof layout.activeSessionPane === 'function'
               ? layout.activeSessionPane()
@@ -166,6 +168,8 @@ export function attachKeys(ctx, input = process.stdin) {
               ui.selectedCodeBlock = null
               stateFlags.needsCompletionRefresh = true
             }
+            // The composer may have been borrowed from the pane that just went away.
+            ui.editing = null
             if (ui.search && sp?.sessionId !== ui.search.sessionId) {
               ui.search = null
             }

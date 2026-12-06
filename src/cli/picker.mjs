@@ -27,7 +27,7 @@ export const picker = async ({
   artPack = 'default',
   contrast = 1.0,
   colorMode,
-  outerBorder = false,
+  outerBorder = true,
   cwd = () => process.cwd(),
   env = process.env,
 }) => {
@@ -306,8 +306,7 @@ export const picker = async ({
             continue
           }
           if (key === '\t') {
-            if (hiddenSubagents > 0 || showSubagents) toggleSubagents()
-            else cycleMode()
+            cycleMode()
             continue
           }
           if (key === 'q' && filter === '') {

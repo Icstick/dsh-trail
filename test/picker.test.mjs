@@ -136,7 +136,7 @@ test('picker forwards authority to readWorkspaces, hides archived, and sanitizes
   assert.deepEqual(outcome, { quit: true })
 })
 
-test('picker hides subagent Sessions by default, names the count, and Tab toggles them', async () => {
+test('picker hides subagent Sessions by default, names the count, and Ctrl+A toggles them', async () => {
   const { stdin, stdout, screen, frames } = makeTty(100, 24)
   const cwd = 'D:\\work\\projects\\dsh-trail\\src'
   const realItem = {
@@ -177,16 +177,26 @@ test('picker hides subagent Sessions by default, names the count, and Tab toggle
   assert.ok(plain().includes('第 1/1 项'), plain())
   stdin.emit('data', '\u001b')
 
-  // Tab brings the subagent Sessions back and says the filter is off.
-  stdin.emit('data', '\t')
+  // Ctrl+A brings the subagent Sessions back and says the filter is off.
+  stdin.emit('data', '\u0001')
   assert.ok(plain().includes('第 1/2 项'), plain())
   assert.ok(plain().includes('子代理任务'), plain())
   assert.ok(plain().includes('子代理:全部'), plain())
 
-  // Tab again hides them.
-  stdin.emit('data', '\t')
+  // Ctrl+A again hides them.
+  stdin.emit('data', '\u0001')
   assert.ok(plain().includes('第 1/1 项'), plain())
   assert.equal(plain().includes('子代理任务'), false)
+
+  // Tab is only the filter cycle: it never flips the subagent switch, even
+  // while subagent Sessions are hidden.
+  stdin.emit('data', '\t')
+  assert.match(plain(), /\[运行中\]/, plain())
+  assert.equal(plain().includes('子代理:全部'), false)
+  stdin.emit('data', '\t')
+  assert.match(plain(), /\[当前目录\]/, plain())
+  stdin.emit('data', '\t')
+  assert.match(plain(), /\[全部\] 第 1\/1 项/, plain())
 
   stdin.emit('data', 'q')
   assert.deepEqual(await run, { quit: true })
