@@ -73,20 +73,36 @@ ShowUninstDetails show
 !macro ReadUserPathRaw
   StrCpy $R5 ""
   StrCpy $R6 -1
-  StrCpy $R2 0
+  StrCpy $R2 0                  ; lpcbData in bytes, filled by the probe
   StrCpy $R1 0                  ; so an lpType nobody filled cannot pass for REG_SZ
-  StrCpy $9 "Path"
+  StrCpy $R3 -1                 ; RegQueryValueExW result
+  StrCpy $R7 0                  ; hKey for HKCU\Environment
+  StrCpy $R8 -1                 ; RegOpenKeyExW result
+  StrCpy $9 "Environment"
+  StrCpy $0 "Path"
+  ; HKEY_CURRENT_USER is 0x80000001, which no 32-bit signed literal can spell,
+  ; so it is built with two IntOp steps into $R0.
   IntOp $R0 2147483647 + 1
   IntOp $R0 $R0 + 1
-  System::Call 'ADVAPI32::RegQueryValueExW(pr0, t r9, p0, *i.r1, p0, *i0r2)i.r3'
-  ; 234 = ERROR_MORE_DATA: NULL data buffer, so this is a type and size probe.
-  ; 2 = ERROR_FILE_NOT_FOUND: there is no Path value yet.
-  ${If} $R3 == 0
-  ${OrIf} $R3 == 234
-    StrCpy $R6 $R1
-  ${ElseIf} $R3 == 2
-    StrCpy $R6 0
+  ; The value lives under HKCU\Environment, not at the HKCU root: querying
+  ; "Path" against the root returns ERROR_FILE_NOT_FOUND every time and the
+  ; type probe below would never establish anything. Open the subkey first.
+  ; KEY_READ (0x20019) is enough for a query.
+  System::Call 'ADVAPI32::RegOpenKeyExW(p $R0, t $9, i 0, i 0x20019, *p .R7) i .R8'
+  ${If} $R8 == 0
+  ${AndIf} $R7 != 0
+    ; NULL data buffer: this is a type and size probe.
+    System::Call 'ADVAPI32::RegQueryValueExW(p $R7, t $0, p 0, *i .R1, p 0, *i .R2) i .R3'
+    System::Call 'ADVAPI32::RegCloseKey(p $R7) i .R8'
+    ; 234 = ERROR_MORE_DATA, 2 = ERROR_FILE_NOT_FOUND (no Path value yet).
+    ${If} $R3 == 0
+    ${OrIf} $R3 == 234
+      StrCpy $R6 $R1
+    ${ElseIf} $R3 == 2
+      StrCpy $R6 0
+    ${EndIf}
   ${EndIf}
+  StrCpy $R7 0
   ReadRegStr $R5 HKCU "Environment" "Path"
   ; "no value" and "empty value" have to agree; when they do not, the type was
   ; not established and PATH must not be rewritten.
@@ -99,7 +115,12 @@ ShowUninstDetails show
 Function AddToUserPath
   !insertmacro ReadUserPathRaw
   StrCpy $7 "$R5"                    ; original text, for PrevPath and rollback
-  ${StrStr} $R7 "$7" "$INSTDIR"
+  ; Whole-segment match only. A plain substring test also matches
+  ; "...\dsh-trail-old", so a user with a look-alike folder would be told the
+  ; entry is already there while the real one is missing.
+  StrCpy $1 ";$7;"
+  StrCpy $2 ";$INSTDIR;"
+  ${StrStr} $R7 "$1" "$2"
   ${IfNot} $R7 == ""
     DetailPrint "PATH already contains $INSTDIR"
     Return
