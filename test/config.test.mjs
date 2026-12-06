@@ -341,6 +341,55 @@ test('saveUserPreferences keeps every details.*, treats [theme] as a table, and 
   assert.equal(freshLoaded.details.subagent, 'inline')
 })
 
+test('an inline theme table is normalised to a [theme] heading instead of colliding with it', async () => {
+  const dir = sandbox()
+  const cfgPath = path.join(dir, 'config.toml')
+  const configMod = await load()
+
+  fs.writeFileSync(cfgPath, [
+    'base = "http://127.0.0.1:3080"',
+    'theme = { preset = "dark", user = "1;36" }',
+    'processStyle = 1',
+  ].join('\n'))
+
+  // Saving something unrelated still has to leave a parseable file: writing the
+  // root key or a [theme] heading beside that inline table is a duplicate key.
+  configMod.saveUserPreferences({ processStyle: 3 }, cfgPath)
+  const raw = fs.readFileSync(cfgPath, 'utf8')
+  assert.equal(/^theme\s*=\s*\{/m.test(raw), false, 'the inline table must be gone: ' + raw)
+  assert.match(raw, /^\[theme\]$/m)
+  const loaded = configMod.loadConfig(cfgPath)
+  assert.equal(loaded.theme.preset, 'dark', 'the preset from the inline table survives')
+  assert.equal(loaded.theme.user, '1;36', 'role overrides survive')
+  assert.equal(loaded.processStyle, 3)
+
+  // Choosing a preset from the menu updates the preset and keeps the roles.
+  configMod.saveUserPreferences({ theme: 'paper-light' }, cfgPath)
+  const afterPreset = configMod.loadConfig(cfgPath)
+  assert.equal(afterPreset.theme.preset, 'paper-light')
+  assert.equal(afterPreset.theme.user, '1;36')
+})
+
+test('a multi-line inline theme table is refused with an actionable message', async () => {
+  const dir = sandbox()
+  const cfgPath = path.join(dir, 'config.toml')
+  const configMod = await load()
+
+  fs.writeFileSync(cfgPath, [
+    'base = "http://127.0.0.1:3080"',
+    'theme = {',
+    '  preset = "dark",',
+    '}',
+  ].join('\n'))
+
+  // Rewriting a table that spans lines needs a real parser; say so rather than
+  // failing later with a duplicate-key error the user cannot act on.
+  assert.throws(
+    () => configMod.saveUserPreferences({ theme: 'light' }, cfgPath),
+    /spans several lines/,
+  )
+})
+
 test('appearance normalizers, non-throwing fallbacks, sampleConfig, and round-trip persistence work', async () => {
   const dir = sandbox()
   const configMod = await load()

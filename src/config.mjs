@@ -514,6 +514,30 @@ function findSectionRange(lines, name) {
   return { headerIdx, end }
 }
 
+/** Index of a root-level `theme = { ... }` inline table, or -1. A commented line is not one. */
+function findRootInlineTheme(lines) {
+  const stop = lines.findIndex(line => /^\s*\[/.test(line))
+  const end = stop === -1 ? lines.length : stop
+  for (let i = 0; i < end; i += 1) {
+    if (/^\s*theme\s*=\s*\{/.test(lines[i])) return i
+  }
+  return -1
+}
+
+/**
+ * Read `{ preset = "dark", user = "1;36" }` off one line. Returns null for a table
+ * that spans lines -- rewriting one of those from here would need a real parser.
+ */
+function parseInlineTheme(line) {
+  const open = line.indexOf('{')
+  const close = line.lastIndexOf('}')
+  if (open === -1 || close < open) return null
+  const body = line.slice(open + 1, close)
+  const out = {}
+  for (const match of body.matchAll(/([A-Za-z_][\w-]*)\s*=\s*"([^"]*)"/gu)) out[match[1]] = match[2]
+  return Object.keys(out).length > 0 ? out : null
+}
+
 /** Make sure an active [name] table exists, uncommenting the template when present. */
 function ensureSection(lines, name) {
   if (findSectionRange(lines, name)) return
@@ -555,13 +579,37 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
     : sampleConfig()
 
   const lines = existing.split(/\r?\n/)
+
+  // A root-level inline table is a theme table as far as TOML is concerned: writing
+  // either a flat `theme` key or a [theme] heading beside it is a duplicate key and
+  // the whole save fails. Normalise it into heading form before anything else looks
+  // at the file.
+  const inlineIdx = findRootInlineTheme(lines)
+  let inlineTheme = null
+  let inlineUnparsed = false
+  if (inlineIdx !== -1) {
+    const parsed = parseInlineTheme(lines[inlineIdx])
+    if (parsed) {
+      inlineTheme = parsed
+      lines.splice(inlineIdx, 1)
+    } else {
+      // Built from an earlier line and closed on a later one. Rewriting it without a
+      // real TOML parser is not worth it; say so instead of failing later with a
+      // duplicate-key error the user cannot act on.
+      inlineUnparsed = true
+    }
+  }
+  const inlineRoles = inlineTheme
+    ? Object.fromEntries(Object.entries(inlineTheme).filter(([key]) => key !== 'preset' && key !== 'name'))
+    : null
+
   let firstSectionIdx = lines.findIndex(line => /^\s*\[/.test(line))
   if (firstSectionIdx === -1) firstSectionIdx = lines.length
 
   // TOML cannot carry both `theme = "..."` and a [theme] table: the table wins.
-  const themeValue = Object.hasOwn(prefs, 'theme') ? prefs.theme : undefined
+  const themeValue = Object.hasOwn(prefs, 'theme') ? prefs.theme : (inlineTheme ?? undefined)
   const themeTable = findSectionRange(lines, 'theme') !== null
-  const themeInTable = themeTable || isPlainObject(themeValue)
+  const themeInTable = themeTable || isPlainObject(themeValue) || inlineTheme !== null || inlineUnparsed
 
   const pendingRootInserts = []
   for (const key of PREF_KEYS) {
@@ -607,18 +655,28 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
   }
 
   if (themeInTable) {
+    if (inlineUnparsed) {
+      throw new Error('config: theme = { ... } spans several lines; rewrite it as a [theme] table before saving preferences')
+    }
     if (!themeTable) ensureSection(lines, 'theme')
-    const themeEntries = []
+    const themeEntries = new Map()
+    // Role overrides are not part of what the caller chose; they came from the file
+    // (an inline table or an existing [theme] heading) and survive either form.
+    if (inlineRoles) {
+      for (const role of SEMANTIC_ROLES) {
+        if (typeof inlineRoles[role] === 'string') themeEntries.set(role, inlineRoles[role])
+      }
+    }
     if (isPlainObject(themeValue)) {
       for (const key of ['preset', 'name']) {
-        if (typeof themeValue[key] === 'string' && themeValue[key] !== '') themeEntries.push([key, themeValue[key]])
+        if (typeof themeValue[key] === 'string' && themeValue[key] !== '') themeEntries.set(key, themeValue[key])
       }
       for (const role of SEMANTIC_ROLES) {
-        if (typeof themeValue[role] === 'string') themeEntries.push([role, themeValue[role]])
+        if (typeof themeValue[role] === 'string') themeEntries.set(role, themeValue[role])
       }
     } else if (typeof themeValue === 'string' && themeValue !== '') {
       // A preset chosen from the menu keeps the table's role overrides.
-      themeEntries.push(['preset', themeValue])
+      themeEntries.set('preset', themeValue)
     }
     for (const [key, value] of themeEntries) {
       setSectionEntry(lines, 'theme', key, key + ' = ' + JSON.stringify(value))
