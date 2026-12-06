@@ -11,6 +11,7 @@ import process from 'node:process'
 import { homeDir, credentialsFile } from './connect/credentials.mjs'
 import { createConnectionManager } from './connect/attach.mjs'
 import { isLoopbackHost } from './connect/rpc.mjs'
+import { releaseTunnels } from './connect/tunnel.mjs'
 import { createClient } from './api.mjs'
 import { loadConfig, resolveHost, cookiePathFor, CONFIG_FILE, CACHE_DIR, sampleConfig, saveUserPreferences } from './config.mjs'
 import { parseArgs, formatUsage, KNOWN_COMMANDS } from './cli/args.mjs'
@@ -561,7 +562,22 @@ async function main() {
       }
 
       if (hasFlag('--detach')) {
-        const childArgv = rawArgv.filter(value => value !== '--detach')
+        // The child builds its own tunnel. If we keep ours while it starts, ssh still
+        // holds ssh_local_port and the child's tunnel dies as occupied, so drop ours
+        // and wait for the ssh process to actually go before spawning.
+        conn.cleanup()
+        await releaseTunnels()
+        const childArgv = []
+        for (let i = 0; i < rawArgv.length; i += 1) {
+          const value = rawArgv[i]
+          if (value === '--detach') continue
+          if (value === '--session' || value === '--recent') { i += 1; continue }
+          if (value.startsWith('--session=') || value.startsWith('--recent=')) continue
+          childArgv.push(value)
+        }
+        // Hand over the session list we already resolved (--recent included) instead
+        // of making the child ask the Host again through its own tunnel.
+        for (const id of ids) childArgv.push('--session', id)
         const childPid = await spawnDetachedServe({ argv: childArgv, cacheRoot: CACHE_ROOT })
         console.log('serve 已在后台起来，pid ' + childPid + '。')
         console.log('  dsh-trail serve --status 看它，--stop 停下。')

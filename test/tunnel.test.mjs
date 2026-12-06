@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import { EventEmitter } from 'node:events'
-import { createTunnel } from '../src/connect/tunnel.mjs'
+import { createTunnel, releaseTunnels } from '../src/connect/tunnel.mjs'
 
 function fakeChild() {
   const child = new EventEmitter()
@@ -119,4 +119,42 @@ test('UT-SEC-01: createTunnel fails fast on early ssh exit and cancels spawn if 
   resolvePortCheck(false)
   await assert.rejects(() => tunnel2.ready, /stopped before start/)
   assert.equal(spawnedAfterStop, false)
+})
+
+test('UT-SEC-01: tunnel.closed resolves only once the ssh process is gone (serve --detach port handover)', async () => {
+  const child = fakeChild()
+  const tunnel = createTunnel(
+    { ssh: 'my-box', localPort: 13080, remotePort: 3080 },
+    { portInUseImpl: async () => false, spawnImpl: () => child, waitForPortImpl: async () => {} },
+  )
+  await tunnel.ready
+
+  let closed = false
+  tunnel.closed.then(() => { closed = true })
+  tunnel.stop()
+  assert.deepEqual(child.kills, ['SIGTERM'])
+  // Signalling ssh is not releasing ssh_local_port: the port stays bound until the
+  // process is gone, which is exactly what a detached child would collide with.
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(closed, false)
+
+  child.emit('exit', 0)
+  await tunnel.closed
+  assert.equal(closed, true)
+})
+
+test('UT-SEC-01: releaseTunnels stops every open tunnel and stays bounded when ssh never exits', async () => {
+  const child = fakeChild()
+  const tunnel = createTunnel(
+    { ssh: 'my-box', localPort: 13081, remotePort: 3080 },
+    { portInUseImpl: async () => false, spawnImpl: () => child, waitForPortImpl: async () => {} },
+  )
+  await tunnel.ready
+
+  const startedAt = Date.now()
+  await releaseTunnels({ timeoutMs: 40 })
+  const elapsed = Date.now() - startedAt
+  assert.deepEqual(child.kills, ['SIGTERM'])
+  assert.ok(elapsed >= 30, 'releaseTunnels returned before waiting on the ssh exit (elapsed ' + elapsed + 'ms)')
+  assert.ok(elapsed < 2000, 'releaseTunnels hung on a wedged ssh (elapsed ' + elapsed + 'ms)')
 })

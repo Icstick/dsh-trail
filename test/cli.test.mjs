@@ -374,6 +374,30 @@ test('serve --detach spawns child with serve.log, serve.lock, nonce control endp
   }
 })
 
+// P0-4 regression: with an SSH host the parent's tunnel owns ssh_local_port, so a
+// detached child that opens its own tunnel failed 100% of the time. Reproducing that
+// end to end needs a real sshd, so this asserts the ordering in the source instead:
+// the parent's tunnel must be torn down and awaited before the child is spawned.
+test('serve --detach tears its own tunnel down before spawning the child', () => {
+  const source = fs.readFileSync(MAIN, 'utf8')
+  const start = source.indexOf("if (hasFlag('--detach')) {")
+  assert.ok(start > 0, 'detach branch not found in src/main.mjs')
+  const end = source.indexOf('const endpoint = controlEndpointFor(', start)
+  assert.ok(end > start, 'detach branch end not found in src/main.mjs')
+  const branch = source.slice(start, end)
+
+  const cleanupAt = branch.indexOf('conn.cleanup()')
+  const releaseAt = branch.indexOf('await releaseTunnels()')
+  const spawnAt = branch.indexOf('spawnDetachedServe(')
+  assert.ok(cleanupAt >= 0, 'detach branch must call conn.cleanup(): ' + branch)
+  assert.ok(releaseAt > cleanupAt, 'detach branch must await the tunnel teardown: ' + branch)
+  assert.ok(spawnAt > releaseAt, 'detach branch must release the port before spawning: ' + branch)
+
+  // The child inherits the resolved session list; re-deriving --recent through its
+  // own tunnel would put a second tunnel in the same startup.
+  assert.ok(branch.includes("childArgv.push('--session', id)"), 'child must inherit the resolved session ids: ' + branch)
+})
+
 test('--host=value syntax, --boot-timeout validation, and obsolete dsh-attach.mjs removal', () => {
   const dir = sandbox()
   const cFile = cookieFile(dir)

@@ -61,7 +61,7 @@ function waitForPort(port, timeoutMs, onFail, registerCancel) {
 
 /**
  * @param spec { ssh, localPort, remotePort }
- * @returns { stop(), ready: Promise<void>, describe(): string }
+ * @returns { stop(), ready: Promise<void>, closed: Promise<void>, describe(): string }
  */
 /** Is something already listening on this port? */
 function portInUse(port) {
@@ -74,6 +74,29 @@ function portInUse(port) {
 
 function isValidPort(port) {
   return Number.isInteger(port) && port >= 1 && port <= 65535
+}
+
+// Tunnels that have not finished tearing down. `serve --detach` has to hand its
+// local port over to the child process, so it needs to wait for the ssh exit
+// instead of only signalling it.
+const openTunnels = new Set()
+
+/**
+ * Stop every tunnel still open and resolve once their ssh processes are gone.
+ * Bounded: a wedged ssh must not hang the caller that is handing its port over.
+ */
+export async function releaseTunnels({ timeoutMs = 5000 } = {}) {
+  const tunnels = [...openTunnels]
+  for (const tunnel of tunnels) {
+    try { tunnel.stop() } catch {}
+  }
+  if (tunnels.length === 0) return
+  let timer = null
+  await Promise.race([
+    Promise.all(tunnels.map(tunnel => tunnel.closed)),
+    new Promise(resolve => { timer = setTimeout(resolve, timeoutMs) }),
+  ])
+  clearTimeout(timer)
 }
 
 export function createTunnel(
@@ -127,6 +150,12 @@ export function createTunnel(
   let killTimer = null
   let spawnFailure = null
   let cancelWait = null
+  let resolveClosed = null
+  const closed = new Promise(resolve => { resolveClosed = resolve })
+  const settleClosed = () => {
+    resolveClosed?.()
+    resolveClosed = null
+  }
 
   const stop = () => {
     stopped = true
@@ -145,6 +174,7 @@ export function createTunnel(
       }, killGraceMs)
       killTimer.unref?.()
     }
+    if (!child || exited) settleClosed()
   }
 
   const ready = (async () => {
@@ -165,6 +195,7 @@ export function createTunnel(
       if (error?.code === 'ENOENT') spawnFailure = '本机找不到 ssh 命令：装 OpenSSH 客户端，或用 --host 直连不需要隧道的 Host'
       else if (error?.code === 'EACCES') spawnFailure = 'ssh 没有执行权限'
       else spawnFailure = 'cannot start ssh: ' + (error?.message ?? error)
+      settleClosed()
       cancelWait?.()
     })
     child.on?.('exit', code => {
@@ -173,6 +204,7 @@ export function createTunnel(
         clearTimeout(killTimer)
         killTimer = null
       }
+      settleClosed()
       if (!spawnFailure) {
         const detail = stderr.trim().slice(0, 200) || 'no stderr'
         if (code === 255) spawnFailure = 'ssh 连接失败（主机不可达 / 认证失败 / 端口不通）：' + detail
@@ -194,12 +226,16 @@ export function createTunnel(
     }
   })()
 
-  return {
+  const handle = {
     ready,
+    closed,
     describe() {
       return 'ssh -N -L ' + spec.localPort + ':127.0.0.1:' + spec.remotePort + ' -- ' + spec.ssh
     },
     stop,
     get stderr() { return stderr },
   }
+  openTunnels.add(handle)
+  closed.then(() => { openTunnels.delete(handle) })
+  return handle
 }
