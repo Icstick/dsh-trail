@@ -201,20 +201,14 @@ test('wrapped rows are memoised per width and stay correct', () => {
 })
 
 test('two panes alternating widths re-wrap nothing (6000 lines, 20 swaps)', () => {
-  const { screen: fixed } = screenOf()
   const { screen: alternating } = screenOf()
   const lines = Array.from({ length: 6000 }, (_, i) => 'line ' + i + ' ' + 'x'.repeat(60))
   const frames = 40 // 20 swaps out and back
 
-  // Both sides start warm: the comparison is a redraw of a history that is
-  // already on screen, not the one-off fill that every first frame pays.
-  fixed.visibleWindow(lines, 99, 30, 0)
+  // Start warm: this measures a redraw of a history already on screen, not the
+  // one-off fill every first frame pays.
   alternating.visibleWindow(lines, 99, 30, 0)
   alternating.visibleWindow(lines, 100, 30, 0)
-
-  const fixedStart = performance.now()
-  for (let i = 0; i < frames; i += 1) fixed.visibleWindow(lines, 99, 30, 0)
-  const fixedMs = performance.now() - fixedStart
 
   const alternatingStart = performance.now()
   for (let i = 0; i < frames; i += 1) {
@@ -222,14 +216,26 @@ test('two panes alternating widths re-wrap nothing (6000 lines, 20 swaps)', () =
   }
   const alternatingMs = performance.now() - alternatingStart
 
-  // The ceiling is 12x, not 5x. On a fast box this ratio measures 0.65-1.1 because the
-  // alternating path does almost nothing extra, but the budget is really guarding against
-  // the old all-or-nothing clear, which cost ~185x. A darwin-x64 runner measured 5.18x on a
-  // CPU where the per-line work is slow enough that Map lookups dominate; 5x left no room
-  // there while adding nothing over 12x as a detector.
+  // The yardstick is the uncached path, not the single-width path. Comparing against
+  // single width assumed both cost the same; one darwin-x64 runner measured 5.18x and
+  // another run of the same test 15.0x, because two buckets over a 12 MB table are
+  // genuinely dearer than one over 6 MB on a slow CPU — the ratio said nothing about
+  // whether the cache worked. Clearing the memo every frame IS the failure this guards
+  // against, so measure that on the same machine and require the cached path to win by
+  // a wide margin. When the cache is broken this comparison degenerates to 1:1.
+  const { screen: flushed } = screenOf()
+  flushed.visibleWindow(lines, 99, 30, 0)
+  flushed.visibleWindow(lines, 100, 30, 0)
+  const flushedStart = performance.now()
+  for (let i = 0; i < frames; i += 1) {
+    flushed.memo.clear()
+    flushed.visibleWindow(lines, i % 2 === 0 ? 99 : 100, 30, 0)
+  }
+  const flushedMs = performance.now() - flushedStart
   assert.ok(
-    alternatingMs <= fixedMs * 12,
-    'alternating widths took ' + alternatingMs.toFixed(2) + 'ms, over 12x the single width ' + fixedMs.toFixed(2) + 'ms',
+    alternatingMs * 5 <= flushedMs,
+    'cached alternation took ' + alternatingMs.toFixed(2) + 'ms, under 5x faster than the uncached '
+      + flushedMs.toFixed(2) + 'ms',
   )
   // The budget must not be what buys that speed: both widths are still cached,
   // and the two of them stay inside the memo's own ceiling.
