@@ -1,0 +1,96 @@
+name: Installer PATH check
+
+# P0-1 的运行时验证：`HKCU\Environment\Path` 在安装/卸载后是否还是 REG_EXPAND_SZ，
+# `%VAR%` 条目是否完好，安装路径是否被精确增删。
+#
+# 本机跑不了这个：任何 NSIS 安装器在这台机器的 C 盘 TEMP 下都以
+# "Error writing temporary file" 退出（连只建一个目录的最简探针也一样），
+# 与安装包内容无关。真实 Windows runner 上才有意义。
+#
+# 用 stub 二进制编译安装包：这条验的是安装器的注册表逻辑，不是程序本身。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer-path:
+    name: NSIS PATH round-trip (windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install NSIS
+        run: choco install nsis --yes --no-progress
+
+      - name: Build the installer against a stub binary
+        shell: pwsh
+        run: |
+          $src = Join-Path $env:RUNNER_TEMP 'src'
+          New-Item -ItemType Directory -Force -Path $src | Out-Null
+          Set-Content -Path (Join-Path $src 'dsh-trail.exe') -Value 'stub binary' -NoNewline
+          Copy-Item deploy/config.example.toml $src
+          Copy-Item LICENSE $src
+          $out = Join-Path $env:RUNNER_TEMP 'dsh-trail-setup.exe'
+          & 'C:\Program Files (x86)\NSIS\makensis.exe' /V2 '/DVERSION=0.0.0-test' "/DSRCDIR=$src" "/DOUTFILE=$out" 'deploy/windows/dsh-trail.nsi'
+          if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
+          if (-not (Test-Path $out)) { throw 'installer was not produced' }
+
+      # A look-alike folder and two %VAR% entries: the two ways this installer
+      # used to go wrong are a substring match (dsh-trail-old) and losing the
+      # value's registry type (which freezes %USERPROFILE%).
+      - name: Seed HKCU PATH with fixtures
+        shell: pwsh
+        run: |
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+          $original = [string] $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          $fixture = '%USERPROFILE%\bin;C:\Tools\dsh-trail-old;%PNPM_HOME%\bin'
+          if ($original) { $fixture = $fixture + ';' + $original }
+          $key.SetValue('Path', $fixture, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+          $key.Close()
+          "seeded: $fixture" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'dsh-trail-setup.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
+
+      - name: Assert PATH after install
+        shell: pwsh
+        run: |
+          $install = Join-Path $env:LOCALAPPDATA 'Programs\dsh-trail'
+          if (-not (Test-Path $install)) { throw "install dir missing: $install" }
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $kind = $key.GetValueKind('Path')
+          $raw = [string] $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          $parts = @($raw -split ';' | Where-Object { $_ -ne '' })
+
+          if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw "PATH kind became $kind; %VAR% entries no longer resolve" }
+          if ($parts -notcontains '%USERPROFILE%\bin') { throw "%USERPROFILE%\bin was lost: $raw" }
+          if ($parts -notcontains 'C:\Tools\dsh-trail-old') { throw "the look-alike folder was touched: $raw" }
+          if ($parts -notcontains $install) { throw "install dir was not added: $raw" }
+          if (($parts | Where-Object { $_ -eq $install }).Count -ne 1) { throw "install dir added more than once: $raw" }
+          "kind=$kind entries=$($parts.Count) install=$install" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Uninstall silently and assert PATH is restored
+        shell: pwsh
+        run: |
+          $uninst = Join-Path $env:LOCALAPPDATA 'Programs\dsh-trail\uninstall.exe'
+          if (-not (Test-Path $uninst)) { throw 'uninstaller missing' }
+          $p = Start-Process -FilePath $uninst -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstaller exited $($p.ExitCode)" }
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $kind = $key.GetValueKind('Path')
+          $raw = [string] $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          $parts = @($raw -split ';' | Where-Object { $_ -ne '' })
+          if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw "PATH kind became $kind after uninstall" }
+          if ($parts -contains (Join-Path $env:LOCALAPPDATA 'Programs\dsh-trail')) { throw "install dir left behind: $raw" }
+          if ($parts -notcontains '%USERPROFILE%\bin') { throw "%USERPROFILE%\bin was lost on uninstall: $raw" }
+          "restored: $raw" >> $env:GITHUB_STEP_SUMMARY
