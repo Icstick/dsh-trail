@@ -85,14 +85,17 @@ ShowUninstDetails show
   ; return code alone. Output parameters (`*i .Rx`) did not reach their NSIS
   ; variables on a real runner -- the opened handle read back as the HKCU constant
   ; -- and a probe that only reads a return code cannot hit that.
-  ; RRF_RT_REG_SZ = 2, RRF_RT_REG_EXPAND_SZ = 4.
-  System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 2, p 0, p 0, p 0) i .R3'
+  ; RRF_RT_REG_EXPAND_SZ = 4, RRF_RT_REG_SZ = 2. Ask EXPAND_SZ first: RRF_RT_REG_SZ
+  ; also accepts an expandable string, so asking it first reports every PATH as
+  ; REG_SZ and the write below then downgrades it -- which is the bug this probe
+  ; exists to prevent.
+  System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 4, p 0, p 0, p 0) i .R3'
   ${If} $R3 == 0
-    StrCpy $R6 1
+    StrCpy $R6 2
   ${Else}
-    System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 4, p 0, p 0, p 0) i .R3'
+    System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 2, p 0, p 0, p 0) i .R3'
     ${If} $R3 == 0
-      StrCpy $R6 2
+      StrCpy $R6 1
     ${ElseIf} $R3 == 2
       ; ERROR_FILE_NOT_FOUND: there is no Path value yet.
       StrCpy $R6 0
