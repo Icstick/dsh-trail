@@ -23,6 +23,12 @@ test('headings drop their hashes and record meta.level', () => {
   assert.equal(out[2].meta.level, 3)
 })
 
+test('artPack heading prefixes restore the heading colour after their reset', () => {
+  const pal = paletteOf(createTheme('midnight', { capability: 'truecolor', artPack: 'engineering' }), 'truecolor')
+  const [h1] = markdownLines('# Title', { palette: pal })
+  assert.equal(h1.line, pal.heading + '\u25a0 ' + pal.reset + pal.heading + 'Title')
+})
+
 test('bullets use nested glyphs (• -> ◦ -> ▪) and keep indent', () => {
   const out = markdownLines('- one\n  - two\n    - three')
   assert.equal(out[0].line, '\u2022 one')

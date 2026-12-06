@@ -147,7 +147,9 @@ export function buildDetailsSig({ level, syntaxHighlight, codeBlockPrefix, codeB
 
 /** Build a stable cache key signature for the active palette. */
 export function buildThemeSig(palette) {
-  return Object.values(palette).join('\u0001')
+  // `artPack` is attached non-enumerably (see palette.mjs), so it is read directly:
+  // two palettes with identical token values must still differ once the pack changes.
+  return Object.values(palette).join('\u0001') + '\u0001artPack=' + (palette?.artPack ?? '')
 }
 
 function matchesRenderSig(cached, renderSig) {

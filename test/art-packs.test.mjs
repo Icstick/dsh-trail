@@ -24,6 +24,7 @@ import { createLayers } from '../src/ui/layers.mjs'
 import { createToast } from '../src/ui/toast.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
 import { buildUnits, resolveContextPressure } from '../src/ui/view.mjs'
+import { buildThemeSig } from '../src/ui/view-cache.mjs'
 import { renderEmptySessionArt, renderMascotPreview } from '../src/ui/ascii-art.mjs'
 import { buildMenuPage, renderHomeFrame } from '../src/cli/home-menu.mjs'
 import { createSessionState } from '../src/session/store.mjs'
@@ -434,6 +435,14 @@ test('art-pack helpers expose default/engineering/atelier metadata and propagate
   const engTokens = applyArtPackTokens('midnight', baseTokens, 'engineering')
   assert.notEqual(engTokens.brand, baseTokens.brand)
 
+  // Legacy preset names alias a canonical preset's token table, so the art-pack
+  // overrides have to be reachable through them as well.
+  for (const alias of ['default', 'dark', 'light']) {
+    const plainAlias = createTheme(alias, { capability: 'truecolor', artPack: 'default' }).values
+    const packedAlias = createTheme(alias, { capability: 'truecolor', artPack: 'engineering' }).values
+    assert.notDeepEqual(packedAlias, plainAlias, `${alias} theme must pick up the engineering art-pack overrides`)
+  }
+
   for (const pack of ART_PACKS) {
     for (const cap of ['truecolor', 'ansi256', 'basic16', 'none']) {
       const th = createTheme('midnight', { artPack: pack, capability: cap })
@@ -444,6 +453,23 @@ test('art-pack helpers expose default/engineering/atelier metadata and propagate
       assert.equal(artPackOf(th), pack)
     }
   }
+})
+
+test('buildThemeSig follows artPack so switching the pack invalidates cached frames', () => {
+  const plain = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
+  const withPack = pack => {
+    const pal = { ...plain }
+    Object.defineProperty(pal, 'artPack', { value: pack, enumerable: false, configurable: true })
+    return buildThemeSig(pal)
+  }
+  // Identical token values, different pack: the signature still has to change.
+  assert.notEqual(withPack('default'), withPack('engineering'))
+  assert.notEqual(withPack('engineering'), withPack('atelier'))
+
+  const sigOf = pack => buildThemeSig(
+    paletteOf(createTheme('dark', { capability: 'truecolor', artPack: pack }), 'truecolor'),
+  )
+  assert.notEqual(sigOf('default'), sigOf('engineering'))
 })
 
 test('/artpack command supports Tab completion, interactive picker, direct switches, and validation', async () => {

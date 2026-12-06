@@ -386,6 +386,24 @@ export function extractEditDiffSummary(toolCallData, toolResultData = null) {
 }
 
 /**
+ * Keep the SGR colour runs embedded in an indent (the Style 2 process-tree rail is
+ * pre-painted by the caller) and strip every other terminal control from the text
+ * between them, so the rail keeps its colour instead of being flattened.
+ */
+function keepIndentSgr(text) {
+  const source = String(text ?? '')
+  const parts = []
+  let last = 0
+  for (const match of source.matchAll(/\u001b\[[0-9;]*m/g)) {
+    parts.push(stripTerminalControls(source.slice(last, match.index), { preserveNewlines: false }))
+    parts.push(match[0])
+    last = match.index + match[0].length
+  }
+  parts.push(stripTerminalControls(source.slice(last), { preserveNewlines: false }))
+  return parts.join('')
+}
+
+/**
  * Compact inline simplified red/green edit diff preview for Style 2 expanded edit steps.
  * Auto-hidden (`[]`) when `width <= 80` (narrow screens and narrow split panes).
  */
@@ -416,8 +434,10 @@ export function renderInlineEditDiff(statsOrArgs, options = {}) {
   const addCol = reset ? (pal.success || '') : ''
   const mutedCol = reset ? (pal.systemMuted || pal.dim || '') : ''
 
-  const safeIndent = stripTerminalControls(String(indent ?? '     '), { preserveNewlines: false })
+  const rawIndent = String(indent ?? '     ')
+  const safeIndent = stripTerminalControls(rawIndent, { preserveNewlines: false })
   const indentW = visibleWidth(safeIndent)
+  const displayIndent = safeIndent === rawIndent ? safeIndent : keepIndentSgr(rawIndent)
   const avail = Math.max(8, width - indentW)
 
   const singlePair = pairs.length === 1 ? pairs[0] : null
@@ -439,7 +459,7 @@ export function renderInlineEditDiff(statsOrArgs, options = {}) {
     const delSeg = delCol ? (delCol + '- ' + delText + reset) : ('- ' + delText)
     const arrowSeg = mutedCol ? (mutedCol + arrow + reset) : arrow
     const addSeg = addCol ? (addCol + '+ ' + addText + reset) : ('+ ' + addText)
-    const line = safeIndent + delSeg + arrowSeg + addSeg
+    const line = displayIndent + delSeg + arrowSeg + addSeg
     return [visibleWidth(line) <= width ? line : clipTo(line, width, { ellipsis: '\u2026' })]
   }
 
@@ -463,17 +483,17 @@ export function renderInlineEditDiff(statsOrArgs, options = {}) {
   const lineBudget = Math.max(6, avail - 2)
   for (const raw of shownDel) {
     const text = clipFlat(raw, lineBudget)
-    const row = safeIndent + (delCol ? delCol + '- ' + text + reset : '- ' + text)
+    const row = displayIndent + (delCol ? delCol + '- ' + text + reset : '- ' + text)
     out.push(visibleWidth(row) <= width ? row : clipTo(row, width, { ellipsis: '\u2026' }))
   }
   for (const raw of shownAdd) {
     const text = clipFlat(raw, lineBudget)
-    const row = safeIndent + (addCol ? addCol + '+ ' + text + reset : '+ ' + text)
+    const row = displayIndent + (addCol ? addCol + '+ ' + text + reset : '+ ' + text)
     out.push(visibleWidth(row) <= width ? row : clipTo(row, width, { ellipsis: '\u2026' }))
   }
   if (omitted > 0) {
     const notice = '\u2026 +' + omitted + ' more'
-    const row = safeIndent + (mutedCol ? mutedCol + notice + reset : notice)
+    const row = displayIndent + (mutedCol ? mutedCol + notice + reset : notice)
     out.push(visibleWidth(row) <= width ? row : clipTo(row, width, { ellipsis: '\u2026' }))
   }
   return out

@@ -444,12 +444,21 @@ export const ART_PACK_TOKEN_OVERRIDES = {
   },
 }
 
+// Legacy presets whose token tables are shared with a canonical one, so the art
+// pack overrides must be looked up under the canonical preset name.
+const PRESET_TOKEN_ALIASES = {
+  default: 'midnight',
+  dark: 'midnight',
+  light: 'paper-light',
+}
+
 export function applyArtPackTokens(presetName, baseTokens, artPack = 'default') {
   const pack = normalizeArtPack(artPack)
   if (pack === 'default' || !baseTokens || typeof baseTokens !== 'object') {
     return baseTokens
   }
-  const byPack = ART_PACK_TOKEN_OVERRIDES[pack]?.[presetName]
+  const overrideName = PRESET_TOKEN_ALIASES[presetName] ?? presetName
+  const byPack = ART_PACK_TOKEN_OVERRIDES[pack]?.[overrideName]
   if (!byPack) return baseTokens
   const common = byPack.all ?? null
   return {

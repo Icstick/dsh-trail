@@ -456,7 +456,7 @@ export function markdownLines(text, options = {}) {
         ? (level === 1 ? '\u25a0 ' : level === 2 ? '\u25b8 ' : '')
         : (pack === 'atelier' ? (level === 1 ? '\u2726\uFE0E ' : level === 2 ? '\u25c8 ' : '\u25b8 ') : '')
       out.push({
-        line: (hPrefix ? (hCol ? hCol + hPrefix + reset : hPrefix) : '') + renderInline(heading[2].trim(), palette, { osc8, baseColor: hCol }),
+        line: (hPrefix ? (hCol ? hCol + hPrefix + reset + hCol : hPrefix) : '') + renderInline(heading[2].trim(), palette, { osc8, baseColor: hCol }),
         kind: 'heading',
         meta: { level },
       })

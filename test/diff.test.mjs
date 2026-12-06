@@ -146,6 +146,20 @@ test('renderInlineEditDiff gates on width > 80, formats red/green preview safely
   assert.ok(stripAnsi(wide[0]).includes('+ const key = normalizeKey'))
   assert.ok(visibleWidth(wide[0]) <= 120)
 
+  // The Style 2 process-tree rail is pre-painted by the caller: its SGR survives.
+  const rail = '\u001b[38;5;240m\u2502\u001b[0m  '
+  const railed = renderInlineEditDiff(summary, { width: 120, palette, indent: rail })
+  assert.equal(railed[0].startsWith(rail), true, 'indent SGR colour is preserved')
+  assert.ok(visibleWidth(railed[0]) <= 120)
+
+  // Every other control sequence inside the indent is still stripped.
+  const hostileIndent = '\u001b]2;evil\u0007\u001b[36m\u2502\u001b[0m  '
+  const hostile = renderInlineEditDiff(summary, { width: 120, palette, indent: hostileIndent })
+  assert.equal(hostile[0].startsWith('\u001b[36m\u2502\u001b[0m  '), true)
+  assert.equal(hostile[0].includes('\u0007'), false)
+  assert.equal(hostile[0].includes('\u001b]2;'), false)
+  assert.ok(visibleWidth(hostile[0]) <= 120)
+
   // Plain palette emits zero ANSI escapes
   const plain = renderInlineEditDiff(summary, { width: 100, palette: null })
   assert.equal(plain.length, 1)
