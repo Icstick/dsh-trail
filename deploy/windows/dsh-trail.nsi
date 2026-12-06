@@ -120,13 +120,6 @@ ShowUninstDetails show
 
 Function AddToUserPath
   !insertmacro ReadUserPathRaw
-  ; Temporary diagnostics: which step of the type probe fails on a runner where the
-  ; install itself succeeds. Removed once the probe is proven.
-  WriteRegStr HKCU "${APP_KEY}" "DebugOpenRc" "$R8"
-  WriteRegStr HKCU "${APP_KEY}" "DebugQueryRc" "$R3"
-  WriteRegStr HKCU "${APP_KEY}" "DebugType" "$R6"
-  WriteRegStr HKCU "${APP_KEY}" "DebugSize" "$R2"
-  WriteRegStr HKCU "${APP_KEY}" "DebugHkey" "$R7"
   StrCpy $7 "$R5"                    ; original text, for PrevPath and rollback
   ; Whole-segment match only. A plain substring test also matches
   ; "...\dsh-trail-old", so a user with a look-alike folder would be told the
