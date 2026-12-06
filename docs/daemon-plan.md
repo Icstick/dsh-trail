@@ -59,7 +59,7 @@ relay 不持有 `createSessionState()`：写者只需要一个游标，避免常
 | 写者写到一半被杀 | 读端 `bad += 1` 不抛；重启后追加前先补换行，首帧不会丢；超 16 MiB 畸形行丢弃且不 OOM | `test/cache.test.mjs`、`test/relay.test.mjs` |
 | 缓存与 Host 分叉 | 回放 + 续传后 events 的 seq 无重复、严格递增 | 真机 `spike/probe-replay.mjs`：2679 帧回放、619 条 events、0 duplicate、严格递增 |
 | 写者没起 | `withReplay` 原样把参数交给 follow，行为与没有缓存时相同 | `test/replay.test.mjs` |
-| 写者对同一个错误一直重试 | 同一错误（有 code 或没有）连续 5 次就停并打印 `giving up`；退避从第一次起就不超过 `maxBackoff`；`anyGaveUp` 时主进程返回退出码 `1` | `test/relay.test.mjs`、`test/serve.test.mjs`、`src/main.mjs` |
+| 写者对同一个错误一直重试 | **协议错误**（带 code 的 RPC 拒绝、以及无 code 的裸 Error）连续 5 次就停并打印 `giving up`；**链路错误**（ECONNREFUSED / ECONNRESET / ETIMEDOUT / 心跳超时等）不说明 Host 会拒绝这次请求，不计入放弃判据，按带抖动的退避一直重连；退避从第一次起就不超过 `maxBackoff`；`anyGaveUp` 时主进程返回退出码 `1` | `test/relay.test.mjs`、`test/serve.test.mjs`、`src/main.mjs` |
 | 磁盘游标比 Host 的 head 大 | 不必处理：Host 回落到真实 head 给整份 snapshot，relay 收到就覆盖游标，一次重连自愈 | 真机探针（上面「三个实测」第 1 条） |
 | 缓存长到很大 | 每写一个新 snapshot 之后先做流式 `compact`：文件长期只有「最新一份 snapshot + 其后的帧」。**窗口是体积的主因**：同一个会话 `--max-messages` 200 / 50 / 20 分别是 4.43 / 1.79 / 0.83 MB，所以默认值设为 50（pane 打开时仍用自己的 200，缓存只管「离开期间」） | `test/relay.test.mjs`、`test/cache.test.mjs` |
 | 第二个 `serve` 并发抢写同一缓存目录 | `acquireServeLock`（`wx` + `0o600`）或控制端点存活检查直接拒启动，不交错写缓存 | `test/service.test.mjs`、`src/main.mjs` |

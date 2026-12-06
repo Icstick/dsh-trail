@@ -431,7 +431,7 @@ test('UT-SEC-13: compact error during snapshot is logged as warning without coun
 })
 
 test('UT-SEC-11: relay resets consecutive refusal counter on stream progress and only gives up after 5 zero-progress refusals', async () => {
-  // Phase 1: 6 attempts that each yield a frame before ECONNRESET must NOT trigger gaveUp.
+  // Phase 1: 6 attempts that each yield a frame before a protocol refusal must NOT trigger gaveUp.
   const dir1 = tmp()
   const file1 = cacheFile(dir1)
   let attempts1 = 0
@@ -443,7 +443,7 @@ test('UT-SEC-11: relay resets consecutive refusal counter on stream progress and
       relay1.stop()
       return
     }
-    throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+    throw Object.assign(new Error('stream session/follow: SESSION_NOT_FOUND'), { code: 'SESSION_NOT_FOUND' })
   }
   relay1 = createRelay({
     sessionId: 'session-progress-reset',
@@ -457,7 +457,7 @@ test('UT-SEC-11: relay resets consecutive refusal counter on stream progress and
   assert.equal(summary1.written, 6)
   assert.equal(summary1.failures, 5)
 
-  // Phase 2: progress for 3 attempts (3rd closes cleanly), then 5 consecutive zero-progress ECONNRESETs triggers gaveUp.
+  // Phase 2: progress for 3 attempts (3rd closes cleanly), then 5 consecutive zero-progress protocol refusals triggers gaveUp.
   const dir2 = tmp()
   const file2 = cacheFile(dir2)
   let attempts2 = 0
@@ -467,7 +467,7 @@ test('UT-SEC-11: relay resets consecutive refusal counter on stream progress and
       yield { type: 'event', event: { seq: attempts2 } }
       if (attempts2 === 3) return
     }
-    throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+    throw Object.assign(new Error('stream session/follow: SESSION_NOT_FOUND'), { code: 'SESSION_NOT_FOUND' })
   }
   const relay2 = createRelay({
     sessionId: 'session-progress-then-giveup',
@@ -480,4 +480,61 @@ test('UT-SEC-11: relay resets consecutive refusal counter on stream progress and
   assert.equal(summary2.gaveUp, true)
   assert.equal(summary2.written, 3)
   assert.equal(summary2.failures, 7)
+})
+
+test('P0-5: a refused connection is a broken link, not a dead stream -- it keeps reconnecting', async () => {
+  // ECONNREFUSED used to count like any other error, so five of them in ~3.75s left
+  // the cache relay dead until someone noticed. A link failure says nothing about
+  // whether the Host would answer the request, so the relay must keep dialling.
+  const dir = tmp()
+  const file = cacheFile(dir)
+  const lines = []
+  const waits = []
+  let relay
+  const follow = async function* () {
+    throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3080'), { code: 'ECONNREFUSED' })
+  }
+  relay = createRelay({
+    sessionId: 'session-12', follow, file, maxBackoff: 1000,
+    log: line => lines.push(line),
+    wait: async ms => { waits.push(ms); if (waits.length >= 8) relay.stop() },
+  })
+  relay.start()
+  await until(() => waits.length >= 8, 'eight reconnect waits')
+  const summary = await relay.done
+  // Eight identical ones is well past the count that used to stop it for good.
+  assert.equal(summary.failures, 8)
+  assert.equal(summary.gaveUp, false)
+  assert.equal(relay.gaveUp, false)
+  assert.equal(lines.some(line => line.includes('giving up')), false)
+  // The rhythm is unchanged apart from the jitter: never above the cap, still climbing.
+  assert.ok(waits.every(ms => ms > 0 && ms <= 1000), 'waits stay inside maxBackoff: ' + waits.join(','))
+  assert.ok(Math.max(...waits) >= 500, 'the backoff still climbs to the cap: ' + waits.join(','))
+})
+
+test('P0-5: the same protocol refusal five times in a row still stops the relay', async () => {
+  // A Host that answers SESSION_NOT_FOUND will answer the same thing next time: that
+  // is a verdict about the request, not about the wire, so the old rule still applies.
+  const dir = tmp()
+  const file = cacheFile(dir)
+  const lines = []
+  const waits = []
+  let relay
+  const follow = async function* () {
+    throw Object.assign(new Error('stream session/follow: SESSION_NOT_FOUND - unknown session'), { code: 'SESSION_NOT_FOUND' })
+  }
+  relay = createRelay({
+    sessionId: 'session-13', follow, file,
+    log: line => lines.push(line),
+    wait: async ms => { waits.push(ms) },
+  })
+  relay.start()
+  await until(() => relay.failures >= 5, 'five identical protocol refusals')
+  const summary = await relay.done
+  assert.equal(summary.gaveUp, true)
+  assert.equal(relay.gaveUp, true)
+  assert.equal(summary.failures, 5)
+  assert.equal(waits.length, 4, 'a fifth wait would mean it is still retrying after saying it stopped')
+  assert.ok(lines.some(line => line.includes('giving up: 5 identical failures (SESSION_NOT_FOUND)')))
+  assert.deepEqual(waits, [250, 500, 1000, 2000], 'a protocol refusal keeps the exact step')
 })

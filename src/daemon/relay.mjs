@@ -11,6 +11,20 @@ const TRANSIENT_DISK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
 const MAX_DISK_RETRIES = 3
 const DEFAULT_MAX_DISK_FAILURES = 20
 
+// The link is not the request. A socket that is refused, reset, timed out or gone
+// quiet says the transport went away, and the Host may answer fine a second later --
+// so these reconnect on backoff and are never counted toward the give-up threshold.
+// Counting them is what used to leave a cache relay dead for good after five
+// ECONNREFUSED in 3.75s.
+const TRANSIENT_LINK_CODES = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT',
+  'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH', 'EHOSTDOWN', 'EADDRNOTAVAIL',
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL',
+  // stream.mjs raises this itself when a ping goes unanswered: the wire is dead.
+  'ERR_HEARTBEAT_TIMEOUT',
+])
+const isLinkFailure = code => TRANSIENT_LINK_CODES.has(code)
+
 /**
  * @param follow   same shape as followSession: ({sessionId, maxMessages, throughSeq, signal})
  * @param file     cache file this relay owns
@@ -81,6 +95,7 @@ export function createRelay({
     try {
       while (!controller.signal.aborted) {
         let diskError = null
+        let linkDropped = false
         try {
           for await (const frame of follow({ sessionId, maxMessages, throughSeq: cursor, signal: controller.signal })) {
             const writeRes = await appendWithRetry(frame)
@@ -115,16 +130,22 @@ export function createRelay({
           if (controller.signal.aborted || error?.name === 'AbortError') break
           failures += 1
           const code = String(error?.code ?? '')
-          // An error without a code is still an error: it compares as '' and counts
-          // like any other, otherwise the one class of failure that carries no code
-          // (a plain thrown Error) would retry forever and never report.
-          repeated = code === lastCode ? repeated + 1 : 0
-          lastCode = code
           log('follow dropped: ' + String(error?.message ?? error).slice(0, 160))
-          if (repeated >= 4) {
-            gaveUp = true
-            log('giving up: ' + (repeated + 1) + ' identical failures (' + code + ')')
-            break
+          // A broken link never reaches the give-up threshold: it says nothing about
+          // whether the Host would answer this request, so the relay keeps dialling.
+          if (isLinkFailure(code)) {
+            linkDropped = true
+          } else {
+            // An error without a code is still an error: it compares as '' and counts
+            // like any other, otherwise the one class of failure that carries no code
+            // (a plain thrown Error) would retry forever and never report.
+            repeated = code === lastCode ? repeated + 1 : 0
+            lastCode = code
+            if (repeated >= 4) {
+              gaveUp = true
+              log('giving up: ' + (repeated + 1) + ' identical failures (' + code + ')')
+              break
+            }
           }
         }
         if (diskError) {
@@ -138,8 +159,12 @@ export function createRelay({
           }
         }
         if (controller.signal.aborted) break
+        // Equal jitter, and only for a broken link: every relay in the process points
+        // at the same Host, so after it comes back they would all dial on the same
+        // tick. A protocol refusal is not coming back, so it keeps the exact step.
+        const delay = linkDropped ? Math.round(backoff / 2 + Math.random() * (backoff / 2)) : backoff
         try {
-          await wait(backoff, controller.signal)
+          await wait(delay, controller.signal)
         } catch {
           if (controller.signal.aborted) break
         }
