@@ -68,6 +68,14 @@ jobs:
           $p = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
 
+      - name: Dump the installer diagnostics
+        shell: pwsh
+        run: |
+          $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\dsh-trail')
+          if ($k) { foreach ($n in $k.GetValueNames()) { "debug $n = $($k.GetValue($n))" } } else { 'no diagnostics key' }
+          $p = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment').GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          "path now: $p"
+
       - name: Assert PATH after install
         shell: pwsh
         run: |
