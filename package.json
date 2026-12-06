@@ -1,6 +1,6 @@
 {
   "name": "dsh-trail",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "type": "module",
   "description": "Terminal client that attaches to a running DSH Host",
   "license": "MIT",

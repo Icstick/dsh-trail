@@ -340,12 +340,17 @@ test('subprocess dsh-trail mcp exits promptly on stdin EOF when read_session is 
     const eofSentAt = Date.now()
     child.stdin.end()
 
+    // The race below is the assertion: it rejects if the child outlives the window.
+    // There used to be an `assert.ok(elapsed < 950)` after it, which could never fire —
+    // passing the race already proved elapsed was under the limit. One deadline, 1500ms,
+    // wide enough for a cold runner and still far under the 20s read_session timeout that
+    // would otherwise hold stdin open.
     const exitInfo = await Promise.race([
       exitPromise,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('dsh-trail mcp stayed alive >950ms after stdin EOF')), 950)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('dsh-trail mcp stayed alive >1500ms after stdin EOF')), 1500)),
     ])
     const elapsed = Date.now() - eofSentAt
-    assert.ok(elapsed < 950, `Expected exit < 950ms, took ${elapsed}ms`)
+    assert.ok(exitInfo.code === 0, `dsh-trail mcp exited ${exitInfo.code} after ${elapsed}ms`)
     assert.equal(exitInfo.code, 0)
     assert.deepEqual(stdoutViolations, [])
   } finally {

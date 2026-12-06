@@ -310,5 +310,9 @@ test('Tier5 Finding 3: checkStatus() clears and unrefs its 1200ms workspace time
   const elapsed = Date.now() - t0
   assert.equal(status, 0, `child failed (status=${status}): ${stderr}`)
   assert.equal(stdout.trim(), 'FAST_EXIT_OK')
-  assert.ok(elapsed < 700, `expected prompt exit without 1200ms timer leak, took ${elapsed}ms`)
+  // The leak this guards against is a 1200ms timer that outlives the client, so a leak
+  // shows up as elapsed = startup + 1200. 700 assumed a fast startup and went red on a
+  // darwin runner that spent ~760ms before the script even ran. 1200 is the leak itself:
+  // a leaking build still lands above it, a slow runner no longer does.
+  assert.ok(elapsed < 1200, `expected prompt exit without 1200ms timer leak, took ${elapsed}ms`)
 })
