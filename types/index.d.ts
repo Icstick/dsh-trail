@@ -17,13 +17,19 @@ export type ColorMode =
   | 'off'
   | 'false'
 
-export type ThemeName =
+export type ThemePresetName =
+  | 'default'
+  | 'dark'
+  | 'light'
+  | 'mono'
   | 'midnight'
   | 'nord-mist'
   | 'catppuccin-mocha'
   | 'paper-light'
   | 'violet-frost'
-  | 'mono'
+
+/** "auto" asks the terminal for its background at startup (see config.mjs validateTheme). */
+export type ThemeName = ThemePresetName | 'auto'
 
 export type ArtPackName =
   | 'default'
@@ -36,8 +42,8 @@ export type StatusBarLayout = 'B' | 'C'
 export type ProcessStyle = 1 | 2 | 3
 
 export interface ThemeOverride {
-  preset?: ThemeName
-  name?: ThemeName
+  preset?: ThemePresetName
+  name?: ThemePresetName
   [role: string]: string | undefined
 }
 

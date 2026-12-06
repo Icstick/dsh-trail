@@ -50,13 +50,16 @@
     "build:sea": "node scripts/build-sea.mjs",
     "prepack": "npm run build",
     "check": "node --check src/main.mjs",
+    "check:types": "tsc -p tsconfig.json",
     "tail": "node src/main.mjs tail",
     "list": "node src/main.mjs list"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "postject": "^1.0.0-alpha.6",
     "smol-toml": "^1.9.1",
+    "typescript": "^7.0.2",
     "ws": "^8.23.0"
   }
 }

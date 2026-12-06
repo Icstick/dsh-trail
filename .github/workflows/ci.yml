@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Type declarations (tsc --noEmit)
+        run: npm run check:types
+
       - name: Unit tests (Windows, isolated state)
         if: runner.os == 'Windows'
         shell: pwsh
