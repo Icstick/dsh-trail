@@ -652,7 +652,10 @@ export function createClient(options = {}) {
       if (signal) {
         onExternalAbort = () => {
           if (cancelOnAbort) {
-            Promise.resolve(cancelSession(sessionId)).catch(() => {})
+            // cancelSession() calls assertOpen() synchronously, so a close()
+            // racing this abort throws before Promise.resolve() ever sees a
+            // value and the catch below misses it. Defer the call itself.
+            Promise.resolve().then(() => cancelSession(sessionId)).catch(() => {})
           }
           settleResolve(makeResult('cancelled'))
         }
@@ -665,7 +668,7 @@ export function createClient(options = {}) {
           timeoutTimer = null
           if (outcome) return
           if (cancelOnTimeout) {
-            Promise.resolve(cancelSession(sessionId)).catch(() => {})
+            Promise.resolve().then(() => cancelSession(sessionId)).catch(() => {})
           }
           settleResolve(makeResult('timed_out'))
         }, timeoutMs))
@@ -809,7 +812,7 @@ export function createClient(options = {}) {
       //   anything else -> still history; remember its number and drop it
       // A turn/end only ever settles after this returns true, so a lagging
       // snapshot can no longer hand back the previous turn's answer.
-      const claimsOwnTurn = (evTurn, reqMatch) => {
+      const claimsOwnTurn = (evTurn, reqMatch, isTurnStart = false) => {
         if (reqMatch === 'match') {
           ownTurnConfirmed = true
           if (evTurn !== null) ownedTurnNum = evTurn
@@ -820,6 +823,18 @@ export function createClient(options = {}) {
           return evTurn === ownedTurnNum
         }
         if (evTurn === null) return false
+        // A brand-new session has no baseline at all: no snapshot cursor, no
+        // server-side turn number, nothing foreign seen yet. With no floor to
+        // compare against, every turn event falls through to noteForeignTurn()
+        // and the first turn of a fresh session is dropped -- promptAndWait then
+        // waits for a verdict that can never arrive. The first turn-bearing
+        // event here is ours by construction: nothing else has had a chance to
+        // write one.
+        if (isTurnStart && preCursor == null && preTurn == null && foreignTurnFloor == null) {
+          ownTurnConfirmed = true
+          ownedTurnNum = evTurn
+          return true
+        }
         const turnFloor = preTurn != null ? preTurn : foreignTurnFloor
         if (turnFloor != null && evTurn > turnFloor) {
           ownTurnConfirmed = true
@@ -952,7 +967,7 @@ export function createClient(options = {}) {
         // the result. This is what keeps a lagging snapshot's turn/end from
         // settling with the previous turn's text; a wait that never gets proof
         // times out instead of answering with history.
-        if (strictOwnership() && !claimsOwnTurn(evTurn, reqMatch)) return
+        if (strictOwnership() && !claimsOwnTurn(evTurn, reqMatch, isTurnStart)) return
 
         if (seq !== null) lastSeq = seq
         recorder.noteEvent()
@@ -1159,7 +1174,10 @@ export function createClient(options = {}) {
         },
       )
 
-      await streamTask
+      // streamTask can reject after the outcome was already settled (client
+      // closed, signal aborted, fallback result). A bare await would rethrow
+      // past the settled result and drop the pending queue with it.
+      await streamTask.catch(() => {})
       await pendingQueuePromise.catch(() => {})
 
       if (!outcome) {
