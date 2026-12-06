@@ -287,9 +287,15 @@ export function copyWithFallback(text, options = {}) {
     ? Boolean(opts.osc52Available)
     : (typeof opts.write === 'function' || opts.stream?.isTTY !== false)
 
+  // The escape sequence belongs on the caller's stream, not on process.stdout: a
+  // view opened with its own stream would otherwise spray it into the wrong tty.
+  const write = typeof opts.write === 'function'
+    ? opts.write
+    : (opts.stream && typeof opts.stream.write === 'function' ? chunk => opts.stream.write(chunk) : undefined)
+
   let osc = null
   if (allowOsc52) {
-    osc = copyText(text, { write: opts.write, limit: opts.limit })
+    osc = copyText(text, { write, limit: opts.limit })
     if (osc.ok) return { ok: true, bytes: osc.bytes, channel: 'osc52' }
     if (osc.reason === 'empty') return { ok: false, reason: 'empty' }
   }

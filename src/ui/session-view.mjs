@@ -679,7 +679,9 @@ export async function openSession({
       cwd: panelCwd(),
       isLocal: resolvedIsLocalHost,
       onUpdate: () => requestUrgentRedraw(),
-      onCopy: text => { copyWithFallback(text, { stream }) },
+      // The verdict goes back to the pane: the panel's own "已复制" notice is
+      // gated on it, so a failed copy must not read as a success.
+      onCopy: text => copyWithFallback(text, { stream }),
       onPromoteSplit: () => promotePanelToSplit(p),
       onClose: () => closePanelInstance(p),
       onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: focus }),
@@ -966,6 +968,8 @@ export async function openSession({
     details,
     noteTimer,
     toast,
+    // The /copy path inherits this stream; createActions forwards it to the command ctx.
+    stream,
     syntaxHighlight: useSyntaxHighlight,
     codeBlockPrefix: useCodeBlockPrefix,
     redraw,

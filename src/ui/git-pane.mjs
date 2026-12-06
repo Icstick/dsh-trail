@@ -13,7 +13,11 @@ export function createGitPane(options = {}) {
   const userOnUpdate = typeof options?.onUpdate === 'function' ? options.onUpdate : () => {}
   const userOnNotify = typeof options?.onNotify === 'function' ? options.onNotify : null
 
-  let stopped = false
+  const userOnCopy = typeof options?.onCopy === 'function' ? options.onCopy : null
+
+  let stopped = true
+  let started = false
+  let panelDisposed = false
   let scroll = 0
   const extra = { connected: true, running: false, note: '' }
 
@@ -23,23 +27,49 @@ export function createGitPane(options = {}) {
     if (!stopped && pane) userOnUpdate(pane)
   }
 
+  // The panel announces "已复制" as soon as it hands the value to onCopy, before the
+  // clipboard says whether it worked. Hold that verdict and let the notice follow it.
+  let copyVerdict = null
+
+  const handleCopy = value => {
+    copyVerdict = userOnCopy ? userOnCopy(value) : null
+    return copyVerdict
+  }
+
   const handleNotify = (msg, level = 'info') => {
-    extra.note = String(msg ?? '')
-    userOnNotify?.(msg, level)
+    if (stopped) return
+    let text = String(msg ?? '')
+    let lv = level
+    if (copyVerdict) {
+      if (copyVerdict.ok === false) {
+        text = copyVerdict.reason === 'too-long'
+          ? '复制失败：内容超出剪贴板上限'
+          : '复制失败：剪贴板不可用'
+        lv = 'warn'
+      }
+      copyVerdict = null
+    }
+    extra.note = text
+    userOnNotify?.(text, lv)
     notifyUpdate()
   }
 
-  const panel = createGitPanel({
+  // A stopped pane owns nothing that can still reach the view, so stop() disposes
+  // the panel; start() builds a fresh one. git-panel's dispose() is terminal, which
+  // is why a restart cannot reuse it.
+  const createPanel = () => createGitPanel({
     cwd,
     isLocal,
     runGit: options?.runGit ?? null,
     onUpdate: notifyUpdate,
-    onCopy: options?.onCopy ?? null,
+    onCopy: userOnCopy ? handleCopy : null,
     onPromoteSplit: options?.onPromoteSplit ?? null,
     onClose: options?.onClose ?? null,
     onNotify: handleNotify,
     autoLoad: false,
   })
+
+  let panel = createPanel()
 
   pane = {
     kind: 'git',
@@ -55,13 +85,25 @@ export function createGitPane(options = {}) {
     state: null,
     extra,
     start() {
+      // Re-entrant: promoting an already-running pane into a split starts it again.
+      if (started) return Promise.resolve()
+      if (panelDisposed) {
+        panel = createPanel()
+        panelDisposed = false
+      }
+      started = true
       stopped = false
       return panel.refresh()
     },
     stop() {
+      started = false
       stopped = true
+      if (panelDisposed) return
+      panelDisposed = true
+      try { panel.dispose() } catch {}
     },
     refresh() {
+      if (stopped) return Promise.resolve()
       return panel.refresh()
     },
     renderLines(width, palette, opts) {
@@ -75,6 +117,7 @@ export function createGitPane(options = {}) {
     setCwd(nextCwd) {
       cwd = String(nextCwd ?? '.')
       scroll = 0
+      if (panelDisposed) return
       panel.setCwd(cwd)
     },
     get panel() { return panel },

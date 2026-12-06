@@ -163,6 +163,9 @@ export function createFileBrowser(options = {}) {
   let lastViewportRows = 20
   let hasRendered = false
   let pendingBottom = false
+  // The viewport follows the cursor for keyboard navigation; a wheel scroll moves
+  // the viewport alone, so the next render must not drag it back to the cursor.
+  let followCursor = true
   let stopped = false
 
   let allEntries = []
@@ -209,6 +212,7 @@ export function createFileBrowser(options = {}) {
   }
 
   const clampListScroll = viewportRows => {
+    followCursor = true
     const rows = Math.max(1, viewportRows)
     const len = filteredEntries.length
     if (len === 0) {
@@ -221,6 +225,18 @@ export function createFileBrowser(options = {}) {
     if (cursor >= listScroll + rows) listScroll = cursor - rows + 1
     const maxOffset = Math.max(0, len - rows)
     listScroll = Math.max(0, Math.min(maxOffset, listScroll))
+  }
+
+  // Free viewport scroll: keep the offset in range without pulling it to the cursor.
+  const clampListViewport = viewportRows => {
+    const rows = Math.max(1, viewportRows)
+    const len = filteredEntries.length
+    if (len === 0) {
+      listScroll = 0
+      return
+    }
+    const maxOffset = Math.max(0, len - rows)
+    listScroll = Math.max(0, Math.min(maxOffset, Math.max(0, listScroll)))
   }
 
   const clampPreviewScroll = viewportRows => {
@@ -916,7 +932,8 @@ export function createFileBrowser(options = {}) {
         listScroll = Math.max(0, filteredEntries.length - viewportRows)
         pendingBottom = false
       }
-      clampListScroll(viewportRows)
+      if (followCursor) clampListScroll(viewportRows)
+      else clampListViewport(viewportRows)
       activeScroll = listScroll
 
       if (filteredEntries.length === 0) {
@@ -1012,8 +1029,11 @@ export function createFileBrowser(options = {}) {
         previewScroll = n
         clampPreviewScroll(lastViewportRows)
       } else {
+        // A wheel scroll moves the viewport, not the cursor: bound the offset and
+        // leave the cursor where it was.
+        followCursor = false
         listScroll = n
-        clampListScroll(lastViewportRows)
+        clampListViewport(lastViewportRows)
       }
     },
     get title() { return getTitle() },

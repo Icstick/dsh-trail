@@ -114,6 +114,7 @@ const runCopyAndNotify = (ctx, value, { isCode, state, sessionId }) => {
     osc52Available: ctx.osc52Available,
     write: ctx.clipboardWrite,
     exec: ctx.clipboardExec,
+    stream: ctx.stream,
   })
   const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
   let message
