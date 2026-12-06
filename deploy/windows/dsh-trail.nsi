@@ -73,38 +73,37 @@ ShowUninstDetails show
 !macro ReadUserPathRaw
   StrCpy $R5 ""
   StrCpy $R6 -1
-  StrCpy $R2 0                  ; lpcbData in bytes, filled by the probe
-  StrCpy $R1 0                  ; so an lpType nobody filled cannot pass for REG_SZ
-  StrCpy $R3 -1                 ; RegQueryValueExW result
-  StrCpy $R7 0                  ; hKey for HKCU\Environment
-  StrCpy $R8 -1                 ; RegOpenKeyExW result
-  StrCpy $9 "Environment"
-  StrCpy $0 "Path"
+  StrCpy $R2 0                  ; size of the value in bytes, computed below
+  StrCpy $R3 -1                 ; last advapi32 return code
   ; HKEY_CURRENT_USER is 0x80000001, which no 32-bit signed literal can spell,
   ; so it is built with two IntOp steps into $R0.
   IntOp $R0 2147483647 + 1
   IntOp $R0 $R0 + 1
-  ; The value lives under HKCU\Environment, not at the HKCU root: querying
-  ; "Path" against the root returns ERROR_FILE_NOT_FOUND every time and the
-  ; type probe below would never establish anything. Open the subkey first.
-  ; KEY_READ (0x20019) is enough for a query.
-  ; phkResult is one HKEY, i.e. four bytes in a 32-bit installer: read it as an
-  ; int. `*p .R7` left the variable at zero even though the call succeeded.
-  System::Call 'ADVAPI32::RegOpenKeyExW(p $R0, t $9, i 0, i 0x20019, *i .R7) i .R8'
-  ${If} $R8 == 0
-  ${AndIf} $R7 != 0
-    ; NULL data buffer: this is a type and size probe.
-    System::Call 'ADVAPI32::RegQueryValueExW(p $R7, t $0, p 0, *i .R1, p 0, *i .R2) i .R3'
-    System::Call 'ADVAPI32::RegCloseKey(p $R7) i .R8'
-    ; 234 = ERROR_MORE_DATA, 2 = ERROR_FILE_NOT_FOUND (no Path value yet).
+  ; The value lives under HKCU\Environment, not at the HKCU root.
+  ;
+  ; RegGetValueW is asked twice with one accepted type each, so the answer is the
+  ; return code alone. Output parameters (`*i .Rx`) did not reach their NSIS
+  ; variables on a real runner -- the opened handle read back as the HKCU constant
+  ; -- and a probe that only reads a return code cannot hit that.
+  ; RRF_RT_REG_SZ = 2, RRF_RT_REG_EXPAND_SZ = 4.
+  System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 2, p 0, p 0, p 0) i .R3'
+  ${If} $R3 == 0
+    StrCpy $R6 1
+  ${Else}
+    System::Call 'ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path", i 4, p 0, p 0, p 0) i .R3'
     ${If} $R3 == 0
-    ${OrIf} $R3 == 234
-      StrCpy $R6 $R1
+      StrCpy $R6 2
     ${ElseIf} $R3 == 2
+      ; ERROR_FILE_NOT_FOUND: there is no Path value yet.
       StrCpy $R6 0
     ${EndIf}
   ${EndIf}
   ReadRegStr $R5 HKCU "Environment" "Path"
+  ; The byte size the length check needs comes from the text itself: a REG_SZ or
+  ; REG_EXPAND_SZ value is UTF-16 with a terminator.
+  StrLen $R2 $R5
+  IntOp $R2 $R2 * 2
+  IntOp $R2 $R2 + 2
   ; "no value" and "empty value" have to agree; when they do not, the type was
   ; not established and PATH must not be rewritten.
   ${If} $R6 == 0
