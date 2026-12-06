@@ -13,6 +13,9 @@
 | [backlog.md](backlog.md) | 待做清单：渲染底座（帧预算 / 滚动区域）、视觉规则、文件与 git 面板三期、债、不做清单 |
 | [roadmap-v0.5.md](roadmap-v0.5.md) | v0.5.0 全线详尽实施计划：Phase 1–6 分阶段拆分、文件落点、风险与验收判据 |
 | [daemon-plan.md](daemon-plan.md) | `serve` 常驻缓存与多端设计：排他锁、`Named Pipe`/`UDS` + `nonce` 控制端点、流式缓存压缩与 `deploy/` 托管模板 |
+| [../CONTEXT.md](../CONTEXT.md) | 领域词汇表、核心概念关系与术语消歧 |
+| [adr/](adr/) | 架构决策记录（ADR-0001 起：渲染底座、无头核心接缝、只读面板与 Pane 接缝、三档净化器、256 色手写色表） |
+| [../plan/plan.md](../plan/plan.md) | v0.5.5 → v0.6.0 全仓审计、缺陷清单、8 项架构深化蓝图与分阶段排期计划 |
 
 2026-12-02 那一批一次性文档（TUI 调研对照、Gemini 蓝图核对、workbench-polish 验收指引、W 机通读记录、旧 backlog）在 0.4.0 发版时清掉了，结论并入 `state.md` 与 `backlog.md`；原文见 `git show 61758ab:docs/<文件名>`。
 
