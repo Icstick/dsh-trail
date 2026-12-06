@@ -1,4 +1,4 @@
-# 当前状态（2026-12-05 · v0.5.0）
+# 当前状态（2026-12-06 · v0.5.4）
 
 `dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
@@ -131,19 +131,19 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 | 不能删会话 | — | Host 没暴露删除 RPC |
 | 复制依赖终端支持 OSC52 | 不支持的终端里 OSC52 不可用 | Phase 1（D7）已补充失败提示，引导改用 `dsh-trail copy <id> [seq]` 输出到 stdout 接 `clip` / `pbcopy` / `xclip` |
 | `NO_COLOR` 压过显式 `colorMode` | 0.4.0 基线里带 `NO_COLOR=1` 时 3 条颜色探测用例受环境左右 | Phase 1（D13）已修正优先级为 `FORCE_COLOR` → 显式 `colorMode` → `NO_COLOR` |
-| 文件 / git 面板未做 | 只有 `@` 路径补全，没有 `/files`、diff 之外的 git 视图 | 边界与分期见 [backlog.md](backlog.md) 的 C 线 |
+| 文件 / git 面板 | 0.5.0 已落地：`/files` 只读文件浏览器、`pane.kind` 分屏、`/git` 只读面板；边界与分期见 [backlog.md](backlog.md) 的 C 线 |
 
 ## 测试
 
 ```bash
 npm run check     # 入口语法检查（node --check src/main.mjs）
-npm test          # 1021 个离线单元测试（101 个文件，隔离 DSH_HOME 下 0 跳过）
+npm test          # 离线单元测试（test/ 顶层 89 个文件；用例数以本次运行为准）
 npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
 
-### 单元测试套件清单（101 个文件 / 1021 个用例）
+### 单元测试套件清单（105 个测试文件）
 
-`test/` 顶层 78 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 8 个运行时支撑，合计 101 文件 / 49,039 行。（`0.4.0` 基线里 `NO_COLOR=1` 下有 3 条显式 `colorMode` 用例受环境影响，已在 Phase 1 D13 修正。）
+`test/` 顶层 89 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 1 个自检套件，合计 105 个测试文件 / 约 4.97 万行（2026-12-06 实测，含本轮新增的 `installer-nsis` 与 `fresh-session-turn`）。（`0.4.0` 基线里 `NO_COLOR=1` 下有 3 条显式 `colorMode` 用例受环境影响，已在 Phase 1 D13 修正。）
 
 | 套件 | 覆盖 |
 |---|---|

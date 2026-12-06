@@ -651,7 +651,9 @@ test('promptAndWait() settles a pre-aborted signal with a complete zeroed stats 
     { events: 0, toolCalls: 0, steps: 0, deltas: 0 },
   )
   assert.equal(typeof res.stats.durationMs, 'number')
-  assert.ok(res.stats.durationMs >= 0)
+  // An already-aborted signal returns before any work starts, so the stat has to
+  // stay near zero. `>= 0` alone is true by construction (statsOf clamps it).
+  assert.ok(res.stats.durationMs < 1000, 'a pre-aborted prompt must not spend time on stats')
   assert.deepEqual(rpcCalls, [], 'nothing may reach the host')
   await client.close()
 })

@@ -2,8 +2,11 @@
 // daemon, UI and CLI entry points, so a caller can drive any part of the product.
 // Consumers that only want the client should import `dsh-trail/core` instead —
 // this entry deliberately brings the whole TUI with it.
-import process from 'node:process'
-import { randomUUID } from 'node:crypto'
+//
+// Every import here is re-exported below. An import that is not is dead weight:
+// it pulls a module into this entry's static graph while offering the caller
+// nothing, and the bundle cannot drop it as cheaply as code that was never
+// imported.
 import {
   loadConfig,
   parseConfigText,
@@ -17,12 +20,8 @@ import { createConnectionManager } from './connect/attach.mjs'
 import { createRpc } from './connect/rpc.mjs'
 import { openStream, followSession } from './connect/stream.mjs'
 import { abortableSleep } from './connect/sleep.mjs'
-import { createEventStream } from './event-stream.mjs'
-import { createSessionState, blocksOf } from './session/store.mjs'
-import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown } from './session/frames.mjs'
-import { normalizePromptOptions, matchEventRequestId } from './session/prompt.mjs'
-import { isPlainObject, isFiniteNumber, isPromiseLike } from './predicates.mjs'
-import { createPending, isApproval, isQuestion } from './session/pending.mjs'
+import { createSessionState } from './session/store.mjs'
+import { createPending } from './session/pending.mjs'
 import { formatSessionMarkdown } from './ui/export-md.mjs'
 import { serve } from './daemon/serve.mjs'
 import { readCache } from './daemon/cache.mjs'

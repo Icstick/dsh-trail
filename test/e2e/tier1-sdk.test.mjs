@@ -195,7 +195,9 @@ test('F1.3: promptAndWait completes full streaming turn with reasoningChunks, to
   assert.ok(result.stats.deltas >= 4)
   assert.ok(result.stats.steps >= 1)
   assert.ok(result.stats.events >= 4)
-  assert.ok(result.stats.durationMs >= 0)
+  // Measured, not clamped to a floor: a host-local turn must still finish well
+  // inside the guard, and a NaN/undefined stat fails here instead of passing.
+  assert.ok(Number.isFinite(result.stats.durationMs) && result.stats.durationMs < 120_000)
 })
 
 test('F1.4: promptAndWait onPending callback plus listPending and respondPending for approval and question', async t => {

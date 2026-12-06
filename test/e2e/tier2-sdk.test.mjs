@@ -154,7 +154,7 @@ test('F1.2: promptAndWait() honors timeoutMs expiration with cancelOnTimeout fal
   })
   assert.equal(resWithCancel.status, 'timed_out')
   assert.ok(Date.now() - startedWithCancel < 1000)
-  assert.ok(resWithCancel.stats.durationMs >= 0)
+  assert.ok(resWithCancel.stats.durationMs < 1000, 'a 40ms timeout must not report a longer turn')
   await waitUntil(
     () => host.getRequests().some(r => r.rpcMethod === 'session/cancel'),
     { label: 'session/cancel sent on cancelOnTimeout' },
