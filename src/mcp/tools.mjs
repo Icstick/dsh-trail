@@ -384,13 +384,27 @@ const TOOL_SPECS = [
       }
     },
     async execute(args, { client, signal }) {
-      const { combinedSignal } = linkTimeoutSignal(signal, 15000)
-      const md = await client.exportMarkdown(args.sessionId, {
-        includeTools: args.includeTools,
-        maxMessages: args.maxMessages,
-        signal: combinedSignal,
-      })
-      return textContent(md)
+      const { timeoutSignal, combinedSignal, clear } = linkTimeoutSignal(signal, 15000)
+      // clear() in the finally below is what stops the ref'd timer from keeping
+      // the process (and its test runner) alive for up to 15s after this call.
+      try {
+        const md = await client.exportMarkdown(args.sessionId, {
+          includeTools: args.includeTools,
+          maxMessages: args.maxMessages,
+          signal: combinedSignal,
+        })
+        return textContent(md)
+      } catch (err) {
+        if (timeoutSignal.aborted && !signal?.aborted) {
+          throw makeTaggedError(
+            `Timed out exporting session "${args.sessionId}" after 15000ms`,
+            'ERR_EXPORT_TIMEOUT',
+          )
+        }
+        throw err
+      } finally {
+        clear()
+      }
     },
   },
   {

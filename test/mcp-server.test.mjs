@@ -380,6 +380,17 @@ test('read-only tools execute cleanly, validate args, and handle snapshot break/
   })
   assert.equal(expRes.result.content[0].text, '# Exported s-1\n')
 
+  // 7b. export_markdown must clear its 15s timeout timer; a leaked ref'd
+  // Timeout keeps the process (and this test file) alive long after the call.
+  const countTimeouts = () => process.getActiveResourcesInfo().filter(kind => kind === 'Timeout').length
+  const timeoutsBefore = countTimeouts()
+  const sw = process.hrtime.bigint()
+  const expFast = await h.rpcRaw('tools/call', { name: 'export_markdown', arguments: { sessionId: 's-1' } })
+  const expElapsedMs = Number(process.hrtime.bigint() - sw) / 1e6
+  assert.equal(expFast.result.content[0].text, '# Exported s-1\n')
+  assert.equal(countTimeouts(), timeoutsBefore, 'export_markdown leaked a ref\'d Timeout handle')
+  assert.ok(expElapsedMs < 5000, `export_markdown call took ${expElapsedMs.toFixed(0)}ms`)
+
   // 8. Validation errors return isError: true
   const badArgRes = await h.rpcRaw('tools/call', {
     name: 'read_session',
