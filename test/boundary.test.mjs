@@ -359,6 +359,44 @@ test('an event under the trim watermark is refused as duplicate', () => {
   assert.deepEqual(state.events.map(event => event.seq), [7, 8, 9, 10])
 })
 
+test('a snapshot behind the trim watermark does not append older records', () => {
+  const state = createSessionState()
+  for (let seq = 1; seq <= 10; seq += 1) {
+    state.ingest({ type: 'event', event: { seq } }, { canTrim: true, maxEvents: 4 })
+  }
+  assert.deepEqual(state.events.map(event => event.seq), [7, 8, 9, 10])
+
+  // A late snapshot replays from the start. Letting it reset the watermark appends
+  // seq 1..3 after seq 10: the window is intact but the order is a lie.
+  const result = state.ingest({
+    type: 'snapshot',
+    cursor: 3,
+    records: [{ event: { seq: 1 } }, { event: { seq: 2 } }, { event: { seq: 3 } }],
+  })
+  assert.equal(result.added, 0)
+  assert.deepEqual(state.events.map(event => event.seq), [7, 8, 9, 10])
+})
+
+test('a cancelled or failed turn closes the streaming bar', () => {
+  const state = createSessionState()
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, step: 1 } })
+  assert.equal([...state.streaming.values()].every(entry => entry.done === false), true)
+
+  state.ingest({ type: 'event', event: { seq: 9, type: 'turn/cancelled', data: { turn: 1 } } })
+  assert.equal(
+    [...state.streaming.values()].every(entry => entry.done === true),
+    true,
+    'a cancelled turn must not leave the streaming bar running',
+  )
+})
+
+test('an agent error closes the streaming bar too', () => {
+  const state = createSessionState()
+  state.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a2', turn: 2, step: 1 } })
+  state.ingest({ type: 'event', event: { seq: 11, type: 'agent/error', data: { turn: 2 } } })
+  assert.equal([...state.streaming.values()].every(entry => entry.done === true), true)
+})
+
 test('a snapshot replaces header, projections, and cursor', () => {
   const state = createSessionState()
   state.ingest({ type: 'snapshot', cursor: 9, header: { version: 3 }, projections: { values: { title: 'old' } }, records: [] })
