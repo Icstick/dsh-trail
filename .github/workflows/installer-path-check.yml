@@ -11,6 +11,12 @@ name: Installer PATH check
 
 on:
   workflow_dispatch:
+  # workflow_dispatch 只认默认分支上的定义，所以这里也用 push 触发：安装器或本文件
+  # 一改就在真实 runner 上跑一遍。
+  push:
+    paths:
+      - 'deploy/windows/**'
+      - '.github/workflows/installer-path-check.yml'
 
 permissions:
   contents: read
