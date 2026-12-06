@@ -169,7 +169,13 @@ Function AddToUserPath
   ${If} $7 == ""
     StrCpy $R7 "$INSTDIR"
   ${Else}
-    StrCpy $R7 "$7;$INSTDIR"
+    ; A PATH that already ends in a separator would get an empty segment here.
+    StrCpy $R8 "$7" 1 -1
+    ${If} $R8 == ";"
+      StrCpy $R7 "$7$INSTDIR"
+    ${Else}
+      StrCpy $R7 "$7;$INSTDIR"
+    ${EndIf}
   ${EndIf}
   ${If} $R9 == ${DSHTRAIL_REG_EXPAND_SZ}
     WriteRegExpandStr HKCU "Environment" "Path" "$R7"

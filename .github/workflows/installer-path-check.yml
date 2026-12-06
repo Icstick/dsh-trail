@@ -80,18 +80,23 @@ jobs:
         shell: pwsh
         run: |
           $install = Join-Path $env:LOCALAPPDATA 'Programs\dsh-trail'
-          if (-not (Test-Path $install)) { throw "install dir missing: $install" }
+          $problems = New-Object System.Collections.Generic.List[string]
+          if (-not (Test-Path $install)) { $problems.Add("install dir missing: $install") }
           $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
           $kind = $key.GetValueKind('Path')
           $raw = [string] $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
           $parts = @($raw -split ';' | Where-Object { $_ -ne '' })
 
-          if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw "PATH kind became $kind; %VAR% entries no longer resolve" }
-          if ($parts -notcontains '%USERPROFILE%\bin') { throw "%USERPROFILE%\bin was lost: $raw" }
-          if ($parts -notcontains 'C:\Tools\dsh-trail-old') { throw "the look-alike folder was touched: $raw" }
-          if ($parts -notcontains $install) { throw "install dir was not added: $raw" }
-          if (($parts | Where-Object { $_ -eq $install }).Count -ne 1) { throw "install dir added more than once: $raw" }
-          "kind=$kind entries=$($parts.Count) install=$install" >> $env:GITHUB_STEP_SUMMARY
+          if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { $problems.Add("kind is $kind") }
+          if ($parts -notcontains '%USERPROFILE%\bin') { $problems.Add('%USERPROFILE%\bin is gone') }
+          if ($parts -notcontains 'C:\Tools\dsh-trail-old') { $problems.Add('the look-alike folder was touched') }
+          if ($parts -notcontains $install) { $problems.Add('the install dir was not added') }
+          elseif (($parts | Where-Object { $_ -eq $install }).Count -ne 1) { $problems.Add('the install dir was added more than once') }
+          if ($raw.Contains(';;')) { $problems.Add('PATH gained an empty segment') }
+
+          "kind=$kind entries=$($parts.Count)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "raw=$raw" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($problems.Count -gt 0) { throw ('PATH check failed: ' + ($problems -join '; ')) }
 
       - name: Uninstall silently and assert PATH is restored
         shell: pwsh
