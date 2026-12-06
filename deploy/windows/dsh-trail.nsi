@@ -268,7 +268,19 @@ Section "Uninstall"
   ReadRegStr $1 HKCU "${APP_KEY}" "PrevPath"
   ; Build the expected value in a variable: a ';' written directly inside a
   ; LogicLib condition starts a comment and silently truncates the comparison.
-  StrCpy $2 "$1;$INSTDIR"
+  ; The install appends without a second separator when the original already ends
+  ; in one, so the expected value has to be built the same way -- otherwise the
+  ; comparison never matches and the PATH is left behind as "edited by the user".
+  ${If} $1 == ""
+    StrCpy $2 "$INSTDIR"
+  ${Else}
+    StrCpy $3 "$1" 1 -1
+    ${If} $3 == ";"
+      StrCpy $2 "$1$INSTDIR"
+    ${Else}
+      StrCpy $2 "$1;$INSTDIR"
+    ${EndIf}
+  ${EndIf}
   ${If} $R5 == $2
     ; Put the original back with the type it had; falling back to REG_SZ here
     ; would do the same damage the install path exists to avoid.
