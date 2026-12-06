@@ -259,6 +259,15 @@ function inspectLockFile(filePath, { isAlive, staleGraceMs }) {
   return { state: 'stale', holder, stat, fp }
 }
 
+/**
+ * Read-only view of the serve lock: what it contains and whether that holder is
+ * still alive. Never creates, replaces or deletes the file -- asking "is serve
+ * running?" must not disturb a serve that is starting at the same moment.
+ */
+export function inspectServeLock(lockPath, { isAlive = isPidAlive, staleGraceMs = 1000 } = {}) {
+  return inspectLockFile(lockPath, { isAlive, staleGraceMs })
+}
+
 function createWxLockFile(filePath, buildRecord) {
   for (let i = 0; i < 4; i += 1) {
     let fd = null

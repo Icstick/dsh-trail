@@ -14,7 +14,7 @@ import {
   describeProcess,
   ensurePrivateDir,
   ensurePrivateFile,
-  acquireServeLock,
+  inspectServeLock,
   queryControlServer,
 } from './service.mjs'
 
@@ -46,13 +46,11 @@ export function tailLogLines(logPath, maxLines = 5) {
 }
 
 export function isServeLockHeld(lockPath) {
-  try {
-    const probeLock = acquireServeLock(lockPath)
-    probeLock.release()
-    return false
-  } catch (error) {
-    return error?.code === 'ELOCKED'
-  }
+  // Read-only. Acquiring the lock to ask whether it is held meant creating and
+  // then deleting the file, which can yank it out from under a serve that is
+  // starting in that same window.
+  const { state } = inspectServeLock(lockPath)
+  return state === 'alive' || state === 'initializing'
 }
 
 export async function inspectServeStatus(cacheRoot) {
