@@ -104,7 +104,6 @@ ShowUninstDetails show
       StrCpy $R6 0
     ${EndIf}
   ${EndIf}
-  StrCpy $R7 0
   ReadRegStr $R5 HKCU "Environment" "Path"
   ; "no value" and "empty value" have to agree; when they do not, the type was
   ; not established and PATH must not be rewritten.
