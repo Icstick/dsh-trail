@@ -286,6 +286,9 @@ if ($Version -eq 'latest') {
   $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'dsh-trail-install' }
   $Version = ($release.tag_name -replace '^v', '')
 }
+# "v0.5.4" and "0.5.4" name the same tag; the download URL adds the v itself, so a
+# caller who passes either must not end up requesting vv0.5.4.
+$Version = ($Version -replace '^v', '')
 $asset = "dsh-trail-$target.zip"
 $url = "https://github.com/$repo/releases/download/v$Version/$asset"
 $sumsName = 'SHA256SUMS.txt'

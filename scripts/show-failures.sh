@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.." || exit 1
 for f in "$@"; do
   ISO=$(mktemp -d)
   echo "===== $f ====="
-  DSH_HOME="/tmp/x1" DSH_TRAIL_CONFIG="/tmp/x1/c.toml" DSH_TRAIL_CACHE="/tmp/x1/c" "$NODE_BIN" --test "$f" 2>&1 | grep -A7 '^not ok' | head -20
+  # Isolated per file: a shared hard-coded root leaks state between files and
+  # can collide with whatever already lives in /tmp.
+  DSH_HOME="$ISO/home" DSH_TRAIL_CONFIG="$ISO/config.toml" DSH_TRAIL_CACHE="$ISO/cache" "$NODE_BIN" --test "$f" 2>&1 | grep -A7 '^not ok' | head -20
   rm -rf "$ISO"
 done

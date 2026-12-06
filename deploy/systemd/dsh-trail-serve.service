@@ -2,6 +2,9 @@
 Description=dsh-trail Session Cache Daemon
 After=network-online.target
 Wants=network-online.target
+# Start rate limiting belongs to [Unit]; in [Service] systemd ignores it.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -9,8 +12,6 @@ Type=simple
 ExecStart=%h/.local/bin/dsh-trail serve --recent 5
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=60
-StartLimitBurst=5
 
 # Security & permission hardening
 UMask=0077

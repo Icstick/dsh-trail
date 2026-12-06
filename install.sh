@@ -28,7 +28,8 @@ while [ $# -gt 0 ]; do
     --uninstall) UNINSTALL=1; shift ;;
     --allow-unverified) ALLOW_UNVERIFIED=1; shift ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
-    *) VERSION="$1"; shift ;;
+    # "v0.5.4" and "0.5.4" both name the same tag; the release URL adds the v.
+    *) VERSION="${1#v}"; shift ;;
   esac
 done
 
@@ -62,6 +63,7 @@ need() {
 need curl
 need tar
 need mktemp
+need install
 
 # --- checksums ---------------------------------------------------------------
 #
@@ -202,7 +204,20 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 echo "Downloading $ASSET ($VERSION)..."
-curl -fsSL "$URL" -o "$TMP/$ASSET"
+# -w keeps the status even though -f turns a 404 into exit 22: "this release
+# never built that platform" and "the network failed" are different answers.
+ARCHIVE_CODE="000"
+ARCHIVE_ERROR=0
+ARCHIVE_CODE="$(curl -fsSL -o "$TMP/$ASSET" -w '%{http_code}' "$URL")" || ARCHIVE_ERROR=$?
+[ -n "$ARCHIVE_CODE" ] || ARCHIVE_CODE="000"
+if [ "$ARCHIVE_ERROR" -ne 0 ]; then
+  if [ "$ARCHIVE_CODE" = "404" ]; then
+    echo "error: release v$VERSION does not publish $ASSET (that platform may not have been built)" >&2
+  else
+    echo "error: could not download $URL (curl exit $ARCHIVE_ERROR, HTTP $ARCHIVE_CODE)" >&2
+  fi
+  exit 1
+fi
 
 # Verify before anything is created on disk: a failure here has to leave the
 # prefix exactly as it was, with no directory and no half-written binary in it.
@@ -245,9 +260,9 @@ BUILT="$(find "$STAGE" -maxdepth 2 -type f -perm -u+x -name "$BIN_NAME-*" | head
 echo "Installing to $BIN_DIR"
 mkdir -p "$BIN_DIR"
 install -m 0755 "$BUILT" "$TARGET_BIN"
-for extra in config.example.toml LICENSE; do
-  { [ -f "$STAGE/$extra" ] && cp "$STAGE/$extra" "$BIN_DIR/"; } || true
-done
+# Nothing else goes into $PREFIX/bin: it is a PATH directory, not a package
+# directory, and a stray LICENSE or config example there is someone else's to
+# clean up later.
 
 echo "  \$ dsh-trail --version"
 "$TARGET_BIN" --version
