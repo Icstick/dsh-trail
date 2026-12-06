@@ -18,6 +18,17 @@ function fakeChild(pid = 4242) {
   return child
 }
 
+test('an EPIPE from the Host side of the pipe does not throw in this client', () => {
+  const child = fakeChild()
+  bootHost({ profile: 'web', spawnImpl: () => child })
+  // The Host writes after this client has let go of the read end. Node reports that
+  // as an 'error' event on the stream, and an unhandled 'error' event throws -- which
+  // would take the client down for a fault on the other side of the pipe.
+  const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+  assert.doesNotThrow(() => child.stdout.emit('error', epipe()))
+  assert.doesNotThrow(() => child.stderr.emit('error', epipe()))
+})
+
 test('a profile name that could reach the shell is refused', () => {
   for (const bad of ['a b', 'x; rm -rf /', 'p|q', '', '../x', undefined, null, 123]) {
     let spawned = false

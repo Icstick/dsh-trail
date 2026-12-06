@@ -115,6 +115,11 @@ export function bootHost({
   child.stderr?.on?.('data', chunk => { stderr += chunk; if (stderr.length > 4000) stderr = stderr.slice(-4000) })
   child.stdout?.setEncoding?.('utf8')
   child.stdout?.on?.('data', chunk => { stdout += chunk; if (stdout.length > 8000) stdout = stdout.slice(-8000) })
+  // An 'error' event with no listener throws. A Host that writes after this client
+  // has closed its read end would take the client down with an EPIPE that belongs
+  // to the Host's side of the pipe; swallow it here and let the Host sort itself out.
+  child.stderr?.on?.('error', () => {})
+  child.stdout?.on?.('error', () => {})
   // The Host is meant to outlive this client, so it must not hold the process
   // open: without unref a `--boot ... list` prints its rows and then hangs.
   child.unref?.()
