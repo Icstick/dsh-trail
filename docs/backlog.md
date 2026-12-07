@@ -28,7 +28,7 @@
 
 | # | 项 | 现状与前置依赖 |
 |---|---|---|
-| **D4** | 六平台 CI 真跑 | 对应 [roadmap-v0.5.md](roadmap-v0.5.md) Phase 6；待切出 `v0.5.0-rc.1` / `v0.5.0` release tag 时由 `.github/workflows/release.yml` 跨平台实跑 |
+| ~~**D4**~~ | ~~六平台 CI 真跑~~ | 2026-12-07 已验：`v0.5.6` 走 `release.yml` 跨平台实跑，六平台 `Build & Smoke` + `Windows installer` + `Checksums & Publish Release` 全绿，9 个产物 |
 | **D5** | 会话搜索是客户端过滤 | 外部依赖：Host 侧 `session/search` 被禁用 |
 | **D6** | 不能删会话 | 外部依赖：Host 没暴露删除 RPC |
 | **D9** | 集成测试依赖真 Host | 外部依赖：CI 环境无运行中 Host，只能本地联调 |
@@ -43,7 +43,7 @@
 | **R4** | `install.ps1` 的动态测试在 ubuntu 上 skip | PATH 保型的运行时行为只在 Windows 开发机上验过。判据：给 ubuntu 补一条不碰注册表的纯函数用例，或明确标注平台限制 |
 | ~~**R5**~~ | ~~`release.yml` 的 Actions 未锁 SHA~~ | 2026-12-06 已完成：`26e1967` / `086c2c2` 把全部 17 处 Action 锁到 commit SHA，并加 `persist-credentials: false` |
 | ~~**R6**~~ | ~~安装脚本不校验 `SHA256SUMS.txt`~~ | 2026-12-06 已做：两个脚本解压前比对，失败 `exit 1` 且不留半装目录；缺校验文件默认硬失败，`--allow-unverified` 显式绕过 |
-| **R7** | 净化器只有一档 | display 与 archive 共用，导出 Markdown 时 tab 被换成两个空格（Makefile 会坏）。判据：分 transport / display / archive 三档，各有测试锚点 |
+| ~~**R7**~~ | ~~净化器只有一档~~ | 2026-12-07 已收口：`transport` / `display` / `archive` 三档建在 `src/render/sanitize.mjs`，导出 Markdown、`/copy`、`/copy code`、`dsh-trail copy` 全部走 `archive`，锚点在 `test/sanitize-tiers.test.mjs`。候选项 6 的第三项（统一 `titleOf` / `rawTextOf`）仍未做 |
 | ~~**R8**~~ | ~~`assert.ok(res.stats.durationMs >= 0)` 恒真~~ | 2026-12-06 已修：三处换成有区分力的上界（取消路径 `< 1000`、正常回合 `< 120_000`、40ms 超时 `< 1000`） |
 | **R9** | 界面文案 1277 条散在 52 个文件 | 无 i18n 层。判据：先做「清单化」——收进一张常量表、把宽度从文案里剥出来，抽完渲染测试照旧绿；加语言是之后的事 |
 
