@@ -633,7 +633,10 @@ test('F8.5 control-sequence sanitization preserves newline and indentation while
   await tui.waitForText(/已复制代码块 \d+B \(OSC52\)/, { fromOffset: off })
 
   const copied = tui.getOsc52().at(-1)?.text ?? ''
-  assert.equal(copied, '  line1red\n  line2', 'preserves newline and indentation while stripping ESC and BEL')
+  // R7: what lands on the clipboard is `archive`, not `display`. The indentation
+  // has to survive as the byte it was — a copied Makefile whose tabs became two
+  // spaces no longer runs, and that is the whole point of the tier split.
+  assert.equal(copied, '  line1red\n' + String.fromCharCode(9) + 'line2', 'archive keeps the tab and the newline while stripping ESC and BEL')
   assert.equal(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(copied), false, 'strips ESC, BEL, and unsafe C0 controls')
 })
 
