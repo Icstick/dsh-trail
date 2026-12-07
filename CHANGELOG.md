@@ -2,6 +2,48 @@
 
 All notable changes to `dsh-trail` are documented in this file.
 
+## [0.5.5] - 2026-12-07
+
+Phase 0 收口（`plan/plan.md` 的 P0-1..P0-8、P1-1..P1-12）：只修已验证的缺陷、类型断口与文档漂移，不做结构重组。没有新功能，换来的是安装包、类型、MCP 与连接层回到可靠基线。
+
+### 安全与分发
+
+- **Windows 安装器 PATH 保型（P0-1）**：`ReadUserPathRaw` 原先直接拿 `HKEY_CURRENT_USER` 去查 `HKCU\Path`（漏了 `Environment` 子键），又把 `$R0..$R3` 写成小写（NSIS System 插件里那是指 `$0..$3`），结果每次安装都静默跳过 PATH 更新。改成 `RegGetValueW` 显式读 `HKCU\Environment\Path`、寄存器全大写、路径按补 `;` 的完整段精确匹配；再按 `RegGetValueW` 返回的类型码决定写回 `REG_EXPAND_SZ` 还是 `REG_SZ`——此前用 `WriteRegStr` 会把可扩展串降级成字面量，装一次就让所有 `%VAR%` 条目失效。卸载侧的期望值按安装时追加的同样方式构造，不再自造一份。
+- **安装器 PATH 往返进 CI**：新增 `installer-path-check.yml`，在真实 Windows runner 上装一遍再卸一遍，断言类型保持、`%VAR%` 完好、相似路径（`dsh-trail-old`）不被误判、安装路径精确增删、卸载恢复原值。它抓出并修掉四个此前被当成「已修」的真缺陷：`*i` 输出参数不落变量、`RRF_RT_REG_SZ` 连带接受可扩展串、缺 `RRF_NOEXPAND`、卸载侧分号处理不一致。
+- **供应链（R5/R6）**：17 处 GitHub Action 全部锁到 commit SHA 并加 `persist-credentials: false`（`26e1967`）；两个安装脚本解压前比对 `SHA256SUMS.txt`，失败 `exit 1` 且不留半装目录，缺校验文件默认硬失败、`--allow-unverified` 显式绕过（`086c2c2`）。
+
+### 核心与连接
+
+- **`promptAndWait` 四处竞态（P0-7）**：取消调用与 `close()` 竞态时的同步 `assertOpen()` 异常未捕获；全新会话 `preCursor == null` 时 `claimsOwnTurn(1, 'none')` 把首轮事件全丢掉；`await streamTask` 绕过 `.catch` 丢弃已结算的 `outcome`。三处都补了；结构性的根治留给 Phase 1 的 `TurnTracker`。
+- **`serve --detach` 对 SSH 隧道 Host 100% 失败（P0-4）**：父进程占着 `ssh_local_port` 就等子进程拉同端口，必然撞。改为拉子进程前先 `await conn.cleanup()`，并把已解析的 `--session <id>` 传给子进程让它独立建隧。
+- **缓存 relay 被一次网络抖动杀死（P0-5）**：`ECONNREFUSED` 连撞 5 次（3.75 秒）就 `gaveUp = true` 永久退出。改为只有永久协议错（`NOT_FOUND` / `UNAUTHORIZED` / `INVALID_ARGUMENT`）计入放弃，传输错按带抖动的指数退避一直重连。
+- **库代码接管进程信号（P0-6）**：`startTunnelFor` 里注册 `SIGINT`/`SIGTERM` 并 `process.exit(130)`，会把嵌入它的 SDK / MCP 宿主一起杀掉。移除，隧道回收只绑 `cleanup()` 与调用方 `AbortSignal`。
+- **健康流被误杀（P1-8）**：背压暂停 socket 时心跳死亡倒计时仍在走，20 秒后杀掉一条活着的流；`resume()` 现在刷新存活标记。
+- **`checkStatus()` / 隧道 / boot 的收尾（P1-12）**：`init()` 中途抛错自动清理已建隧道；`1200ms` 超时直传 `readWorkspaces` 不再泄露 WS 与定时器；`waitForPort` 加总截止；`bootHost` 用安全 stdio 避免 `SIGPIPE`；`rpc.mjs` 保留非标准信封的 HTTP 状态码。
+- **Home 启动的 `serve` 隧道（`396bbb4`）**：缓存进程改用自己的空闲端口建隧，不再复用父进程那条。
+
+### 界面与交互
+
+- **git 面板符号链接逃逸（P0-8）**：`loadUntrackedDiff` 只做词法 `path.resolve` 前缀检查，未跟踪的符号链接能读到仓库外。补 `fs.realpathSync` 根路径校验。
+- **主题（P1-1/P1-2）**：`'default'`/`'dark'` → `'midnight'`、`'light'` → `'paper-light'` 的 art pack 别名真正生效，`buildThemeSig` 纳入 `palette.artPack`；两处裸 `reset` 改成补回原前景色，不再把后面整行吃掉。
+- **面板（P1-3/P1-4）**：`/files` 列表模式的滚轮不再被 `clampListScroll` 弹回；`git-pane.stop()` 可重入重启；`copyWithFallback` 透传 `stream`，`/git` 复制失败不再报成功。
+- **CLI 与偏好（P1-5/P1-6/P1-11）**：`Tab` 按提示循环、`Ctrl+A` 切子代理不再互相矛盾；`--format` 接进 `export`；Home 启动 `serve` 透传 `--config` / `--host` / `--cookie-file`；`saveUserPreferences` 改原子 `rename`、保留全量 `details.*`、正确读写 `[theme]` 表；`outerBorder` 默认值统一。
+- **`theme = { ... }` 行内表（`f5e9fb7`）**：配置解析不再和行内表撞车。
+
+### 工具与门禁
+
+- **类型门禁（P0-2）**：`types/core.d.ts` 与 `index.d.ts` 对齐（此前导出三个 `index.d.ts` 里不存在的类型，`ThemeName` 还缺 `'auto'`），CI 增加真实 `tsc --noEmit`。
+- **MCP 定时器泄漏（P0-3）**：`export_markdown` 的 15 秒 `linkTimeoutSignal` 没接 `clear()`，每次调用泄漏一个 ref 定时器，`mcp-server.test.mjs` 从 0.33 秒被拖到 15.33 秒。改 `try/finally` 清理。
+- **导出与 store（P1-9）**：导出捕获 `tool/result` 与 `tool/ptc-dispatch` 的错误；裁剪后重收快照不再打乱 `trimmedMaxSeq` 顺序；`turn/cancelled`、`agent/error` 等终态关闭流式条。
+- **安装脚本与 systemd（P1-10）**：版本号统一剥 `v` 前缀（不再 `vv0.5.4`）；`install.sh` 不往 `$PREFIX/bin` 散落 `LICENSE`、区分 404 与 403/500；`StartLimit*` 移进 `[Unit]`；`show-failures.sh` 不再硬编码 `/tmp/x1`。
+- **断言与死导入**：R8 的三处 `durationMs >= 0` 恒真断言换成有区分力的上界；`api.mjs` 12 条、`client.mjs` 3 条死导入清掉；`npm run check` 覆盖到全部源码模块。
+- **文档**：新增 `CONTEXT.md` 领域词汇表、四份 ADR（渲染底座、无头核心接缝、只读面板与 Pane 接缝、三档净化器）与 `plan/plan.md`（v0.5.5 → v0.6.0 排期）。
+
+### 已知边界
+
+- 本机 NSIS 安装器跑不起来（任何 NSIS exe 在 C 盘 TEMP 下都以写临时文件失败退出，最简探针同样），属机器环境；安装器 PATH 往返只在 CI 的 Windows runner 上验过。
+- `install.ps1` 的动态测试在 ubuntu 上 skip（R4 未做）。
+
 ## [0.5.4] - 2026-12-06
 
 第三次卡在同一条测试上：`two panes alternating widths re-wrap nothing`。`darwin-x64` 两次跑出 5.18 倍和 15.0 倍——**同一条断言给出两个完全不同的比例**，说明「交替 ≈ 单宽」这个前提不成立：两个桶、12 MB 的表，在慢 CPU 上比一个桶、6 MB 贵得多，这个比值根本没在测「缓存有没有生效」。
