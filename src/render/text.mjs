@@ -93,16 +93,17 @@ export function renderEvent(event, details = 'summary') {
  * The plain text a unit stands for, without any of the drawing: what a reader
  * means when they copy a message. Empty when the event carries no prose.
  */
-export function eventText(event) {
+export function eventText(event, sanitize) {
   if (!event) return ''
-  const userText = renderUserText(event)
+  const tier = sanitize ?? { tier: 'display' }
+  const userText = renderUserText(event, tier)
   if (userText) return userText
   const blocks = blocksOf(event)
   if (blocks.length > 0) {
     const parts = []
     for (const block of blocks) {
       if (block?.type === 'text' && block.text != null) {
-        const clean = stripTerminalControls(block.text, { preserveNewlines: true })
+        const clean = stripTerminalControls(block.text, tier)
         if (clean.trim()) parts.push(clean)
       }
     }
@@ -112,14 +113,15 @@ export function eventText(event) {
     const name = event.data?.name != null ? cleanInline(event.data.name) : ''
     const rawArgs = event.data?.arguments
     const argsStr = rawArgs == null ? '' : (typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs))
-    const args = argsStr ? stripTerminalControls(argsStr, { preserveNewlines: true }).trim() : ''
+    const args = argsStr ? stripTerminalControls(argsStr, tier).trim() : ''
     return [name, args].filter(Boolean).join(' ').trim()
   }
   return ''
 }
 
 /** Text of a genuine user turn: an inbox splice, or a message whose role is user. */
-export function renderUserText(event) {
+export function renderUserText(event, sanitize) {
+  const tier = sanitize ?? { tier: 'display' }
   if (event?.type === 'agent/inbox/spliced') {
     const parts = []
     const inserted = Array.isArray(event.data?.inserted) ? event.data.inserted : []
@@ -127,7 +129,7 @@ export function renderUserText(event) {
       const content = Array.isArray(entry?.content) ? entry.content : []
       for (const block of content) {
         if (block?.type === 'text' && block.text != null) {
-          const clean = stripTerminalControls(block.text, { preserveNewlines: true }).trim()
+          const clean = stripTerminalControls(block.text, tier).trim()
           if (clean) parts.push(clean)
         }
       }
@@ -141,7 +143,7 @@ export function renderUserText(event) {
   const parts = []
   for (const block of blocksOf(event)) {
     if (block?.type === 'text' && block.text != null) {
-      const clean = stripTerminalControls(block.text, { preserveNewlines: true }).trim()
+      const clean = stripTerminalControls(block.text, tier).trim()
       if (clean) parts.push(clean)
     }
   }

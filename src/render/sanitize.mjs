@@ -48,6 +48,31 @@ function isBidiControlOrSeparator(code) {
 }
 
 /**
+ * Which whitespace contract a sanitization call is under.
+ *
+ * - `transport` collapses every break to a single space: the text is on its way
+ *   into a one-line field (a path, a name, a log prefix).
+ * - `display` keeps `\n` and renders `\t` as two spaces, because a terminal
+ *   draws a tab as a column jump and the caller wants the same grid.
+ * - `archive` keeps `\n` AND `\t` verbatim. Anything that leaves the terminal —
+ *   an exported Markdown file, `/copy`, `dsh-trail copy` — has to survive a
+ *   round trip through an editor, and a Makefile or a Go source read back with
+ *   four spaces where it had a tab is a different file.
+ *
+ * `preserveNewlines` is the pre-tier spelling and still works: true means
+ * `display`, false means `transport`. A call site that knows it is exporting
+ * should say `tier: 'archive'` outright.
+ */
+export const SANITIZE_TIERS = Object.freeze(['transport', 'display', 'archive'])
+
+function resolveSanitizeTier(options, fallback) {
+  const opts = options && typeof options === 'object' ? options : {}
+  if (SANITIZE_TIERS.includes(opts.tier)) return opts.tier
+  if (typeof opts.preserveNewlines === 'boolean') return opts.preserveNewlines ? 'display' : 'transport'
+  return fallback
+}
+
+/**
  * Create a streaming ECMA-48 control-sequence stripper.
  *
  * Sequences split across `push(chunk)` boundaries remain buffered in the state
@@ -56,8 +81,8 @@ function isBidiControlOrSeparator(code) {
  * rest of the stream.
  */
 export function createControlStripper(options) {
-  const { preserveNewlines = true, maxBuffer = 4096 } =
-    options && typeof options === 'object' ? options : {}
+  const { maxBuffer = 4096 } = options && typeof options === 'object' ? options : {}
+  const tier = resolveSanitizeTier(options, 'display')
   const limit = Number.isInteger(maxBuffer) && maxBuffer > 0 ? maxBuffer : 4096
   let state = STATE_TEXT
   let seqLen = 0
@@ -152,12 +177,12 @@ export function createControlStripper(options) {
         }
         if (code === 0x0a) {
           flushRun(i)
-          out += preserveNewlines ? '\n' : ' '
+          out += tier === 'transport' ? ' ' : '\n'
           continue
         }
         if (code === 0x09) {
           flushRun(i)
-          out += preserveNewlines ? '  ' : ' '
+          out += tier === 'transport' ? ' ' : tier === 'archive' ? '\t' : '  '
           continue
         }
         if (
@@ -283,9 +308,9 @@ export function createControlStripper(options) {
 /** One-shot sanitization for terminal text using the same ECMA-48 state machine. */
 export function stripTerminalControls(text, options) {
   if (text === null || text === undefined) return ''
-  const { preserveNewlines = false, maxBuffer = 4096 } =
-    options && typeof options === 'object' ? options : {}
-  const stripper = createControlStripper({ preserveNewlines, maxBuffer })
+  const { maxBuffer = 4096 } = options && typeof options === 'object' ? options : {}
+  const tier = resolveSanitizeTier(options, 'transport')
+  const stripper = createControlStripper({ tier, maxBuffer })
   const out = stripper.push(text)
   stripper.flush()
   return out

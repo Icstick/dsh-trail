@@ -4,8 +4,11 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { renderUserText, eventText } from '../render/text.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
 
+// Export text is `archive`: it leaves the terminal and has to read back the way
+// it was written. A Makefile or a Go file whose tabs arrived as two spaces is a
+// different file, and the terminal's column arithmetic does not apply here.
 const cleanBlock = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: true }).trim()
+  stripTerminalControls(String(value ?? ''), { tier: 'archive' }).trim()
 
 /**
  * Extract sanitized session metadata and transcript entries for Markdown, HTML, and JSON exporters.
@@ -31,14 +34,14 @@ export function extractSessionExportData(state, { sessionId, includeTools = fals
 
     if (event.type === 'user/message' || event.type === 'agent/inbox/spliced') {
       if (classifyInboxOrUserEvent(event) !== 'user') continue
-      const text = cleanBlock(renderUserText(event))
+      const text = cleanBlock(renderUserText(event, { tier: 'archive' }))
       if (!text) continue
       counts.user += 1
       entries.push({ kind: 'user', seq, time, text })
       continue
     }
     if (event.type === 'assistant/message') {
-      const text = cleanBlock(eventText(event))
+      const text = cleanBlock(eventText(event, { tier: 'archive' }))
       if (!text) continue
       counts.assistant += 1
       entries.push({ kind: 'assistant', seq, time, text })

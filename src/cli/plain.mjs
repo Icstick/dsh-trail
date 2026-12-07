@@ -207,7 +207,9 @@ export function createPlain({ rpc, BASE, cookie, followSession, followLiveSessio
       writeLine(wanted ? 'no event with seq ' + cleanInline(wanted) : 'no message with text in this session')
       return
     }
-    const clean = stripTerminalControls(eventText(picked), { preserveNewlines: true })
+    // `dsh-trail copy` writes to stdout for a shell redirect; keep the tab so a
+    // copied Makefile is still a Makefile.
+    const clean = stripTerminalControls(eventText(picked, { tier: 'archive' }))
     if (!clean.trim()) {
       writeLine('no message with text in this session')
       return

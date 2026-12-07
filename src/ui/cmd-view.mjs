@@ -16,7 +16,10 @@ import { MASCOT_MODES, MASCOT_POSES, resolveMascotPose, renderMascotPreview } fr
 const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
 
 export function extractCodeBlocks(rawText) {
-  const clean = stripTerminalControls(String(rawText ?? ''), { preserveNewlines: true })
+  // A copied code block is `archive`, not `display`: the fence has to be found in
+  // the same text the user will paste, and a tab turned into two spaces changes
+  // what runs (make) or what compiles (Go, Python).
+  const clean = stripTerminalControls(String(rawText ?? ''), { tier: 'archive' })
   if (!clean) return []
   const lines = clean.split('\n')
   const blocks = []
@@ -77,7 +80,7 @@ const streamingTextOf = state => {
   const parts = []
   for (const [, entry] of state?.streaming ?? []) {
     if (entry?.done || !entry?.text) continue
-    const clean = stripTerminalControls(entry.text, { preserveNewlines: true })
+    const clean = stripTerminalControls(entry.text, { tier: 'archive' })
     if (clean.trim()) parts.push(clean)
   }
   return parts.join('\n')
@@ -350,7 +353,9 @@ export async function runViewCommand(text, ctx) {
         ? events.find((event, index) => 'e' + (event?.seq ?? index) === id)
         : null
       const event = anchored ?? [...events].reverse().find(entry => eventText(entry).trim() !== '')
-      value = eventText(event)
+      // What `/copy` puts on the clipboard is `archive`: it is about to leave the
+      // terminal, so it keeps the tabs the transcript had.
+      value = eventText(event, { tier: 'archive' })
     }
     if (!value.trim()) {
       notifyNote(ctx, '没有可复制的文字' + (id ? '（选中项为空）' : ''), { level: 'warn' })
