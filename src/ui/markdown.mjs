@@ -2,12 +2,12 @@
 // fenced code blocks (no right/bottom border), headings, nested lists,
 // blockquotes, horizontal rules, CJK-aligned tables, inline styles & safe OSC 8.
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { parseFenceOpen, isFenceClose } from '../render/fence.mjs'
 import { highlightCodeLine } from './syntax.mjs'
 import { isDiffLanguage, renderDiffBlock } from './diff.mjs'
 import { clipTo, padTo, visibleWidth, wrap } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
 
-const FENCE_OPEN = /^\s*(\u0060{3,}|~{3,})(.*)$/
 const HEADING = /^(#{1,6})\s+(.*)$/
 const BULLET = /^(\s*)([-*+])\s+(.*)$/
 const ORDERED = /^(\s*)(\d+[.)])\s+(.*)$/
@@ -380,8 +380,7 @@ export function markdownLines(text, options = {}) {
     const raw = lines[idx]
 
     if (fenced) {
-      const closeRe = new RegExp('^\\s*' + fenceChar + '{' + fenceLen + ',}\\s*$')
-      if (closeRe.test(raw)) {
+      if (isFenceClose(raw, fenceChar, fenceLen)) {
         if (diffBuffer) {
           out.push(...renderDiffBlock(diffBuffer, {
             palette,
@@ -419,13 +418,12 @@ export function markdownLines(text, options = {}) {
       continue
     }
 
-    const open = raw.match(FENCE_OPEN)
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+    const open = parseFenceOpen(raw)
+    if (open) {
       fenced = true
-      fenceChar = open[1][0]
-      fenceLen = open[1].length
-      const langMatch = open[2].trim().match(/^([^\s`~]+)/)
-      fenceLabel = langMatch ? langMatch[1] : 'code'
+      fenceChar = open.char
+      fenceLen = open.len
+      fenceLabel = open.lang || 'code'
       syntaxState = null
       blockCount += 1
       if (codeBlockCounter && typeof codeBlockCounter === 'object') codeBlockCounter.value = blockCount

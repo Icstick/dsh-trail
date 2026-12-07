@@ -3,6 +3,7 @@ import { CATEGORIES, LEVELS } from './detail.mjs'
 import { eventText } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { parseFenceOpen, isFenceClose } from '../render/fence.mjs'
 import { padTo, clipFlat } from './width.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
@@ -13,7 +14,6 @@ import { PRESETS, normalizeContrast } from './theme.mjs'
 import { ART_PACK_OPTIONS, ART_PACKS, isValidArtPack, normalizeArtPack } from './art-pack.mjs'
 import { MASCOT_MODES, MASCOT_POSES, resolveMascotPose, renderMascotPreview } from './ascii-art.mjs'
 
-const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
 
 export function extractCodeBlocks(rawText) {
   // A copied code block is `archive`, not `display`: the fence has to be found in
@@ -30,8 +30,7 @@ export function extractCodeBlocks(rawText) {
 
   for (const line of lines) {
     if (fenced) {
-      const closeRe = new RegExp('^\\s*' + fenceChar + '{' + fenceLen + ',}\\s*$')
-      if (closeRe.test(line)) {
+      if (isFenceClose(line, fenceChar, fenceLen)) {
         blocks.push(buf.join('\n'))
         fenced = false
         fenceChar = ''
@@ -42,11 +41,11 @@ export function extractCodeBlocks(rawText) {
       buf.push(line)
       continue
     }
-    const open = line.match(FENCE_OPEN_RE)
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+    const open = parseFenceOpen(line)
+    if (open) {
       fenced = true
-      fenceChar = open[1][0]
-      fenceLen = open[1].length
+      fenceChar = open.char
+      fenceLen = open.len
       buf = []
     }
   }

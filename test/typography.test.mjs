@@ -1,14 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { wrap, visibleWidth } from '../src/ui/width.mjs'
-import {
-  createControlStripper as uiCreateControlStripper,
-  stripTerminalControls as uiStripTerminalControls,
-} from '../src/ui/sanitize.mjs'
-import {
-  createControlStripper as renderCreateControlStripper,
-  stripTerminalControls as renderStripTerminalControls,
-} from '../src/render/sanitize.mjs'
 import { COMPACT_COLUMNS, SHORT_ROWS, isCompact, isShortRows } from '../src/ui/responsive.mjs'
 
 const NO_START = new Set([...'，。、；：？！…—·’”》」』】）〕〉〗｝］.,;:?!)]}'])
@@ -88,20 +80,6 @@ test('wrap anti-infinite-loop guards hold under extreme punctuation and narrow w
   assert.equal(overIndented.join(''), 'abcdef')
   assert.equal(overIndented[0], 'abcd')
   assert.deepEqual(overIndented.slice(1), ['e', 'f'])
-})
-
-test('src/ui/sanitize.mjs re-exports canonical src/render/sanitize.mjs without duplication', () => {
-  assert.equal(uiCreateControlStripper, renderCreateControlStripper)
-  assert.equal(uiStripTerminalControls, renderStripTerminalControls)
-
-  const dirty = '\x1b[31mred\x1b[0m\x1b]0;title\x07\x90dcs\x9c\x00\x07ok\r\nnext'
-  assert.equal(uiStripTerminalControls(dirty, { preserveNewlines: true }), 'redok\nnext')
-  assert.equal(uiStripTerminalControls(dirty, { preserveNewlines: false }), 'redok next')
-
-  const stripper = uiCreateControlStripper({ preserveNewlines: true, maxBuffer: 6 })
-  assert.equal(stripper.push('a\x1b]0;'), 'a')
-  assert.equal(stripper.push('xyz'), 'z')
-  assert.equal(stripper.flush(), '')
 })
 
 test('responsive compact and short-row helpers enforce exact boundaries', () => {

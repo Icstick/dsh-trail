@@ -1,6 +1,9 @@
 // Multi-format session exporters (Markdown, self-contained XSS-safe HTML, structured JSON).
 import path from 'node:path'
 import { extractSessionExportData, formatSessionMarkdown } from './export-md.mjs'
+// Fence parsing lives in src/render/fence.mjs: the renderer, the exporter and the
+// code-block copier must agree on where a block starts and ends.
+import { parseFenceOpen, isFenceClose } from '../render/fence.mjs'
 
 export const EXPORT_FORMATS = Object.freeze(['md', 'html', 'json'])
 
@@ -60,8 +63,7 @@ function renderBodyHtml(text) {
 
   for (const line of lines) {
     if (fenced) {
-      const closeRe = new RegExp('^\\s*' + fenceChar + '{' + fenceLen + ',}\\s*$')
-      if (closeRe.test(line)) {
+      if (isFenceClose(line, fenceChar, fenceLen)) {
         flushCode()
         fenced = false
         fenceChar = ''
@@ -72,14 +74,13 @@ function renderBodyHtml(text) {
       codeBuf.push(line)
       continue
     }
-    const open = line.match(/^\s*(`{3,}|~{3,})(.*)$/)
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+    const open = parseFenceOpen(line)
+    if (open) {
       flushText()
       fenced = true
-      fenceChar = open[1][0]
-      fenceLen = open[1].length
-      const langMatch = open[2].trim().match(/^([^\s`~]+)/)
-      fenceLang = langMatch ? langMatch[1] : 'code'
+      fenceChar = open.char
+      fenceLen = open.len
+      fenceLang = open.lang || 'code'
       continue
     }
     textBuf.push(line)

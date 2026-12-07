@@ -61,7 +61,7 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 - **模型与队列**：`/model` 切当前会话、`/model global` 改全局默认；`/queue` 支持面板 `d` 删 / `s` 转插话 / `e` 借输入框改写。**插话的语义是「排到队尾、这一轮结束后注入」**，不是插到下一个。
 
 ### 连、安全与资源护栏（含 Phase 2 `M-SEC`）
-- **终端控制序列净化**：`src/render/sanitize.mjs`（以及 `src/ui/sanitize.mjs` 3 行兼容重导出）提供流式 `createControlStripper` 与 `stripTerminalControls`，在渲染、纯文本 CLI、待答卡、缓存摘要与 `doctor` 路径统一剥离 ECMA-48 CSI / OSC / DCS / PM / SOS / APC 与危险 C0/C1 序列，防分片逃逸与终端注入。
+- **终端控制序列净化**：`src/render/sanitize.mjs` 提供流式 `createControlStripper` 与 `stripTerminalControls`（三档 `transport` / `display` / `archive`，`preserveNewlines` 为旧写法），在渲染、纯文本 CLI、待答卡、缓存摘要与 `doctor` 路径统一剥离 ECMA-48 CSI / OSC / DCS / PM / SOS / APC 与危险 C0/C1 序列，防分片逃逸与终端注入。
 - **严格传输策略**：`assertTransportPolicy` 默认**严禁向非回环地址的明文 `http:`/`ws:` 发送 Cookie**（含局域网与 Tailscale/WireGuard IP；仅 `127.0.0.1`、`127.0.0.0/8`、`::1`、`localhost` 视为回环），阻断时给出可执行修复指引（`ssh` 隧道、`https:` 或在 `[[hosts]]` 显式配置 `allow_insecure = true`）。
 - **RPC / WS 流 / 启动 / 隧道 / 探针护栏**：
   - `rpc.mjs`：超时限制（`15_000ms`）、响应上限（`16 MiB`）、`authority` 透传。
@@ -262,7 +262,7 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 
 ## 代码结构
 
-共 **115 个 `.mjs` 文件 / 37,522 行**（按 `.split('\n')` 计；含 `ui/sanitize.mjs` 3 行兼容重导出）。
+共 **115 个 `.mjs` 文件 / 38,308 行**（按 `.split('\n')` 计，2026-12-07 复核）。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
