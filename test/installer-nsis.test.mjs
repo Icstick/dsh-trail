@@ -26,17 +26,26 @@ test('NSIS reads HKCU\\Environment\\Path through the subkey, not the HKCU root',
   // A probe against the HKCU root returns ERROR_FILE_NOT_FOUND every time, the
   // value type is never established, and PATH is then silently left alone: the
   // installer would appear to succeed while changing nothing.
-  assert.match(
-    nsi,
-    /System::Call 'ADVAPI32::RegOpenKeyExW\(p \$R0, t \$9, i 0, i 0x20019, \*p \.R7\) i \.R8'/u,
-    'must open HKCU\\Environment before probing the value type',
+  //
+  // Two shapes satisfy this: RegGetValueW with an explicit "Environment" subkey,
+  // or RegOpenKeyExW followed by RegQueryValueExW on the opened handle. The
+  // assertion pins the subkey, not the API — rewriting the probe from one shape
+  // to the other must not turn this test red.
+  const viaGetValue = nsi.includes('ADVAPI32::RegGetValueW(p $R0, t "Environment", t "Path"')
+  const viaOpenKey = nsi.includes('ADVAPI32::RegOpenKeyExW(p $R0, t $9, i 0, i 0x20019, *p .R7) i .R8')
+  assert.ok(viaGetValue || viaOpenKey, 'the type probe must go through the Environment subkey, not the HKCU root')
+  assert.equal(
+    /ADVAPI32::RegGetValueW\(p \$R0, p 0,/u.test(nsi),
+    false,
+    'must not ask RegGetValueW for Path straight off the HKCU root',
   )
-  assert.match(
-    nsi,
-    /System::Call 'ADVAPI32::RegQueryValueExW\(p \$R7,/u,
-    'the type probe must query Path through the opened Environment key',
-  )
-  assert.match(nsi, /System::Call 'ADVAPI32::RegCloseKey\(p \$R7\)/u, 'the opened key has to be closed')
+  if (viaOpenKey) {
+    assert.ok(
+      nsi.includes('ADVAPI32::RegQueryValueExW(p $R7,'),
+      'the type probe must query Path through the opened Environment key',
+    )
+    assert.ok(nsi.includes('ADVAPI32::RegCloseKey(p $R7)'), 'the opened key has to be closed')
+  }
 })
 
 test('NSIS System::Call results land in NSIS variables, not plugin registers', () => {
