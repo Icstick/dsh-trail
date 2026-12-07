@@ -722,7 +722,14 @@ test('installers write HKCU\\Environment\\Path back with the registry type it al
   // ReadRegStr hands the stored text back as it is; ReadRegExpandStr is the one
   // that expands, and expanding before writing bakes the variables in for good.
   assert.equal(/ReadRegExpandStr/u.test(nsi), false, 'ReadRegExpandStr would write an expanded PATH back')
-  assert.match(nsi, /System::Call 'ADVAPI32::RegQueryValueExW\(/u, 'NSIS has no instruction for the value type; advapi32 has to be asked directly')
+  // The value type has to be asked of advapi32 directly — NSIS has no
+  // instruction that reports it. Either shape counts: RegGetValueW answers
+  // type and data in one call, RegQueryValueExW does it through an opened key.
+  assert.match(
+    nsi,
+    /System::Call 'ADVAPI32::(RegGetValueW|RegQueryValueExW)\(/u,
+    'NSIS has no instruction for the value type; advapi32 has to be asked directly',
+  )
   assert.match(nsi, /\$\{If\} \$R9 == \$\{DSHTRAIL_REG_EXPAND_SZ\}\n\s+WriteRegExpandStr HKCU "Environment" "Path"/u, 'install must keep REG_EXPAND_SZ')
   assert.match(nsi, /\$\{If\} \$R6 == \$\{DSHTRAIL_REG_EXPAND_SZ\}\n\s+WriteRegExpandStr HKCU "Environment" "Path"/u, 'uninstall must keep REG_EXPAND_SZ')
   nsiLines.forEach((line, i) => {

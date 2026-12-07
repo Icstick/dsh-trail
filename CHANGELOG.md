@@ -2,6 +2,16 @@
 
 All notable changes to `dsh-trail` are documented in this file.
 
+## [0.5.6] - 2026-12-07
+
+0.5.5 没发出来：release 在六个平台的单元测试上全红。红的是测试自己的假设，不是产品代码——修的是三条断言，产品行为一行没动。
+
+两处把实现细节钉死了：`installer-nsis.test.mjs` 要求用 `RegOpenKeyExW` 打开 `Environment` 子键、`prod-dist.test.mjs` 要求用 `RegQueryValueExW` 问值类型，而 `.nsi` 早已改成 `RegGetValueW(hkey, "Environment", "Path", ...)`——一条调用既能带子键、又能同时报出类型，两种写法功能等价。断言改成守不变量：必须走 `Environment` 子键、不许直接读 HKCU 根，用哪个 API 不限。
+
+第三处是平台假设：`install-checksum.test.mjs` 的 fixture 里只写了 `win32-x64.zip`，而 arm64 runner 上脚本按真实的 `PROCESSOR_ARCHITECTURE` 推导出 `win32-arm64.zip`，于是走到「不在清单里」分支，而不是这条测试要守的「校验和不匹配」。夹具改成同时列两个平台名，断言接受任一——守的是 mismatch 那条路，不是哪一个 zip 名。
+
+0.5.6 = 0.5.5 的全部内容 + 这三处测试修正。
+
 ## [0.5.5] - 2026-12-07
 
 Phase 0 收口（`plan/plan.md` 的 P0-1..P0-8、P1-1..P1-12）：只修已验证的缺陷、类型断口与文档漂移，不做结构重组。没有新功能，换来的是安装包、类型、MCP 与连接层回到可靠基线。

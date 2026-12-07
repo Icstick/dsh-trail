@@ -308,8 +308,12 @@ test('install.ps1 stops on a checksum mismatch without creating the install dire
     return
   }
   withTmp(dir => {
+    // Which asset name the script derives depends on the runner's real
+    // PROCESSOR_ARCHITECTURE — Windows re-sets it when the child starts, so the
+    // AMD64 below does not reach arm64. List both names instead of guessing: the
+    // branch this test guards is the mismatch, not which zip happened to be picked.
     const sumsWrong = path.join(dir, 'wrong.txt')
-    fs.writeFileSync(sumsWrong, OTHER + '  dsh-trail-win32-x64.zip\n')
+    fs.writeFileSync(sumsWrong, OTHER + '  dsh-trail-win32-x64.zip\n' + OTHER + '  dsh-trail-win32-arm64.zip\n')
     const driver = [
       "$ErrorActionPreference = 'Stop'",
       'function Invoke-WebRequest {',
@@ -354,7 +358,7 @@ test('install.ps1 stops on a checksum mismatch without creating the install dire
 
     const mismatch = run('present').out
     assert.ok(mismatch.error, 'a mismatch has to throw so the install never reaches the extract step')
-    assert.match(mismatch.error, /SHA256 mismatch for dsh-trail-win32-x64\.zip/u)
+    assert.match(mismatch.error, /SHA256 mismatch for dsh-trail-win32-(x64|arm64)\.zip/u)
     assert.match(mismatch.error, new RegExp('expected: ' + OTHER, 'u'))
     assert.match(mismatch.error, new RegExp('actual:   ' + sha256('not an archive'), 'u'))
     assert.equal(mismatch.dirExists, false, 'a refused install must not leave an install directory behind')
@@ -368,7 +372,7 @@ test('install.ps1 stops on a checksum mismatch without creating the install dire
     const optIn = run('missing', true)
     assert.doesNotMatch(String(optIn.out.error ?? ''), /cannot be verified|does not publish/u, 'the opt-in has to open the gate')
     assert.match(optIn.text, /could not use SHA256SUMS\.txt/u, 'the opt-in run has to warn instead of stopping')
-    assert.match(optIn.text, /Extracting dsh-trail-win32-x64\.zip/u, 'the run continues past the checksum gate')
+    assert.match(optIn.text, /Extracting dsh-trail-win32-(x64|arm64)\.zip/u, 'the run continues past the checksum gate')
   })
 })
 
