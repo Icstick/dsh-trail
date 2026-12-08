@@ -139,13 +139,18 @@ export function createScreenView(ctx) {
     return t && t !== '(untitled)' ? t : String(pane?.state?.header?.title ?? '')
   }
 
-  /** The width one pane's transcript gets, given the current layout. */
-  const bodyWidth = () => {
+  /**
+   * The width one pane's transcript gets, given the current layout.
+   * `bodyPalette` is the palette the caller is about to paint the body with
+   * (the dimmed one while a modal is open); the side panel sits on that same
+   * surface, so it is measured and coloured with it too.
+   */
+  const bodyWidth = (bodyPalette = null) => {
     const { columns: rawWidth, rows: rawRows } = screen.size()
     const borderOn = isOuterBorderOn()
     const width = borderOn ? rawWidth - 2 : rawWidth
     const rows = borderOn ? rawRows - 2 : rawRows
-    const pal = currentPalette()
+    const pal = bodyPalette ?? currentPalette()
     if (curActivePanel()) {
       const each = Math.max(1, width)
       return { each, widths: [each], panel: null, visible: [] }
@@ -235,7 +240,6 @@ export function createScreenView(ctx) {
     const activeTheme = currentTheme()
     const borderOn = isOuterBorderOn()
     const focus = ctx.focus()
-    const { each, widths, panel, visible } = bodyWidth()
     const { columns: rawColumns, rows: rawRows } = screen.size()
     const columns = borderOn ? rawColumns - 2 : rawColumns
     const rows = borderOn ? rawRows - 2 : rawRows
@@ -247,7 +251,9 @@ export function createScreenView(ctx) {
 
     // Layers are resolved before the transcript so a modal can dim it in the same
     // pass — painting the body twice per frame would cost more than the depth is
-    // worth. The card itself keeps the bright palette.
+    // worth. Everything that sits on the surface behind the card (transcript and
+    // side panel) paints with the dimmed palette; the card, the top bar, the
+    // dividers and the composer keep the bright one.
     const toastLine = toast?.render?.(columns, pal) ?? null
     const prefixLabel = keymap.label('app:prefix')
     const prefixHintText = ctx.prefix()
@@ -274,6 +280,9 @@ export function createScreenView(ctx) {
       ? layers.entries({ width: columns, maxRows, palette: pal, panes, split: ctx.split() })
       : undefined
     const bodyPal = (layerEntries ?? []).some(entry => entry.modal) ? dimPalette(pal) : null
+    // Measured after the layers: a modal card takes rows off the body, and the
+    // side panel has to be rendered with the palette the body is drawn with.
+    const { each, widths, panel, visible } = bodyWidth(bodyPal)
     const layerInput = layerEntries ?? layers.lines()
     const layerRowsCount = typeof screen.layerRows === 'function'
       ? screen.layerRows(layerInput, columns, contentRows, baseChrome, inputExtra).length

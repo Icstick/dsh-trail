@@ -3,6 +3,9 @@
 //   2. 100x30 (normal split: global top statusBar + 2 vertical panes + headers + │ padding + list-layer card + Toast pill)
 //   3. 50x24  (narrow: CJK/ZWJ composer + compact completion + pending rounded card stacked above)
 //   4. 80x24  (empty-session centered CJK wordmark w/ bg exclusion + CJK/ZWJ cursor + list-layer alignment)
+//   5. 120x35 (wide overlay depth under a truecolor theme: transcript + side panel repainted dimmed,
+//             card/top bar/composer bright, restored on close)
+//   6. 120x28 (same overlay depth on ansi256: the dim falls back to SGR 2 faint)
 // Note: home.mjs and picker.mjs 80x24 screens belong to M-TUI-5A (home.test.mjs / picker.test.mjs) and M-FINAL.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -11,6 +14,8 @@ import { createScreenView } from '../src/ui/session-screen.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
+import { paletteOf } from '../src/ui/palette.mjs'
+import { dimPalette, dimSgr } from '../src/ui/dim.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createBottom } from '../src/ui/bottom.mjs'
 import { createToast } from '../src/ui/toast.mjs'
@@ -387,4 +392,147 @@ test('Golden Frame 4 (80x24): empty-session centered CJK wordmark + CJK/ZWJ curs
   assert.ok(cardRows.length >= 4)
   const widths = new Set(cardRows.map(r => visibleWidth(r)))
   assert.equal(widths.size, 1, 'all rounded card rows share identical right-edge alignment: ' + JSON.stringify([...widths]))
+})
+
+// ---------------------------------------------------------------------------
+// Overlay depth (B4): a modal card pushes the transcript *back* by repainting it
+// with a palette mixed toward the darkest surface. A terminal has no alpha
+// channel, so "dimmed" means different SGR bytes for the same characters -- never
+// an extra colour layer painted on top. The side panel sits on that same surface,
+// so it is pushed back together with the transcript, while the card, the top bar
+// and the composer keep the full-brightness palette.
+
+const rowOf = (frameText, needle) =>
+  frameText.split('\r\n').find(row => stripAnsi(row).includes(needle)) ?? ''
+
+/** The SGR sequence in effect immediately before `needle` inside one raw row. */
+const sgrBefore = (row, needle) => {
+  const at = row.indexOf(needle)
+  if (at < 0) return ''
+  const seqs = [...row.slice(0, at).matchAll(/\x1b\[[0-9;]*m/gu)]
+  return seqs.length > 0 ? seqs[seqs.length - 1][0] : ''
+}
+
+/** Bright frame, the same frame with a list card open, and the frame after closing it. */
+const overlayScene = ({ themeName = 'midnight', capability = 'truecolor', columns = 120, rows = 35 } = {}) => {
+  const state = createSessionState()
+  state.ingest({
+    type: 'snapshot',
+    header: { id: 'session-overlay120', title: '遮罩景深' },
+    projections: { values: { title: '遮罩景深', contextPressure: { projectedTokens: 42000, contextWindow: 128000 } } },
+    cursor: 2,
+    hasMore: false,
+    records: [
+      {
+        event: {
+          seq: 1,
+          type: 'agent/inbox/spliced',
+          data: { inserted: [{ content: [{ type: 'text', text: '[work-state]\ngoal: 压暗侧栏\nnext: B4 浮层遮罩' }] }] },
+        },
+      },
+      {
+        event: {
+          seq: 2,
+          type: 'assistant/message',
+          data: { message: { role: 'assistant', content: [{ type: 'text', text: 'OVERLAY_BODY_MARKER 浮层下的正文' }] } },
+        },
+      },
+    ],
+  })
+
+  const stream = fakeStream(columns, rows)
+  const screen = new Screen(stream)
+  const theme = createTheme(themeName, { capability })
+  const layers = createLayers()
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
+  const panes = [{
+    sessionId: 'session-overlay120',
+    state,
+    extra: { connected: true, running: false, note: '', queueSize: 0 },
+    scroll: 0,
+  }]
+  const view = createScreenView({
+    screen, keymap: createKeymap(), details: createDetails({}), theme, capability, panes, layers, ui,
+    sidepanelWorkState: true,
+    focus: () => 0, split: () => false, orientation: () => 'vertical', prefix: () => false,
+    state: () => state, extra: () => panes[0].extra,
+  })
+
+  const frames = {}
+  view.draw()
+  frames.bright = stream.text
+  stream.clear()
+  openList(ui, {
+    title: '会话列表',
+    hint: '↑↓ 选 · Enter 切 · Esc 关',
+    rows: [{ label: '遮罩景深 · dsh-trail' }, { label: '侧栏压暗 · dsh-trail' }],
+  })
+  layers.push(createListLayer(ui))
+  view.draw()
+  frames.overlay = stream.text
+  stream.clear()
+  ui.list = null
+  view.draw()
+  frames.restored = stream.text
+
+  const pal = paletteOf(theme, capability)
+  return { frames, pal, dim: dimPalette(pal) }
+}
+
+test('Golden Frame 5 (120x35 wide): a modal card repaints the transcript and the side panel with the dimmed palette, keeps the card and chrome bright, and restores on close', () => {
+  const { frames, pal, dim } = overlayScene()
+  const { bright, overlay, restored } = frames
+  assertFrameBounds(bright, 120, 35, '120x35/bright')
+  assertFrameBounds(overlay, 120, 35, '120x35/overlay')
+  assert.notEqual(dim.assistantText, pal.assistantText, 'the blend actually changes the colour')
+
+  // 1. Baseline: transcript and side panel values use the full palette.
+  const brightBody = rowOf(bright, 'OVERLAY_BODY_MARKER')
+  const brightGoal = rowOf(bright, 'goal')
+  assert.equal(sgrBefore(brightBody, 'OVERLAY_BODY_MARKER'), pal.assistantText)
+  assert.equal(sgrBefore(brightGoal, '压暗侧栏'), pal.assistantText)
+
+  // 2. Under the card the same characters are repainted with the dimmed palette ...
+  const dimBody = rowOf(overlay, 'OVERLAY_BODY_MARKER')
+  const dimGoal = rowOf(overlay, 'goal')
+  assert.equal(sgrBefore(dimBody, 'OVERLAY_BODY_MARKER'), dim.assistantText)
+  assert.equal(sgrBefore(dimGoal, '压暗侧栏'), dim.assistantText)
+  // ... and only the colours changed: same text, same columns, nothing laid on top.
+  assert.equal(stripAnsi(dimBody), stripAnsi(brightBody))
+  assert.equal(visibleWidth(stripAnsi(dimBody)), visibleWidth(stripAnsi(brightBody)))
+  const railPart = row => {
+    const plain = stripAnsi(row)
+    const at = plain.lastIndexOf('\u2502')
+    return at >= 0 ? plain.slice(at) : plain
+  }
+  assert.equal(railPart(dimGoal), railPart(brightGoal), 'the side panel keeps its text, only its colours are pushed back')
+  assert.equal(overlay.includes(pal.assistantText + '  OVERLAY_BODY_MARKER'), false)
+
+  // 3. The card itself stays at full brightness (borderFocus, not the dimmed one).
+  const cardRow = rowOf(overlay, '会话列表')
+  assert.ok(cardRow.includes(pal.borderFocus + '\u256d\u2500 '), 'the card border keeps the bright palette')
+  assert.equal(cardRow.includes(dim.borderFocus), false)
+
+  // 4. Chrome is not repainted at all: what was bright on screen stays bright bytes.
+  assert.equal(stripAnsi(overlay).includes('\u25cf 遮罩景深'), false, 'top status bar is not repainted')
+  assert.equal(stripAnsi(overlay).includes('输入消息 \u00b7 @ 文件'), false, 'composer is not repainted')
+
+  // 5. Closing the card puts the transcript and the panel back on the bright palette.
+  assert.equal(sgrBefore(rowOf(restored, 'OVERLAY_BODY_MARKER'), 'OVERLAY_BODY_MARKER'), pal.assistantText)
+  assert.equal(sgrBefore(rowOf(restored, 'goal'), '压暗侧栏'), pal.assistantText)
+  assert.equal(restored.includes(dim.assistantText), false, 'no dimmed role survives the close')
+})
+
+test('Golden Frame 6 (120x28 wide, ansi256): the same overlay depth falls back to SGR 2 faint on transcript and side panel while the card stays unfainted', () => {
+  const { frames, pal } = overlayScene({ themeName: 'catppuccin-mocha', capability: 'ansi256', rows: 28 })
+  const { bright, overlay } = frames
+  assertFrameBounds(bright, 120, 28, '120x28/bright')
+  assertFrameBounds(overlay, 120, 28, '120x28/overlay')
+
+  const faint = dimSgr(pal.assistantText)
+  assert.equal(faint, pal.assistantText.slice(0, -1) + ';2m', '256-colour roles gain the faint attribute, not a blend')
+  assert.equal(sgrBefore(rowOf(bright, 'OVERLAY_BODY_MARKER'), 'OVERLAY_BODY_MARKER'), pal.assistantText)
+  assert.equal(sgrBefore(rowOf(overlay, 'OVERLAY_BODY_MARKER'), 'OVERLAY_BODY_MARKER'), faint)
+  assert.equal(sgrBefore(rowOf(overlay, 'goal'), '压暗侧栏'), faint)
+  assert.ok(rowOf(overlay, '会话列表').includes(pal.borderFocus + '\u256d\u2500 '), 'the card border keeps the untouched role')
 })
