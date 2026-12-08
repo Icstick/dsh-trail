@@ -10,6 +10,96 @@ import { openList, closeList } from './list-layer.mjs'
 import { resolveExportFormat, formatSession } from './export-format.mjs'
 import { buildSessionIndex, filterSessions, groupByWorkspace } from './session-index.mjs'
 
+// Notes, titles and hints for the session commands.
+const LABELS = Object.freeze({
+  usageRename: '用法：/rename 新标题',
+  renamed: '已改名：',
+  renameFailed: '改名失败：',
+  missingSessionId: 'Host 没有返回会话 id',
+  created: '已新建：',
+  createdMid: ' · ',
+  createFailed: '新建失败：',
+  sessionsSuffix: ' 个会话',
+  currentDirTag: '○ [当前会话目录]  ·  ',
+  pickWsTitlePrefix: '选择工作区新建会话 (',
+  pickWsTitleSuffix: ')',
+  pickWsHint: '↑↓ 选 · Enter 新建 · Esc 关闭',
+  noSuchWsPrefix: '没有第 ',
+  noSuchWsMid: ' 个工作区（共 ',
+  noSuchWsSuffix: ' 个）',
+  usageNew: '用法：/new [工作区序号|目录]',
+  archived: '已归档',
+  archiveNotApplied: '归档未生效',
+  unarchived: '已取消归档',
+  runningCannotArchive: '会话运行中，先 Ctrl+C 停止再归档',
+  archiveFailed: '归档失败：',
+  unarchiveFailed: '取消归档失败：',
+  missingNewSessionId: 'Host 没有返回新会话 id',
+  forked: '已 fork 到 ',
+  forkFailed: 'fork 失败：',
+  outlineLabel: '轨迹',
+  outlineEmpty: '  这个会话还没有轮次记录',
+  escClose: 'Esc 关闭',
+  outlineTitlePrefix: '轨迹 · ',
+  outlineRoundsMid: ' 轮 · ',
+  outlineStepsMid: ' 步 · LLM ',
+  outlineToolsMid: ' · 工具 ',
+  outlineHint: '↑↓ 选 · Enter 跳转 · Esc 关闭',
+  jumpedPrefix: '已跳到第 ',
+  jumpedSuffix: ' 轮',
+  turnNotLoaded: '这一轮不在已加载的历史里（往上翻会拉更早）',
+  noMatchingSessions: '没有匹配的会话',
+  withSubagents: '含子代理',
+  archiveUnknown: '归档未知',
+  archivedCountSuffix: ' 条归档',
+  subagentsCountSuffix: ' 条子代理',
+  hiddenPrefix: '隐藏 ',
+  noteSep: ' · ',
+  sessionsTitlePrefix: '会话 ',
+  sessionsTitleSuffix: ' 个',
+  noteWrapOpen: '（',
+  noteWrapClose: '）',
+  pickSessHintBoth: '↑↓ 选 · Enter 切换会话 · s 分屏打开 · 组头 Enter 折叠 · Esc 收起',
+  pickSessHintOne: '↑↓ 选 · Enter 切换会话 · 组头 Enter 折叠 · Esc 收起',
+  switched: '已切换：',
+  splitOpened: '已分屏打开：',
+  searchFailed: '搜索失败：',
+  noRecentSupport: '当前视图不支持最近会话切换',
+  noSplitPicker: '当前视图不支持分屏选择器',
+  noSplitSupport: '当前视图不支持分屏',
+  splitCreated: '已新建分屏会话：',
+  splitCreateFailed: '分屏新建失败：',
+  noMatchPrefix: '没有匹配 "',
+  noMatchSuffix: '" 的会话',
+  splitMatchTitlePrefix: '分屏匹配 "',
+  splitMatchTitleMid: '" (',
+  splitMatchTitleSuffix: ')',
+  splitPickHint: '↑↓ 选 · Enter 分屏打开 · Esc 关闭',
+  splitFetchFailed: '分屏拉取失败：',
+  searchCleared: '已清除搜索高亮',
+  usageFind: '用法：/find <关键词>（无参清除高亮）',
+  hitPrefix: '命中 ',
+  noSearchResults: '当前没有活跃的搜索结果',
+  notInLoadedPrefix: '已加载记录里没找到 "',
+  quoteSuffix: '"',
+  streamHitPrefix: '流式输出命中 "',
+  streamHitSuffix: '"（Esc 清除）',
+  searchTitlePrefix: '搜索 "',
+  searchTitleMid: '" · ',
+  searchTitleSuffix: ' 条命中',
+  searchHint: '↑↓ 选 · Enter 跳转 · F3/Alt+G 下一处 · Esc 关',
+  locatedPrefix: '已定位到 #',
+  notInVisibleHistory: '这一条不在当前可见历史中',
+  usageExport: '用法：/export [文件] [--format md|html|json] [--tools]',
+  unknownOptionPrefix: '未知选项：',
+  unknownOptionSuffix: '（用法：/export [文件] [--format md|html|json] [--tools]）',
+  exportedPrefix: '已导出 [',
+  exportedMid: ']：',
+  exportedOpen: ' (',
+  exportedClose: 'B)',
+  exportFailed: '导出失败：',
+})
+
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
 
 export function searchableEventText(ev) {
@@ -61,14 +151,14 @@ export async function runSessionCommand(text, ctx) {
   if (text === '/rename' || text.startsWith('/rename ')) {
     const title = cleanInline(text.slice(7))
     if (!title) {
-      notifyNote(ctx, '用法：/rename 新标题', { level: 'warn' })
+      notifyNote(ctx, LABELS.usageRename, { level: 'warn' })
     } else {
       try {
         const value = await rpc('session/rename', { request: { sessionId, title } })
         state?.mergeProjections?.({ title: value?.title ?? title })
-        notifyNote(ctx, '已改名：' + clipFlat(value?.title ?? title, 40), { level: 'success' })
+        notifyNote(ctx, LABELS.renamed + clipFlat(value?.title ?? title, 40), { level: 'success' })
       } catch (error) {
-        notifyNote(ctx, formatNoteError('改名失败：', error, 60), { level: 'error' })
+        notifyNote(ctx, formatNoteError(LABELS.renameFailed, error, 60), { level: 'error' })
       }
     }
     redraw(); return true
@@ -82,12 +172,12 @@ export async function runSessionCommand(text, ctx) {
       try {
         const request = workspaceId ? { workspaceId } : { cwd }
         const value = await rpc('session/create', { request })
-        if (!value?.sessionId) throw new Error('Host 没有返回会话 id')
+        if (!value?.sessionId) throw new Error(LABELS.missingSessionId)
         openInPane(value.sessionId)
         const shortId = cleanInline(value.sessionId).replace('session-', '').slice(0, 8)
-        notifyNote(ctx, '已新建：' + shortId + ' · ' + label, { level: 'success' })
+        notifyNote(ctx, LABELS.created + shortId + LABELS.createdMid + label, { level: 'success' })
       } catch (error) {
-        notifyNote(ctx, formatNoteError('新建失败：', error, 60), { level: 'error' })
+        notifyNote(ctx, formatNoteError(LABELS.createFailed, error, 60), { level: 'error' })
       }
     }
 
@@ -99,7 +189,7 @@ export async function runSessionCommand(text, ctx) {
         const here = Boolean(state.header?.cwd && normPath(ws.path) === normPath(state.header.cwd))
         const title = cleanInline(ws.title) || shortCwd(ws.path)
         return {
-          label: (here ? '● ' : '○ ') + (idx + 1) + '. ' + title + '  ·  ' + shortCwd(ws.path) + '  ·  ' + (total - archivedCount) + ' 个会话',
+          label: (here ? '● ' : '○ ') + (idx + 1) + '. ' + title + '  ·  ' + shortCwd(ws.path) + '  ·  ' + (total - archivedCount) + LABELS.sessionsSuffix,
           onEnter: async () => {
             closeList(ui)
             await createInTarget({ workspaceId: ws.workspaceId, label: clipFlat(title, 32) })
@@ -110,7 +200,7 @@ export async function runSessionCommand(text, ctx) {
       const currentCwd = state.header?.cwd ? stripTerminalControls(state.header.cwd, { preserveNewlines: false }).trim() : ''
       if (currentCwd && !wsItems.some(ws => normPath(ws.path) === normPath(currentCwd))) {
         rows.push({
-          label: '○ [当前会话目录]  ·  ' + shortCwd(currentCwd),
+          label: LABELS.currentDirTag + shortCwd(currentCwd),
           onEnter: async () => {
             closeList(ui)
             await createInTarget({ cwd: currentCwd, label: shortCwd(currentCwd) })
@@ -119,8 +209,8 @@ export async function runSessionCommand(text, ctx) {
         })
       }
       const list = openList(ui, {
-        title: '选择工作区新建会话 (' + wsItems.length + ')',
-        hint: '↑↓ 选 · Enter 新建 · Esc 关闭',
+        title: LABELS.pickWsTitlePrefix + wsItems.length + LABELS.pickWsTitleSuffix,
+        hint: LABELS.pickWsHint,
         rows,
       })
       const hereIdx = state.header?.cwd
@@ -135,7 +225,7 @@ export async function runSessionCommand(text, ctx) {
       const idx = Number(rawArg) - 1
       const chosen = idx >= 0 && idx < wsItems.length ? wsItems[idx] : null
       if (!chosen) {
-        notifyNote(ctx, '没有第 ' + rawArg + ' 个工作区（共 ' + wsItems.length + ' 个）', { level: 'warn' })
+        notifyNote(ctx, LABELS.noSuchWsPrefix + rawArg + LABELS.noSuchWsMid + wsItems.length + LABELS.noSuchWsSuffix, { level: 'warn' })
         redraw(); return true
       }
       const title = cleanInline(chosen.title) || shortCwd(chosen.path)
@@ -146,7 +236,7 @@ export async function runSessionCommand(text, ctx) {
     const rawTarget = (rawArg === '.' ? state.header?.cwd : rawArg) || state.header?.cwd
     const target = rawTarget ? stripTerminalControls(rawTarget, { preserveNewlines: false }).trim() : ''
     if (!target) {
-      notifyNote(ctx, '用法：/new [工作区序号|目录]', { level: 'warn' })
+      notifyNote(ctx, LABELS.usageNew, { level: 'warn' })
     } else {
       const matched = wsItems.find(ws => normPath(ws.path) === normPath(target))
       if (matched) {
@@ -166,16 +256,16 @@ export async function runSessionCommand(text, ctx) {
       notifyNote(
         ctx,
         archive
-          ? (ids.includes(sessionId) ? '已归档' : '归档未生效')
-          : '已取消归档',
+          ? (ids.includes(sessionId) ? LABELS.archived : LABELS.archiveNotApplied)
+          : LABELS.unarchived,
         { level: 'info' },
       )
     } catch (error) {
       const message = String(error?.message ?? error)
       if (/session-active/.test(message)) {
-        notifyNote(ctx, '会话运行中，先 Ctrl+C 停止再归档', { level: 'warn' })
+        notifyNote(ctx, LABELS.runningCannotArchive, { level: 'warn' })
       } else {
-        notifyNote(ctx, formatNoteError(archive ? '归档失败：' : '取消归档失败：', error, 50), { level: 'error' })
+        notifyNote(ctx, formatNoteError(archive ? LABELS.archiveFailed : LABELS.unarchiveFailed, error, 50), { level: 'error' })
       }
     }
     redraw(); return true
@@ -187,12 +277,12 @@ export async function runSessionCommand(text, ctx) {
       const request = { sessionId }
       if (Number.isFinite(atSeq) && atSeq > 0) request.atSeq = atSeq
       const value = await rpc('session/fork', { request })
-      if (!value?.sessionId) throw new Error('Host 没有返回新会话 id')
+      if (!value?.sessionId) throw new Error(LABELS.missingNewSessionId)
       openInPane(value.sessionId)
       const shortId = cleanInline(value.sessionId).replace('session-', '').slice(0, 8)
-      notifyNote(ctx, '已 fork 到 ' + shortId, { level: 'success' })
+      notifyNote(ctx, LABELS.forked + shortId, { level: 'success' })
     } catch (error) {
-      notifyNote(ctx, formatNoteError('fork 失败：', error, 60), { level: 'error' })
+      notifyNote(ctx, formatNoteError(LABELS.forkFailed, error, 60), { level: 'error' })
     }
     redraw(); return true
   }
@@ -202,16 +292,16 @@ export async function runSessionCommand(text, ctx) {
     const stats = state.projections?.sessionStats ?? {}
     if (outline.length === 0) {
       closeList(ui)
-      ui.popupOverride = ['轨迹', '  这个会话还没有轮次记录']
-      notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+      ui.popupOverride = [LABELS.outlineLabel, LABELS.outlineEmpty]
+      notifyNote(ctx, LABELS.escClose, { level: 'info' })
       redraw(); return true
     }
     const recent = outline.slice(-20).reverse()
     ui.popupOverride = null
     openList(ui, {
-      title: '轨迹 · ' + (stats.turns ?? outline.length) + ' 轮 · ' + (stats.steps ?? '?') + ' 步 · LLM '
-        + seconds(stats.llmMs) + ' · 工具 ' + seconds(stats.toolMs),
-      hint: '↑↓ 选 · Enter 跳转 · Esc 关闭',
+      title: LABELS.outlineTitlePrefix + (stats.turns ?? outline.length) + LABELS.outlineRoundsMid + (stats.steps ?? '?') + LABELS.outlineStepsMid
+        + seconds(stats.llmMs) + LABELS.outlineToolsMid + seconds(stats.toolMs),
+      hint: LABELS.outlineHint,
       rows: recent.map(item => ({
         label: '#' + String(item.turn).padStart(3) + '  ' + clipFlat(item.prompt ?? '', 48),
         onEnter: () => {
@@ -219,7 +309,7 @@ export async function runSessionCommand(text, ctx) {
           closeList(ui)
           notifyNote(
             ctx,
-            moved ? '已跳到第 ' + item.turn + ' 轮' : '这一轮不在已加载的历史里（往上翻会拉更早）',
+            moved ? LABELS.jumpedPrefix + item.turn + LABELS.jumpedSuffix : LABELS.turnNotLoaded,
             { level: moved ? 'info' : 'warn' },
           )
           redraw()
@@ -247,25 +337,25 @@ export async function runSessionCommand(text, ctx) {
       const needle = String(query ?? '').trim()
       if (matched.length === 0) {
         closeList(ui)
-        notifyNote(ctx, '没有匹配的会话', { level: 'info' })
+        notifyNote(ctx, LABELS.noMatchingSessions, { level: 'info' })
         redraw(); return true
       }
       const groups = groupByWorkspace(matched)
       const notes = []
-      if (includeSubagents) notes.push('含子代理')
-      if (!registry?.loaded) notes.push('归档未知')
+      if (includeSubagents) notes.push(LABELS.withSubagents)
+      if (!registry?.loaded) notes.push(LABELS.archiveUnknown)
       const hiddenNotes = []
-      if (hidden > 0) hiddenNotes.push(hidden + ' 条归档')
-      if (hiddenSubagents > 0) hiddenNotes.push(hiddenSubagents + ' 条子代理')
-      if (hiddenNotes.length > 0) notes.push('隐藏 ' + hiddenNotes.join(' · '))
-      const title = '会话 ' + matched.length + ' 个' + (notes.length > 0 ? '（' + notes.join(' · ') + '）' : '')
+      if (hidden > 0) hiddenNotes.push(hidden + LABELS.archivedCountSuffix)
+      if (hiddenSubagents > 0) hiddenNotes.push(hiddenSubagents + LABELS.subagentsCountSuffix)
+      if (hiddenNotes.length > 0) notes.push(LABELS.hiddenPrefix + hiddenNotes.join(LABELS.noteSep))
+      const title = LABELS.sessionsTitlePrefix + matched.length + LABELS.sessionsTitleSuffix + (notes.length > 0 ? LABELS.noteWrapOpen + notes.join(LABELS.noteSep) + LABELS.noteWrapClose : '')
       if (!(ui.sessionGroupsCollapsed instanceof Set)) ui.sessionGroupsCollapsed = new Set()
       const foldedGroups = ui.sessionGroupsCollapsed
       ui.completions = []
       ui.popupOverride = null
       const hint = typeof ctx.openSplit === 'function'
-        ? '↑↓ 选 · Enter 切换会话 · s 分屏打开 · 组头 Enter 折叠 · Esc 收起'
-        : '↑↓ 选 · Enter 切换会话 · 组头 Enter 折叠 · Esc 收起'
+        ? LABELS.pickSessHintBoth
+        : LABELS.pickSessHintOne
       const showPanel = focusCwd => {
         const previousOffset = focusCwd === undefined ? 0 : (ui.list?.scrollOffset ?? 0)
         const rows = []
@@ -292,7 +382,7 @@ export async function runSessionCommand(text, ctx) {
               onEnter: () => {
                 closeList(ui)
                 openInPane(entry.id)
-                notifyNote(ctx, '已切换：' + clipWithEllipsis(entry.title, 24), { level: 'info' })
+                notifyNote(ctx, LABELS.switched + clipWithEllipsis(entry.title, 24), { level: 'info' })
                 redraw()
               },
               ...(typeof ctx.openSplit === 'function'
@@ -301,7 +391,7 @@ export async function runSessionCommand(text, ctx) {
                     s: () => {
                       closeList(ui)
                       ctx.openSplit(entry.id)
-                      notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(entry.title, 24), { level: 'success' })
+                      notifyNote(ctx, LABELS.splitOpened + clipWithEllipsis(entry.title, 24), { level: 'success' })
                       redraw()
                     },
                   },
@@ -325,14 +415,14 @@ export async function runSessionCommand(text, ctx) {
       showPanel()
       if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     } catch (error) {
-      notifyNote(ctx, formatNoteError('搜索失败：', error, 50), { level: 'error' })
+      notifyNote(ctx, formatNoteError(LABELS.searchFailed, error, 50), { level: 'error' })
     }
     redraw(); return true
   }
 
   if (text === '/recent') {
     if (typeof ctx.openRecentSwitcher === 'function') await ctx.openRecentSwitcher()
-    else notifyNote(ctx, '当前视图不支持最近会话切换', { level: 'warn' })
+    else notifyNote(ctx, LABELS.noRecentSupport, { level: 'warn' })
     redraw(); return true
   }
 
@@ -340,22 +430,22 @@ export async function runSessionCommand(text, ctx) {
     const arg = cleanInline(text.slice(6))
     if (!arg) {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker(null)
-      else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      else notifyNote(ctx, LABELS.noSplitPicker, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'recent') {
       if (typeof ctx.openRecentSwitcher === 'function') await ctx.openRecentSwitcher()
-      else notifyNote(ctx, '当前视图不支持最近会话切换', { level: 'warn' })
+      else notifyNote(ctx, LABELS.noRecentSupport, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'vertical' || arg === 'v') {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker('vertical')
-      else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      else notifyNote(ctx, LABELS.noSplitPicker, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'horizontal' || arg === 'h') {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker('horizontal')
-      else notifyNote(ctx, '当前视图不支持分屏选择器', { level: 'warn' })
+      else notifyNote(ctx, LABELS.noSplitPicker, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'new') {
@@ -365,14 +455,14 @@ export async function runSessionCommand(text, ctx) {
         try {
           const targetCwd = state.header?.cwd || ctx.cwd || process.cwd()
           const created = await rpc('session/create', { request: { cwd: targetCwd } })
-          if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
+          if (!created?.sessionId) throw new Error(LABELS.missingSessionId)
           ctx.openSplit(created.sessionId)
-          notifyNote(ctx, '已新建分屏会话：' + cleanInline(created.sessionId).replace('session-', '').slice(0, 8), { level: 'success' })
+          notifyNote(ctx, LABELS.splitCreated + cleanInline(created.sessionId).replace('session-', '').slice(0, 8), { level: 'success' })
         } catch (error) {
-          notifyNote(ctx, formatNoteError('分屏新建失败：', error, 50), { level: 'error' })
+          notifyNote(ctx, formatNoteError(LABELS.splitCreateFailed, error, 50), { level: 'error' })
         }
       } else {
-        notifyNote(ctx, '当前视图不支持分屏', { level: 'warn' })
+        notifyNote(ctx, LABELS.noSplitSupport, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -388,29 +478,29 @@ export async function runSessionCommand(text, ctx) {
           || titleOf(item).toLowerCase().includes(needle),
         )
       if (matches.length === 0) {
-        notifyNote(ctx, '没有匹配 "' + clipFlat(arg, 24) + '" 的会话', { level: 'warn' })
+        notifyNote(ctx, LABELS.noMatchPrefix + clipFlat(arg, 24) + LABELS.noMatchSuffix, { level: 'warn' })
       } else if (matches.length === 1 && typeof ctx.openSplit === 'function') {
         ctx.openSplit(matches[0].sessionId)
-        notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(titleOf(matches[0]), 24), { level: 'success' })
+        notifyNote(ctx, LABELS.splitOpened + clipWithEllipsis(titleOf(matches[0]), 24), { level: 'success' })
       } else if (typeof ctx.openSplit === 'function') {
         ui.completions = []
         ui.popupOverride = null
         openList(ui, {
-          title: '分屏匹配 "' + clipFlat(arg, 16) + '" (' + matches.length + ')',
-          hint: '↑↓ 选 · Enter 分屏打开 · Esc 关闭',
+          title: LABELS.splitMatchTitlePrefix + clipFlat(arg, 16) + LABELS.splitMatchTitleMid + matches.length + LABELS.splitMatchTitleSuffix,
+          hint: LABELS.splitPickHint,
           rows: matches.slice(0, 40).map(item => ({
             label: clipWithEllipsis(titleOf(item), 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
             onEnter: () => {
               closeList(ui)
               ctx.openSplit(item.sessionId)
-              notifyNote(ctx, '已分屏打开：' + clipWithEllipsis(titleOf(item), 24), { level: 'success' })
+              notifyNote(ctx, LABELS.splitOpened + clipWithEllipsis(titleOf(item), 24), { level: 'success' })
               redraw()
             },
           })),
         })
       }
     } catch (error) {
-      notifyNote(ctx, formatNoteError('分屏拉取失败：', error, 50), { level: 'error' })
+      notifyNote(ctx, formatNoteError(LABELS.splitFetchFailed, error, 50), { level: 'error' })
     }
     redraw(); return true
   }
@@ -421,9 +511,9 @@ export async function runSessionCommand(text, ctx) {
       if (ui.search?.query) {
         ui.search = null
         closeList(ui)
-        notifyNote(ctx, '已清除搜索高亮', { level: 'info' })
+        notifyNote(ctx, LABELS.searchCleared, { level: 'info' })
       } else {
-        notifyNote(ctx, '用法：/find <关键词>（无参清除高亮）', { level: 'warn' })
+        notifyNote(ctx, LABELS.usageFind, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -439,9 +529,9 @@ export async function runSessionCommand(text, ctx) {
         const hit = ui.search.matches[nextIdx]
         ui.anchor = hit.unitId
         jumpToSeq?.(hit.seq)
-        notifyNote(ctx, '命中 ' + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info' })
+        notifyNote(ctx, LABELS.hitPrefix + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info' })
       } else {
-        notifyNote(ctx, '当前没有活跃的搜索结果', { level: 'info' })
+        notifyNote(ctx, LABELS.noSearchResults, { level: 'info' })
       }
       redraw(); return true
     }
@@ -471,7 +561,7 @@ export async function runSessionCommand(text, ctx) {
     if (chronoMatches.length === 0 && !hasStreamMatch) {
       ui.search = null
       closeList(ui)
-      notifyNote(ctx, '已加载记录里没找到 "' + clipFlat(query, 24) + '"', { level: 'info' })
+      notifyNote(ctx, LABELS.notInLoadedPrefix + clipFlat(query, 24) + LABELS.quoteSuffix, { level: 'info' })
       redraw(); return true
     }
     ui.search = {
@@ -483,15 +573,15 @@ export async function runSessionCommand(text, ctx) {
     if (chronoMatches.length === 0 && hasStreamMatch) {
       closeList(ui)
       ui.anchor = 'stream'
-      notifyNote(ctx, '流式输出命中 "' + clipFlat(query, 20) + '"（Esc 清除）', { level: 'info' })
+      notifyNote(ctx, LABELS.streamHitPrefix + clipFlat(query, 20) + LABELS.streamHitSuffix, { level: 'info' })
       redraw(); return true
     }
     const popupMatches = chronoMatches.slice(-40).reverse()
     ui.completions = []
     ui.popupOverride = null
     openList(ui, {
-      title: '搜索 "' + clipFlat(query, 18) + '" · ' + chronoMatches.length + ' 条命中',
-      hint: '↑↓ 选 · Enter 跳转 · F3/Alt+G 下一处 · Esc 关',
+      title: LABELS.searchTitlePrefix + clipFlat(query, 18) + LABELS.searchTitleMid + chronoMatches.length + LABELS.searchTitleSuffix,
+      hint: LABELS.searchHint,
       rows: popupMatches.map(hit => ({
         label: '#' + String(hit.seq).padStart(4) + '  ' + hit.snippet,
         onEnter: () => {
@@ -504,7 +594,7 @@ export async function runSessionCommand(text, ctx) {
           const moved = jumpToSeq ? jumpToSeq(hit.seq) : false
           notifyNote(
             ctx,
-            moved ? '已定位到 #' + hit.seq : '这一条不在当前可见历史中',
+            moved ? LABELS.locatedPrefix + hit.seq : LABELS.notInVisibleHistory,
             { level: moved ? 'info' : 'warn' },
           )
           redraw()
@@ -528,7 +618,7 @@ export async function runSessionCommand(text, ctx) {
       } else if (tok === '--format') {
         const next = tokens[i + 1]
         if (!next || next.startsWith('--')) {
-          parseError = '用法：/export [文件] [--format md|html|json] [--tools]'
+          parseError = LABELS.usageExport
           break
         }
         explicitFormat = next
@@ -536,16 +626,16 @@ export async function runSessionCommand(text, ctx) {
       } else if (tok.startsWith('--format=')) {
         explicitFormat = tok.slice(9)
         if (!explicitFormat) {
-          parseError = '用法：/export [文件] [--format md|html|json] [--tools]'
+          parseError = LABELS.usageExport
           break
         }
       } else if (tok.startsWith('--')) {
-        parseError = '未知选项：' + clipFlat(tok, 20) + '（用法：/export [文件] [--format md|html|json] [--tools]）'
+        parseError = LABELS.unknownOptionPrefix + clipFlat(tok, 20) + LABELS.unknownOptionSuffix
         break
       } else if (!rawTarget) {
         rawTarget = tok
       } else {
-        parseError = '用法：/export [文件] [--format md|html|json] [--tools]'
+        parseError = LABELS.usageExport
         break
       }
     }
@@ -574,11 +664,11 @@ export async function runSessionCommand(text, ctx) {
       const bytes = Buffer.byteLength(content, 'utf8')
       notifyNote(
         ctx,
-        '已导出 [' + resolvedFormat.toUpperCase() + ']：' + clipFlat(path.basename(outPath), 24) + ' (' + bytes + 'B)',
+        LABELS.exportedPrefix + resolvedFormat.toUpperCase() + LABELS.exportedMid + clipFlat(path.basename(outPath), 24) + LABELS.exportedOpen + bytes + LABELS.exportedClose,
         { level: 'success' },
       )
     } catch (error) {
-      notifyNote(ctx, formatNoteError('导出失败：', error, 50), { level: 'error' })
+      notifyNote(ctx, formatNoteError(LABELS.exportFailed, error, 50), { level: 'error' })
     }
     redraw(); return true
   }
