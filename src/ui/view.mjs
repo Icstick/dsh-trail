@@ -22,6 +22,21 @@ import { extractEditDiffSummary } from './diff.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent, rawTextOf } from './background.mjs'
 import { visibleWidth, clipTo, clipFlat, padTo, highlightAnsi, stripAnsi, tokenizeAnsi } from './width.mjs'
 
+// Approval outcomes, fold notices and the completion popup.
+const LABELS = Object.freeze({
+  allowedOnce: '已允许（本次）',
+  rejected: '已拒绝',
+  donePrefix: '已',
+  handled: '已处理',
+  toolFallback: '工具',
+  foldedPrefix: '已折叠 ',
+  foldedSuffix: ' 行（/unfold 展开）',
+  atRefTag: ' @引用 ',
+  completionTag: ' 补全 ',
+  atRefHint: ' Tab/Enter 展开或插入 · Esc 关 ',
+  completionHint: ' Tab/Enter ',
+})
+
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 const hasVisibleText = value =>
   typeof value === 'string' && stripTerminalControls(value, { preserveNewlines: true }).trim().length > 0
@@ -271,10 +286,10 @@ export function evictUnitCacheSeqs(cache, seqs) {
 
 const outcomeLabelOf = outcome => {
   const clean = cleanInline(outcome)
-  if (clean === 'allowed-once') return '已允许（本次）'
-  if (clean === 'rejected') return '已拒绝'
-  if (clean) return '已' + clean
-  return '已处理'
+  if (clean === 'allowed-once') return LABELS.allowedOnce
+  if (clean === 'rejected') return LABELS.rejected
+  if (clean) return LABELS.donePrefix + clean
+  return LABELS.handled
 }
 
 /**
@@ -695,7 +710,7 @@ function buildProcessSteps(groupEvents, ctx, { baseIndex = 0, pairedByIndex = nu
         })
       }
     } else if (type === 'approval/asked') {
-      const toolName = cleanInline(data.toolName ?? data.tool, '工具')
+      const toolName = cleanInline(data.toolName ?? data.tool, LABELS.toolFallback)
       if (data.id) {
         ctx.approvalTools.set(data.id, toolName)
         approvalToolsOut.push({ id: data.id, tool: toolName })
@@ -1507,7 +1522,7 @@ export function buildUnits(state, {
       if (!isFolded || unit.lines.length === 0) continue
       unit.folded = true
       const body = unit.lines[0] === '' ? unit.lines.slice(1) : unit.lines
-      unit.lines = [C.dim + '  \u2934 已折叠 ' + body.length + ' 行（/unfold 展开）' + C.reset]
+      unit.lines = [C.dim + '  \u2934 ' + LABELS.foldedPrefix + body.length + LABELS.foldedSuffix + C.reset]
     }
   }
 
@@ -1898,9 +1913,9 @@ export function completionLines(ui, colorOrOpts = {}) {
 
   const out = []
   const isAtList = list.some(item => item?.source === 'at')
-  const label = (isAtList ? ' @引用 ' : ' 补全 ') + (start + 1) + '-' + (start + slice.length) + '/' + total + ' '
+  const label = (isAtList ? LABELS.atRefTag : LABELS.completionTag) + (start + 1) + '-' + (start + slice.length) + '/' + total + ' '
   const hint = width >= 40
-    ? (isAtList ? ' Tab/Enter 展开或插入 · Esc 关 ' : ' Tab/Enter ')
+    ? (isAtList ? LABELS.atRefHint : LABELS.completionHint)
     : ''
   const leftDiv = '\u2500\u2500' + label
   const rightDiv = hint ? hint + '\u2500\u2500' : ''

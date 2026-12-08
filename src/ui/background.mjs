@@ -4,6 +4,19 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { renderUserText } from '../render/text.mjs'
 import { clipFlat, clipTo, visibleWidth, wrap } from './width.mjs'
 
+// Labels for the collapsed background-injection cards. The protocol tags this
+// module matches (运行状态, [work-state], [acp:observation]) are grammar, not
+// copy, and stay in their regexes below.
+const LABELS = Object.freeze({
+  statusSnapshot: '状态快照',
+  statusUpdate: '状态更新',
+  expandHint: '（/details system full 展开）',
+  observation: '观测',
+  observationRecord: '观测记录',
+  systemInjection: '系统注入',
+  systemMessage: '系统消息',
+})
+
 const WORK_STATE_TAG_RE = /^\[work-state(?:\s[^\]]*|\s*\|[^\]]*)?\]/i
 const WORK_STATE_HARNESS_RE = /^运行状态[（(]harness/i
 const WORK_STATE_KEY_RE = /^(?:goal|next|decided|open|handoff)\s*:/gim
@@ -212,7 +225,7 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
   if (kind === 'work-state') {
     const ws = parseWorkState(text)
     if (mode === 'full') {
-      const out = [paint(clipTo('  \u2514 状态快照', safeWidth))]
+      const out = [paint(clipTo('  \u2514 ' + LABELS.statusSnapshot, safeWidth))]
       const indent = safeWidth > 4 ? '    ' : (safeWidth > 2 ? '  ' : '')
       const wrapW = Math.max(1, safeWidth - indent.length)
       if (ws) {
@@ -229,15 +242,15 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
       }
       return out
     }
-    const fallbackLine = text.replace(/^\s*\[work-state[^\]]*\]\s*/i, '').replace(/^\s*运行状态[（(]harness[^）)]*[）)]\s*/i, '').split('\n').find(l => l.trim()) ?? '状态更新'
+    const fallbackLine = text.replace(/^\s*\[work-state[^\]]*\]\s*/i, '').replace(/^\s*运行状态[（(]harness[^）)]*[）)]\s*/i, '').split('\n').find(l => l.trim()) ?? LABELS.statusUpdate
     const summaryRaw = ws?.goal || ws?.next || fallbackLine
-    const prefix = '  \u2514 状态快照 \u00b7 '
-    const suffix = safeWidth >= 60 ? '（/details system full 展开）' : ''
+    const prefix = '  \u2514 ' + LABELS.statusSnapshot + ' \u00b7 '
+    const suffix = safeWidth >= 60 ? LABELS.expandHint : ''
     const budget = Math.max(0, safeWidth - visibleWidth(prefix) - visibleWidth(suffix))
     const summary = budget > 0 ? clipFlat(summaryRaw, budget) : ''
     const raw = prefix + summary + suffix
     const line = safeWidth > 0 ? clipTo(raw, safeWidth) : raw
-    return [paintCollapsed('状态快照', line)]
+    return [paintCollapsed(LABELS.statusSnapshot, line)]
   }
 
   if (kind === 'observation') {
@@ -245,7 +258,7 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
     const tail = idMatch ? ' \u00b7 #' + idMatch[1].slice(-6) : ''
     const body = text.replace(/^\s*\[acp:observation[^\]]*\]\s*/i, '').trim()
     if (mode === 'full') {
-      const out = [paint(clipTo('  \u2514 观测' + tail, safeWidth))]
+      const out = [paint(clipTo('  \u2514 ' + LABELS.observation + tail, safeWidth))]
       const indent = safeWidth > 4 ? '    ' : (safeWidth > 2 ? '  ' : '')
       const wrapW = Math.max(1, safeWidth - indent.length)
       for (const wrapped of wrap(body || text, wrapW)) {
@@ -253,17 +266,17 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
       }
       return out
     }
-    const prefix = '  \u2514 观测 \u00b7 '
+    const prefix = '  \u2514 ' + LABELS.observation + ' \u00b7 '
     const showTail = Boolean(tail && !(safeWidth > 0 && visibleWidth(prefix) + visibleWidth(tail) + 4 > safeWidth))
     const effectiveTail = showTail ? tail : ''
     const budget = Math.max(0, safeWidth - visibleWidth(prefix) - visibleWidth(effectiveTail))
-    const core = budget > 0 ? clipFlat(body || '观测记录', budget) : ''
+    const core = budget > 0 ? clipFlat(body || LABELS.observationRecord, budget) : ''
     const raw = prefix + core + effectiveTail
     const line = safeWidth > 0 ? clipTo(raw, safeWidth) : raw
-    return [paintCollapsed('观测', line)]
+    return [paintCollapsed(LABELS.observation, line)]
   }
 
-  const label = sourceLabelOf(event) || '系统注入'
+  const label = sourceLabelOf(event) || LABELS.systemInjection
   const body = text.replace(/^\s*\[[^\]]+\]\s*/, '').trim() || text.trim()
   if (mode === 'full') {
     const out = [paint(clipTo('  \u2514 ' + label, safeWidth))]
@@ -276,7 +289,7 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
   }
   const prefix = '  \u2514 ' + label + ' \u00b7 '
   const budget = Math.max(0, safeWidth - visibleWidth(prefix))
-  const summary = budget > 0 ? clipFlat(body || '系统消息', budget) : ''
+  const summary = budget > 0 ? clipFlat(body || LABELS.systemMessage, budget) : ''
   const raw = prefix + summary
   const line = safeWidth > 0 ? clipTo(raw, safeWidth) : raw
   return [paintCollapsed(label, line)]

@@ -1,12 +1,18 @@
 // Built-in visual art-pack definitions and token overrides.
 // Strictly 1-cell safe glyphs only (every U+2726 carries U+FE0E).
+// One-line descriptions shown in the art-pack picker.
+const LABELS = Object.freeze({
+  defaultDesc: '基线风格（默认）',
+  engineeringDesc: '工程秩序风：高对比直角网格、方块进度条',
+  atelierDesc: '鲸鱼娘与猫猫画室风：多层底色、圆角星标、宽屏双立绘',
+})
 
 export const ART_PACKS = ['default', 'engineering', 'atelier']
 
 export const ART_PACK_OPTIONS = [
-  { id: 'default', label: 'default', desc: '基线风格（默认）' },
-  { id: 'engineering', label: 'engineering', desc: '工程秩序风：高对比直角网格、方块进度条' },
-  { id: 'atelier', label: 'atelier', desc: '鲸鱼娘与猫猫画室风：多层底色、圆角星标、宽屏双立绘' },
+  { id: 'default', label: 'default', desc: LABELS.defaultDesc },
+  { id: 'engineering', label: 'engineering', desc: LABELS.engineeringDesc },
+  { id: 'atelier', label: 'atelier', desc: LABELS.atelierDesc },
 ]
 
 export function isValidArtPack(value) {

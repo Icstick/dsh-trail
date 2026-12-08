@@ -6,6 +6,11 @@
 // approvals become cards: any other waterfall would render as an empty prompt.
 import { isQuestion, isApproval } from '../session/pending.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
+// Wording for the approval and question cards this stream produces.
+const LABELS = Object.freeze({
+  awaitingConfirm: '等待确认',
+  streamDropped: '事件流断开',
+})
 
 export function startEvents({
   openStream,
@@ -52,7 +57,7 @@ export function startEvents({
             if (!panes.some(pane => pane.sessionId === String(frame.agentId))) continue
             if (!isQuestion(frame.event) && !isApproval(frame.event)) continue
             pending.add(frame)
-            onCard('等待确认')
+            onCard(LABELS.awaitingConfirm)
           } else if (frame?.type === 'cancel') {
             pending.remove(frame.eventId)
             onReady()
@@ -66,7 +71,7 @@ export function startEvents({
       if (stopped) break
       if (dropped) {
         ui.clientId = null
-        onNote('事件流断开')
+        onNote(LABELS.streamDropped)
         onRedraw()
       }
       await sleep(backoff, stopController.signal)

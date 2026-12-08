@@ -2,6 +2,20 @@
 import path from 'node:path'
 import { extractSessionExportData, formatSessionMarkdown } from './export-md.mjs'
 
+// Labels written into exported documents. HTML structure stays in the code.
+const LABELS = Object.freeze({
+  badFormatPrefix: '不支持的导出格式 "',
+  badFormatSuffix: '"（可选 md / html / json）',
+  cwdLabel: '工作目录',
+  modelLabel: '模型',
+  exportedAtLabel: '导出时间',
+  roleUser: '用户',
+  roleAssistant: '助手',
+  roleToolCall: '工具调用',
+  roleToolError: '工具报错',
+  emptyExport: '暂无可导出的消息记录',
+})
+
 export const EXPORT_FORMATS = Object.freeze(['md', 'html', 'json'])
 
 /**
@@ -14,7 +28,7 @@ export function resolveExportFormat({ format = null, path: targetPath = '' } = {
     if (norm === 'md' || norm === 'markdown') return 'md'
     if (norm === 'html' || norm === 'htm') return 'html'
     if (norm === 'json') return 'json'
-    throw new Error('不支持的导出格式 "' + norm + '"（可选 md / html / json）')
+    throw new Error(LABELS.badFormatPrefix + norm + LABELS.badFormatSuffix)
   }
   const ext = path.extname(String(targetPath ?? '').trim()).toLowerCase()
   if (ext === '.html' || ext === '.htm') return 'html'
@@ -111,24 +125,24 @@ export function formatSessionHtml(state, { sessionId, includeTools = false, expo
   const data = extractSessionExportData(state, { sessionId, includeTools, exportedAt })
   const titleHtml = escapeHtml(data.title)
   const sidHtml = escapeHtml(data.sessionId)
-  const cwdHtml = data.cwd ? '<span class="meta-item">工作目录: <code>' + escapeHtml(data.cwd) + '</code></span>' : ''
+  const cwdHtml = data.cwd ? '<span class="meta-item">' + LABELS.cwdLabel + ': <code>' + escapeHtml(data.cwd) + '</code></span>' : ''
   const tsHtml = escapeHtml(data.exportedAt)
   const modelText = data.metadata.model?.model
     ? (data.metadata.model.provider ? data.metadata.model.provider + '/' : '') + data.metadata.model.model
     : ''
-  const modelHtml = modelText ? '<span class="meta-item">模型: <code>' + escapeHtml(modelText) + '</code></span>' : ''
+  const modelHtml = modelText ? '<span class="meta-item">' + LABELS.modelLabel + ': <code>' + escapeHtml(modelText) + '</code></span>' : ''
 
   const cards = data.entries.map(entry => {
     const seqBadge = entry.seq !== null ? '<span class="seq">#' + escapeHtml(entry.seq) + '</span>' : ''
     if (entry.kind === 'user') {
       return '<article class="entry user">'
-        + '<header class="entry-head"><span class="role">用户</span>' + seqBadge + '</header>'
+        + '<header class="entry-head"><span class="role">' + LABELS.roleUser + '</span>' + seqBadge + '</header>'
         + renderBodyHtml(entry.text)
         + '</article>'
     }
     if (entry.kind === 'assistant') {
       return '<article class="entry assistant">'
-        + '<header class="entry-head"><span class="role">助手</span>' + seqBadge + '</header>'
+        + '<header class="entry-head"><span class="role">' + LABELS.roleAssistant + '</span>' + seqBadge + '</header>'
         + renderBodyHtml(entry.text)
         + '</article>'
     }
@@ -137,13 +151,13 @@ export function formatSessionHtml(state, { sessionId, includeTools = false, expo
         ? '<pre class="tool-args"><code>' + escapeHtml(entry.arguments) + '</code></pre>'
         : ''
       return '<aside class="entry tool-call">'
-        + '<header class="entry-head"><span class="role">工具调用</span><code>' + escapeHtml(entry.name) + '</code>' + seqBadge + '</header>'
+        + '<header class="entry-head"><span class="role">' + LABELS.roleToolCall + '</span><code>' + escapeHtml(entry.name) + '</code>' + seqBadge + '</header>'
         + argBlock
         + '</aside>'
     }
     if (entry.kind === 'tool_error') {
       return '<aside class="entry tool-error">'
-        + '<header class="entry-head"><span class="role">工具报错</span>' + seqBadge + '</header>'
+        + '<header class="entry-head"><span class="role">' + LABELS.roleToolError + '</span>' + seqBadge + '</header>'
         + '<div class="prose">' + escapeHtml(entry.error) + '</div>'
         + '</aside>'
     }
@@ -189,10 +203,10 @@ export function formatSessionHtml(state, { sessionId, includeTools = false, expo
     '<span class="meta-item">Session ID: <code>' + sidHtml + '</code></span>',
     cwdHtml,
     modelHtml,
-    '<span class="meta-item">导出时间: <code>' + tsHtml + '</code></span>',
+    '<span class="meta-item">' + LABELS.exportedAtLabel + ': <code>' + tsHtml + '</code></span>',
     '</div>',
     '</header>',
-    cards || '<div class="entry empty">暂无可导出的消息记录</div>',
+    cards || '<div class="entry empty">' + LABELS.emptyExport + '</div>',
     '</main>',
     '</body>',
     '</html>',

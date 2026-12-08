@@ -10,6 +10,18 @@ import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { findToggleTarget, toggleThinkingFold, toggleUnitFold } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 
+// Notes shown by the split and fold keys.
+const LABELS = Object.freeze({
+  noSecondSession: '没有第二个会话：open <会话1> <会话2>',
+  lastPane: '只剩一格了',
+  stepsFoldedPrefix: '已切换步骤组折叠（',
+  stepsFoldedSuffix: '）',
+  thinkingToggled: '已切换思考块展开/收起',
+  selectedPrefix: '选中 ',
+  selectedSuffix: '（/fold 折叠 · Esc 取消）',
+  nothingToSelect: '没有可选的内容',
+})
+
 const INCOMPLETE_CSI_OR_SS3_RE = /(?:\x1b\[[0-9:;<=>?]*[ -/]*|\x1bO)$/u
 const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
 
@@ -107,7 +119,7 @@ export function attachKeys(ctx, input = process.stdin) {
         else if (norm === 'o') {
           if (layout.panes.length > 1) layout.split = !layout.split
           else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker(null)
-          else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+          else showNote(LABELS.noSecondSession, 'warn')
         } else if (norm === 'z') {
           layout.split = !layout.split
         } else if (norm === '-' || norm === '"') {
@@ -115,13 +127,13 @@ export function attachKeys(ctx, input = process.stdin) {
             layout.orientation = 'horizontal'
             layout.split = true
           } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('horizontal')
-          else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+          else showNote(LABELS.noSecondSession, 'warn')
         } else if (norm === '|' || norm === '\\' || norm === '%') {
           if (layout.panes.length > 1) {
             layout.orientation = 'vertical'
             layout.split = true
           } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('vertical')
-          else showNote('没有第二个会话：open <会话1> <会话2>', 'warn')
+          else showNote(LABELS.noSecondSession, 'warn')
         } else if (norm === 'h') {
           if (typeof layout.goHome === 'function') layout.goHome()
         } else if (norm === 's') {
@@ -138,7 +150,7 @@ export function attachKeys(ctx, input = process.stdin) {
           if (typeof layout.openRecentSwitcher === 'function') void layout.openRecentSwitcher()
         } else if (norm === 'x') {
           if (layout.panes.length <= 1) {
-            showNote('只剩一格了', 'warn')
+            showNote(LABELS.lastPane, 'warn')
           } else {
             const [closed] = layout.panes.splice(layout.focus, 1)
             closed.stop?.()
@@ -174,7 +186,7 @@ export function attachKeys(ctx, input = process.stdin) {
             details: details.values,
             processStyle: activeProcessStyle,
           })
-          showNote('已切换步骤组折叠（' + res.id + '）', 'info')
+          showNote(LABELS.stepsFoldedPrefix + res.id + LABELS.stepsFoldedSuffix, 'info')
           scheduleRedraw()
           continue
         }
@@ -184,7 +196,7 @@ export function attachKeys(ctx, input = process.stdin) {
             details: details.values,
             processStyle: activeProcessStyle,
           })
-          showNote('已切换思考块展开/收起', 'info')
+          showNote(LABELS.thinkingToggled, 'info')
           scheduleRedraw()
           continue
         }
@@ -327,8 +339,8 @@ export function attachKeys(ctx, input = process.stdin) {
       const view = keymap.resolve(key, 'view') ?? keymap.resolve(norm, 'view')
       if (view?.action === 'unit:prev' || view?.action === 'unit:next') {
         const moved = moveAnchor?.(view.action === 'unit:prev' ? -1 : 1)
-        if (moved) showNote('选中 ' + moved + '（/fold 折叠 · Esc 取消）', 'info')
-        else showNote('没有可选的内容', 'info')
+        if (moved) showNote(LABELS.selectedPrefix + moved + LABELS.selectedSuffix, 'info')
+        else showNote(LABELS.nothingToSelect, 'info')
         scheduleRedraw()
         continue
       }
