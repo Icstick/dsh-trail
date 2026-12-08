@@ -6,6 +6,112 @@ import { ART_PACK_OPTIONS, normalizeArtPack } from '../ui/art-pack.mjs'
 import { normalizeStatusBarLayout, normalizeProcessStyle, normalizeContrast } from '../config.mjs'
 import { buildSessionIndex, sortSessions } from '../ui/session-index.mjs'
 
+// Page titles, item labels and descriptions for the multi-level Home menu.
+const LABELS = Object.freeze({
+  back: '◂ 返回',
+  current: '当前',
+  noneText: '无',
+  notConnected: '未连接',
+  needHost: '需先连接 Host',
+  noRecentSessions: '暂无会话',
+  daemonNotRunning: '未运行',
+  newSessionBadge: n => n + ' 工作区 · n',
+  rootTitle: '主菜单',
+  resumeRecent: '继续最近会话',
+  newSession: '新建对话…',
+  chooseWorkspaceOrDir: '选择工作区或目录',
+  currentCwd: '当前目录',
+  sessionsTitle: '会话',
+  sessionsDesc: '搜索、分屏、按目录或 ID 打开',
+  hostTitle: '连接与 Host',
+  connectedBadge: '已连接 ▸',
+  notConnectedBadge: '未连接 ▸',
+  hostDesc: '扫描端口 (r)、切节点、手动连接或启动 Host',
+  serveTitle: '后台缓存 (serve)',
+  serveDesc: '启停后台缓存，查看本地缓存',
+  prefsTitle: '偏好设置',
+  prefsDesc: '主题、分屏、边框与响铃',
+  doctorTitle: '环境检查 (doctor)',
+  doctorDesc: '检查环境、配置、凭据与连接',
+  quit: '退出',
+  searchSessions: '搜索会话',
+  searchSessionsDesc: '关键词过滤并打开',
+  newInWorkspace: '按工作区新建…',
+  newInWorkspaceDesc: '从工作区或自定义目录新建',
+  newPrompt: '新建并发送…',
+  newBlank: '新建空白会话',
+  newCwd: '指定目录新建…',
+  badgePath: '路径',
+  inputDirPath: '输入目录路径',
+  splitOpen: '双格分屏',
+  splitPickTwo: '选两格 ▸',
+  splitNeedTwo: '需 >=2 会话',
+  splitOpenDesc: '选两个会话分屏打开',
+  openId: '按 ID 打开…',
+  badgeIdPrefix: 'ID / 前缀',
+  inputIdPrefix: '输入会话 ID 或唯一前缀',
+  chooseWorkspaceTitle: '选择工作区',
+  newInCwd: '在当前目录新建…',
+  newCustomCwd: '指定其他目录…',
+  inputPathForBlank: '输入路径创建空白会话',
+  registerWorkspace: '+ 注册新工作区…',
+  registerWorkspaceDesc: '注册目录并新建会话',
+  splitSecondTitle: name => '选择第 2 格（已选 ' + name + '）',
+  splitFirstTitle: '选择第 1 格会话',
+  hiddenSubagents: n => '已隐藏 ' + n + ' 条子代理',
+  archiveUnreadable: '归档集未读到',
+  sessionDesc: id => '会话 ' + id,
+  reprobe: '扫描本机端口',
+  reprobeDesc: '扫描 3080 / 2830 / 19387 / 38080 及本机监听端口',
+  refresh: '刷新状态',
+  refreshDesc: '重新校验凭据与会话',
+  hostSwitchTitle: '切换节点',
+  hostSwitchDesc: 'config.toml 中的 [[hosts]]',
+  manualBase: '手动输入地址…',
+  manualBaseDesc: '回环或 HTTPS 地址',
+  bootHost: '启动本地 Host',
+  bootHostDesc: '后台启动 dsh 并连接',
+  whereTitle: '路径与配置 (where)',
+  whereDesc: '配置、凭据与缓存路径',
+  bootCustom: '自定义 profile[:port]…',
+  badgeInput: '输入',
+  bootCustomDesc: '例如 web:3080',
+  serveStatus: '状态与日志',
+  serveStatusDesc: '查看进程状态与 serve.log 末尾',
+  serveStartLabel: n => '启动（最近 ' + n + ' 个会话）',
+  serveAlreadyRunning: '已有实例在运行',
+  serveStartDesc: n => '后台缓存最近 ' + n + ' 个会话',
+  serveStop: '停止后台进程',
+  serveStopDesc: '停止 serve 或清理旧 pid',
+  cacheTitle: '本地缓存 (cache)',
+  cacheDesc: '查看缓存大小、帧数与更新时间',
+  orientHorizontal: 'horizontal (上下)',
+  orientVertical: 'vertical (左右)',
+  prefsThemeTitle: '主题配色',
+  themeDesc: '6 套内置配色',
+  prefsArtPackTitle: '视觉风格',
+  contrast: '对比度',
+  contrastDesc: '0.9 柔和 / 1.0 标准（默认）/ 1.15 高对比（Enter 循环切换）',
+  prefsLayoutTitle: '顶栏布局',
+  layoutDesc: 'C 单行静态身份 / B 双层工作台',
+  prefsProcessStyleTitle: '过程事件风格',
+  processStyleDesc: '1 左轨 / 2 聚合树（默认）/ 3 微胶囊',
+  prefsSystemDetailTitle: '后台消息显示',
+  systemDetailDesc: '[work-state] / [acp:observation] 折叠方式',
+  orientation: '分屏方向',
+  orientationDesc: '左右并排 / 上下堆叠',
+  splitKeys: '分屏前缀键',
+  splitKeysDesc: 'Ctrl+B 前缀或 Alt 键',
+  on: '开',
+  off: '关',
+  saveConfig: '保存到 config.toml',
+  badgeWrite: '写入',
+  saveConfigDesc: '写入 ~/.dsh-trail/config.toml',
+  initConfig: '生成默认配置 (init)',
+  initConfigDesc: '仅在文件不存在时创建',
+  contrastFallback: '1.0 · 标准（默认）',
+})
+
 export const THEME_OPTIONS = [
   { id: 'midnight', label: 'midnight', desc: '深蓝（默认）' },
   { id: 'nord-mist', label: 'nord-mist', desc: '低对比冷灰' },
@@ -51,7 +157,7 @@ const PREF_BOOL_TOGGLES = [
   ['pref-bell-turn-end', '回合结束响铃', 'bellOnTurnEnd', false, '回复完成时响铃'],
 ]
 
-const backItem = () => ({ id: 'back', label: '◂ 返回', action: { type: 'back' } })
+const backItem = () => ({ id: 'back', label: LABELS.back, action: { type: 'back' } })
 const subItem = (id, label, submenu, badge, description, extra) =>
   ({ id, label, submenu, badge, description, ...extra })
 
@@ -70,7 +176,7 @@ function buildOptionSubmenu(id, title, options, currentId, itemPrefix, actionTyp
       ...options.map(opt => ({
         id: itemPrefix + opt.id,
         label: (currentId === opt.id ? '✓ ' : '  ') + opt.label,
-        badge: currentId === opt.id ? '当前' : '',
+        badge: currentId === opt.id ? LABELS.current : '',
         description: opt.desc,
         action: { type: actionType, value: opt.id },
       })),
@@ -81,24 +187,24 @@ function buildOptionSubmenu(id, title, options, currentId, itemPrefix, actionTyp
 
 function buildRootMenu({ connected, connStatus, recent, sessions, workspaces, daemonStatus, themeNow, cwd }) {
   const recentBadge = connected
-    ? (recent ? clipFlat(recent.title || recent.id, 24) : '无')
-    : '未连接'
+    ? (recent ? clipFlat(recent.title || recent.id, 24) : LABELS.noneText)
+    : LABELS.notConnected
   const recentDesc = connected
     ? (recent
       ? `${recent.id.replace(/^session-/, '').slice(0, 8)} · ${shortAge(recent.updatedAt)} · ${recent.cwd || cwd}`
-      : '暂无会话')
-    : (connStatus?.hint || '需先连接 Host')
+      : LABELS.noRecentSessions)
+    : (connStatus?.hint || LABELS.needHost)
 
-  const serveBadge = daemonStatus?.running ? `pid ${daemonStatus.pid}` : '未运行'
+  const serveBadge = daemonStatus?.running ? `pid ${daemonStatus.pid}` : LABELS.daemonNotRunning
   const hasWorkspaces = workspaces.length > 0
 
   return {
     id: 'root',
-    title: '主菜单',
+    title: LABELS.rootTitle,
     items: [
       {
         id: 'resume-recent',
-        label: '继续最近会话',
+        label: LABELS.resumeRecent,
         badge: recentBadge,
         shortcut: '1',
         disabled: !connected || !recent,
@@ -107,60 +213,60 @@ function buildRootMenu({ connected, connStatus, recent, sessions, workspaces, da
       },
       {
         id: 'new-session',
-        label: '新建对话…',
-        badge: connected && hasWorkspaces ? `${workspaces.length} 工作区 · n` : 'n',
+        label: LABELS.newSession,
+        badge: connected && hasWorkspaces ? LABELS.newSessionBadge(workspaces.length) : 'n',
         shortcut: '2',
         disabled: !connected,
         description: connected
-          ? (hasWorkspaces ? '选择工作区或目录' : (cwd || '当前目录'))
-          : '需先连接 Host',
+          ? (hasWorkspaces ? LABELS.chooseWorkspaceOrDir : (cwd || LABELS.currentCwd))
+          : LABELS.needHost,
         ...(connected && hasWorkspaces
           ? { submenu: 'new-workspace' }
           : { action: { type: 'prompt-new' } }),
       },
       {
         id: 'menu-sessions',
-        label: '会话',
+        label: LABELS.sessionsTitle,
         submenu: 'sessions',
         badge: connected ? `${connStatus.totalCount ?? sessions.length} ▸` : '▸',
         shortcut: '3',
-        description: '搜索、分屏、按目录或 ID 打开',
+        description: LABELS.sessionsDesc,
       },
       {
         id: 'menu-host',
-        label: '连接与 Host',
+        label: LABELS.hostTitle,
         submenu: 'host',
-        badge: connected ? '已连接 ▸' : '未连接 ▸',
+        badge: connected ? LABELS.connectedBadge : LABELS.notConnectedBadge,
         shortcut: '4',
-        description: '扫描端口 (r)、切节点、手动连接或启动 Host',
+        description: LABELS.hostDesc,
       },
       {
         id: 'menu-serve',
-        label: '后台缓存 (serve)',
+        label: LABELS.serveTitle,
         submenu: 'serve',
         badge: serveBadge + ' ▸',
         shortcut: '5',
-        description: '启停后台缓存，查看本地缓存',
+        description: LABELS.serveDesc,
       },
       {
         id: 'menu-prefs',
-        label: '偏好设置',
+        label: LABELS.prefsTitle,
         submenu: 'prefs',
         badge: themeNow + ' ▸',
         shortcut: '6',
-        description: '主题、分屏、边框与响铃',
+        description: LABELS.prefsDesc,
       },
       {
         id: 'run-doctor',
-        label: '环境检查 (doctor)',
+        label: LABELS.doctorTitle,
         badge: 'd',
         shortcut: '7',
-        description: '检查环境、配置、凭据与连接',
+        description: LABELS.doctorDesc,
         action: { type: 'doctor' },
       },
       {
         id: 'quit',
-        label: '退出',
+        label: LABELS.quit,
         badge: 'q',
         shortcut: '8',
         action: { type: 'quit' },
@@ -172,62 +278,62 @@ function buildRootMenu({ connected, connStatus, recent, sessions, workspaces, da
 function buildSessionsMenu({ connected, sessions, workspaces, cwd }) {
   return {
     id: 'sessions',
-    title: '会话',
+    title: LABELS.sessionsTitle,
     items: [
       {
         id: 'pick-session',
-        label: '搜索会话',
-        badge: connected ? `${sessions.length}` : '未连接',
+        label: LABELS.searchSessions,
+        badge: connected ? `${sessions.length}` : LABELS.notConnected,
         disabled: !connected,
-        description: '关键词过滤并打开',
+        description: LABELS.searchSessionsDesc,
         action: { type: 'picker' },
       },
       {
         id: 'new-in-workspace',
-        label: '按工作区新建…',
+        label: LABELS.newInWorkspace,
         submenu: 'new-workspace',
-        badge: connected ? `${workspaces.length} ▸` : '未连接',
+        badge: connected ? `${workspaces.length} ▸` : LABELS.notConnected,
         disabled: !connected,
-        description: '从工作区或自定义目录新建',
+        description: LABELS.newInWorkspaceDesc,
       },
       {
         id: 'new-prompt',
-        label: '新建并发送…',
-        badge: '当前目录',
+        label: LABELS.newPrompt,
+        badge: LABELS.currentCwd,
         disabled: !connected,
-        description: cwd || '当前目录',
+        description: cwd || LABELS.currentCwd,
         action: { type: 'prompt-new' },
       },
       {
         id: 'new-blank',
-        label: '新建空白会话',
-        badge: '当前目录',
+        label: LABELS.newBlank,
+        badge: LABELS.currentCwd,
         disabled: !connected,
-        description: cwd || '当前目录',
+        description: cwd || LABELS.currentCwd,
         action: { type: 'create-blank' },
       },
       {
         id: 'new-cwd',
-        label: '指定目录新建…',
-        badge: '路径',
+        label: LABELS.newCwd,
+        badge: LABELS.badgePath,
         disabled: !connected,
-        description: '输入目录路径',
+        description: LABELS.inputDirPath,
         action: { type: 'prompt-cwd' },
       },
       {
         id: 'split-open',
-        label: '双格分屏',
+        label: LABELS.splitOpen,
         submenu: 'split-first',
-        badge: connected && sessions.length >= 2 ? '选两格 ▸' : '需 >=2 会话',
+        badge: connected && sessions.length >= 2 ? LABELS.splitPickTwo : LABELS.splitNeedTwo,
         disabled: !connected || sessions.length < 2,
-        description: '选两个会话分屏打开',
+        description: LABELS.splitOpenDesc,
       },
       {
         id: 'open-id',
-        label: '按 ID 打开…',
-        badge: 'ID / 前缀',
+        label: LABELS.openId,
+        badge: LABELS.badgeIdPrefix,
         disabled: !connected,
-        description: '输入会话 ID 或唯一前缀',
+        description: LABELS.inputIdPrefix,
         action: { type: 'prompt-id' },
       },
       backItem(),
@@ -250,30 +356,30 @@ function buildNewWorkspaceMenu({ workspaces, cwd }) {
   wsItems.push(
     {
       id: 'new-ws-current-cwd',
-      label: '在当前目录新建…',
+      label: LABELS.newInCwd,
       badge: cwd ? shortCwd(cwd) : '.',
       description: cwd || '.',
       action: { type: 'prompt-new', targetCwd: cwd },
     },
     {
       id: 'new-ws-custom-cwd',
-      label: '指定其他目录…',
-      badge: '路径',
-      description: '输入路径创建空白会话',
+      label: LABELS.newCustomCwd,
+      badge: LABELS.badgePath,
+      description: LABELS.inputPathForBlank,
       action: { type: 'prompt-cwd' },
     },
     {
       id: 'new-ws-register',
-      label: '+ 注册新工作区…',
+      label: LABELS.registerWorkspace,
       badge: 'workspace',
-      description: '注册目录并新建会话',
+      description: LABELS.registerWorkspaceDesc,
       action: { type: 'prompt-register-workspace' },
     },
     backItem(),
   )
   return {
     id: 'new-workspace',
-    title: '选择工作区',
+    title: LABELS.chooseWorkspaceTitle,
     items: wsItems,
   }
 }
@@ -281,12 +387,12 @@ function buildNewWorkspaceMenu({ workspaces, cwd }) {
 function buildSplitMenu(menuId, { sessions, connStatus, splitFirst }) {
   const isSecond = menuId === 'split-second'
   const headerTitle = isSecond
-    ? `选择第 2 格（已选 ${cleanInline(splitFirst?.title || splitFirst?.id).slice(0, 14)}）`
-    : '选择第 1 格会话'
+    ? LABELS.splitSecondTitle(cleanInline(splitFirst?.title || splitFirst?.id).slice(0, 14))
+    : LABELS.splitFirstTitle
   const { entries, hiddenSubagents } = buildSessionIndex(sessions)
   const hiddenBits = []
-  if (hiddenSubagents > 0) hiddenBits.push('已隐藏 ' + hiddenSubagents + ' 条子代理')
-  if (connStatus?.archiveKnown === false) hiddenBits.push('归档集未读到')
+  if (hiddenSubagents > 0) hiddenBits.push(LABELS.hiddenSubagents(hiddenSubagents))
+  if (connStatus?.archiveKnown === false) hiddenBits.push(LABELS.archiveUnreadable)
   const hiddenNote = hiddenBits.length > 0 ? '（' + hiddenBits.join(' · ') + '）' : ''
   const candidateItems = sortSessions(entries)
     .filter(s => !isSecond || s.id !== splitFirst?.id)
@@ -294,7 +400,7 @@ function buildSplitMenu(menuId, { sessions, connStatus, splitFirst }) {
       id: 'split-' + s.id,
       label: (s.running ? '● ' : '  ') + (s.title || s.id),
       badge: [shortCwd(s.cwd), shortAge(s.updatedAt)].filter(Boolean).join(' · '),
-      description: `会话 ${s.id}`,
+      description: LABELS.sessionDesc(s.id),
       action: isSecond
         ? { type: 'open-split', firstId: splitFirst.id, secondId: s.id }
         : { type: 'choose-split-first', session: s },
@@ -310,47 +416,47 @@ function buildSplitMenu(menuId, { sessions, connStatus, splitFirst }) {
 function buildHostMenu({ connStatus, config }) {
   return {
     id: 'host',
-    title: '连接与 Host',
+    title: LABELS.hostTitle,
     items: [
       {
         id: 'host-reprobe',
-        label: '扫描本机端口',
+        label: LABELS.reprobe,
         badge: 'r',
-        description: '扫描 3080 / 2830 / 19387 / 38080 及本机监听端口',
+        description: LABELS.reprobeDesc,
         action: { type: 'reprobe' },
       },
       {
         id: 'host-refresh',
-        label: '刷新状态',
+        label: LABELS.refresh,
         badge: cleanInline(connStatus?.base || ''),
-        description: '重新校验凭据与会话',
+        description: LABELS.refreshDesc,
         action: { type: 'refresh' },
       },
       {
         id: 'host-switch',
-        label: '切换节点',
+        label: LABELS.hostSwitchTitle,
         submenu: 'host-select',
         badge: `${(config.hosts?.length ?? 0) + 1} ▸`,
-        description: 'config.toml 中的 [[hosts]]',
+        description: LABELS.hostSwitchDesc,
       },
       {
         id: 'host-manual',
-        label: '手动输入地址…',
+        label: LABELS.manualBase,
         badge: 'URL',
-        description: '回环或 HTTPS 地址',
+        description: LABELS.manualBaseDesc,
         action: { type: 'prompt-base' },
       },
       {
         id: 'host-boot',
-        label: '启动本地 Host',
+        label: LABELS.bootHost,
         submenu: 'host-boot',
         badge: '▸',
-        description: '后台启动 dsh 并连接',
+        description: LABELS.bootHostDesc,
       },
       {
         id: 'host-where',
-        label: '路径与配置 (where)',
-        description: '配置、凭据与缓存路径',
+        label: LABELS.whereTitle,
+        description: LABELS.whereDesc,
         action: { type: 'where' },
       },
       backItem(),
@@ -363,7 +469,7 @@ function buildHostSelectMenu({ connStatus, config }) {
   const defaultUrl = config.base || 'http://127.0.0.1:3080'
   return {
     id: 'host-select',
-    title: '切换节点',
+    title: LABELS.hostSwitchTitle,
     items: [
       {
         id: 'switch-default',
@@ -392,7 +498,7 @@ function buildHostSelectMenu({ connStatus, config }) {
 function buildHostBootMenu() {
   return {
     id: 'host-boot',
-    title: '启动本地 Host',
+    title: LABELS.bootHost,
     items: [
       ...['web', 'headless', 'default'].map(profile => ({
         id: `boot-${profile}`,
@@ -403,9 +509,9 @@ function buildHostBootMenu() {
       })),
       {
         id: 'boot-custom',
-        label: '自定义 profile[:port]…',
-        badge: '输入',
-        description: '例如 web:3080',
+        label: LABELS.bootCustom,
+        badge: LABELS.badgeInput,
+        description: LABELS.bootCustomDesc,
         action: { type: 'prompt-boot' },
       },
       backItem(),
@@ -417,38 +523,38 @@ function buildServeMenu({ connected, daemonStatus }) {
   const running = Boolean(daemonStatus?.running)
   return {
     id: 'serve',
-    title: '后台缓存 (serve)',
+    title: LABELS.serveTitle,
     items: [
       {
         id: 'serve-status',
-        label: '状态与日志',
-        badge: running ? `pid ${daemonStatus.pid}` : '未运行',
-        description: '查看进程状态与 serve.log 末尾',
+        label: LABELS.serveStatus,
+        badge: running ? `pid ${daemonStatus.pid}` : LABELS.daemonNotRunning,
+        description: LABELS.serveStatusDesc,
         action: { type: 'serve-status' },
       },
       ...[5, 10].map(recent => ({
         id: `serve-start-${recent}`,
-        label: `启动（最近 ${recent} 个会话）`,
+        label: LABELS.serveStartLabel(recent),
         badge: `--recent ${recent}`,
         disabled: !connected || running,
         description: running
-          ? '已有实例在运行'
-          : (connected ? `后台缓存最近 ${recent} 个会话` : '需先连接 Host'),
+          ? LABELS.serveAlreadyRunning
+          : (connected ? LABELS.serveStartDesc(recent) : LABELS.needHost),
         action: { type: 'serve-start', recent },
       })),
       {
         id: 'serve-stop',
-        label: '停止后台进程',
-        badge: running ? 'stop' : '未运行',
+        label: LABELS.serveStop,
+        badge: running ? 'stop' : LABELS.daemonNotRunning,
         disabled: !running && !daemonStatus?.hasPidFile,
-        description: '停止 serve 或清理旧 pid',
+        description: LABELS.serveStopDesc,
         action: { type: 'serve-stop' },
       },
       {
         id: 'cache-list',
-        label: '本地缓存 (cache)',
+        label: LABELS.cacheTitle,
         badge: '~/.dsh-trail/cache',
-        description: '查看缓存大小、帧数与更新时间',
+        description: LABELS.cacheDesc,
         action: { type: 'cache-view' },
       },
       backItem(),
@@ -457,57 +563,57 @@ function buildServeMenu({ connected, daemonStatus }) {
 }
 
 function buildPrefsMenu({ config, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow }) {
-  const orientLabel = config?.orientation === 'horizontal' ? 'horizontal (上下)' : 'vertical (左右)'
+  const orientLabel = config?.orientation === 'horizontal' ? LABELS.orientHorizontal : LABELS.orientVertical
   const splitLabel = config?.splitKeys === 'alt' ? 'alt' : 'tmux (Ctrl+B)'
   return {
     id: 'prefs',
-    title: '偏好设置',
+    title: LABELS.prefsTitle,
     items: [
-      subItem('pref-theme', '主题配色', 'prefs-theme', themeNow + ' ▸', '6 套内置配色'),
-      subItem('pref-art-pack', '视觉风格', 'prefs-art-pack', artPackNow + ' ▸', 'default / engineering / atelier'),
+      subItem('pref-theme', LABELS.prefsThemeTitle, 'prefs-theme', themeNow + ' ▸', LABELS.themeDesc),
+      subItem('pref-art-pack', LABELS.prefsArtPackTitle, 'prefs-art-pack', artPackNow + ' ▸', 'default / engineering / atelier'),
       {
         id: 'pref-contrast',
-        label: '对比度',
+        label: LABELS.contrast,
         badge: contrastLabel,
-        description: '0.9 柔和 / 1.0 标准（默认）/ 1.15 高对比（Enter 循环切换）',
+        description: LABELS.contrastDesc,
         action: { type: 'toggle-pref', key: 'contrast' },
       },
-      subItem('pref-status-bar-layout', '顶栏布局', 'prefs-layout', layoutNow + ' ▸', 'C 单行静态身份 / B 双层工作台'),
-      subItem('pref-process-style', '过程事件风格', 'prefs-process-style', processStyleNow + ' ▸', '1 左轨 / 2 聚合树（默认）/ 3 微胶囊'),
-      subItem('pref-system-detail', '后台消息显示', 'prefs-system-detail', systemDetailNow + ' ▸', '[work-state] / [acp:observation] 折叠方式'),
+      subItem('pref-status-bar-layout', LABELS.prefsLayoutTitle, 'prefs-layout', layoutNow + ' ▸', LABELS.layoutDesc),
+      subItem('pref-process-style', LABELS.prefsProcessStyleTitle, 'prefs-process-style', processStyleNow + ' ▸', LABELS.processStyleDesc),
+      subItem('pref-system-detail', LABELS.prefsSystemDetailTitle, 'prefs-system-detail', systemDetailNow + ' ▸', LABELS.systemDetailDesc),
       {
         id: 'pref-orientation',
-        label: '分屏方向',
+        label: LABELS.orientation,
         badge: orientLabel,
-        description: '左右并排 / 上下堆叠',
+        description: LABELS.orientationDesc,
         action: { type: 'toggle-pref', key: 'orientation' },
       },
       {
         id: 'pref-split-keys',
-        label: '分屏前缀键',
+        label: LABELS.splitKeys,
         badge: splitLabel,
-        description: 'Ctrl+B 前缀或 Alt 键',
+        description: LABELS.splitKeysDesc,
         action: { type: 'toggle-pref', key: 'splitKeys' },
       },
       ...PREF_BOOL_TOGGLES.map(([id, label, key, defaultOn, description]) => ({
         id,
         label,
-        badge: (defaultOn ? config?.[key] === false : config?.[key] !== true) ? '关' : '开',
+        badge: (defaultOn ? config?.[key] === false : config?.[key] !== true) ? LABELS.off : LABELS.on,
         description,
         action: { type: 'toggle-pref', key },
       })),
       {
         id: 'pref-save-config',
-        label: '保存到 config.toml',
-        badge: '写入',
-        description: '写入 ~/.dsh-trail/config.toml',
+        label: LABELS.saveConfig,
+        badge: LABELS.badgeWrite,
+        description: LABELS.saveConfigDesc,
         action: { type: 'save-prefs' },
       },
       {
         id: 'pref-init-config',
-        label: '生成默认配置 (init)',
+        label: LABELS.initConfig,
         badge: '3080',
-        description: '仅在文件不存在时创建',
+        description: LABELS.initConfigDesc,
         action: { type: 'init-config' },
       },
       backItem(),
@@ -525,7 +631,7 @@ export function buildMenuPage(menuId, ctx) {
   const themeNow = activeThemeName(config)
   const artPackNow = normalizeArtPack(config?.artPack)
   const contrastNow = normalizeContrast(config?.contrast)
-  const contrastLabel = CONTRAST_OPTIONS.find(opt => opt.id === contrastNow)?.label ?? '1.0 · 标准（默认）'
+  const contrastLabel = CONTRAST_OPTIONS.find(opt => opt.id === contrastNow)?.label ?? LABELS.contrastFallback
   const layoutNow = normalizeStatusBarLayout(config?.statusBarLayout)
   const processStyleNow = normalizeProcessStyle(config?.processStyle)
   const systemDetailNow = config?.details?.system ?? 'collapsed'
@@ -536,11 +642,11 @@ export function buildMenuPage(menuId, ctx) {
   }
 
   const optionPages = {
-    'prefs-theme': ['主题配色', THEME_OPTIONS, themeNow, 'theme-', 'set-theme'],
-    'prefs-art-pack': ['视觉风格', ART_PACK_OPTIONS, artPackNow, 'art-pack-', 'set-art-pack'],
-    'prefs-layout': ['顶栏布局', STATUS_BAR_LAYOUT_OPTIONS, layoutNow, 'layout-', 'set-status-bar-layout'],
-    'prefs-process-style': ['过程事件风格', PROCESS_STYLE_OPTIONS, processStyleNow, 'process-style-', 'set-process-style'],
-    'prefs-system-detail': ['后台消息显示', SYSTEM_DETAIL_OPTIONS, systemDetailNow, 'sysdetail-', 'set-system-detail'],
+    'prefs-theme': [LABELS.prefsThemeTitle, THEME_OPTIONS, themeNow, 'theme-', 'set-theme'],
+    'prefs-art-pack': [LABELS.prefsArtPackTitle, ART_PACK_OPTIONS, artPackNow, 'art-pack-', 'set-art-pack'],
+    'prefs-layout': [LABELS.prefsLayoutTitle, STATUS_BAR_LAYOUT_OPTIONS, layoutNow, 'layout-', 'set-status-bar-layout'],
+    'prefs-process-style': [LABELS.prefsProcessStyleTitle, PROCESS_STYLE_OPTIONS, processStyleNow, 'process-style-', 'set-process-style'],
+    'prefs-system-detail': [LABELS.prefsSystemDetailTitle, SYSTEM_DETAIL_OPTIONS, systemDetailNow, 'sysdetail-', 'set-system-detail'],
   }
   if (optionPages[menuId]) {
     return buildOptionSubmenu(menuId, ...optionPages[menuId])
