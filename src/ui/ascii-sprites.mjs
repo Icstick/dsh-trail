@@ -2,6 +2,22 @@
 // and Gemini Cat (easter egg), plus 1-cell-safe half-block wordmark.
 // Palette keys map single characters to [r, g, b]; '.' represents transparent.
 
+// Pose names, descriptions and captions shown by /mascot.
+const LABELS = Object.freeze({
+  idleLabel: '日常待机',
+  idleDesc: '鲸鱼娘与哈基米标准待机站姿',
+  idleCaption: '日常待机中 · 直接输入开始新会话',
+  napLabel: '摸鱼打盹',
+  napDesc: '打盹 Zzz + 窝成一团的哈基米',
+  napCaption: '摸鱼打盹中 · Zzz…',
+  workLabel: '认真干活',
+  workDesc: '高光星星眼 + 专注流式输出姿态',
+  workCaption: '全力推进中 · 星星能量满格',
+  duoLabel: '双人互动',
+  duoDesc: '鲸鱼娘与哈基米比心贴贴互动',
+  duoCaption: '鲸鱼娘 \u2665\uFE0E 哈基米 贴贴互动中',
+})
+
 export const WORDMARK_LINES = Object.freeze([
   '█▀▄ █▀▀ █ █    ▀█▀ █▀▄ ▄▀▄ █ █  ',
   '█ █ ▀▀█ █▀█ ▀▀  █  █▀▄ █▀█ █ █  ',
@@ -478,42 +494,42 @@ export const MASCOT_DUO_SCENE_SPRITE = buildDuoSceneSprite()
 export const MASCOT_POSES = Object.freeze({
   idle: Object.freeze({
     id: 'idle',
-    label: '日常待机',
-    description: '鲸鱼娘与哈基米标准待机站姿',
+    label: LABELS.idleLabel,
+    description: LABELS.idleDesc,
     whale: WHALE_GIRL_SPRITE,
     cat: GEMINI_CAT_SPRITE,
     compact: COMPACT_CHIBI_SPRITE,
     combined: null,
-    caption: '日常待机中 · 直接输入开始新会话',
+    caption: LABELS.idleCaption,
   }),
   slacking: Object.freeze({
     id: 'slacking',
-    label: '摸鱼打盹',
-    description: '打盹 Zzz + 窝成一团的哈基米',
+    label: LABELS.napLabel,
+    description: LABELS.napDesc,
     whale: WHALE_GIRL_SLACKING_SPRITE,
     cat: GEMINI_CAT_SLACKING_SPRITE,
     compact: COMPACT_CAT_SPRITE,
     combined: null,
-    caption: '摸鱼打盹中 · Zzz…',
+    caption: LABELS.napCaption,
   }),
   working: Object.freeze({
     id: 'working',
-    label: '认真干活',
-    description: '高光星星眼 + 专注流式输出姿态',
+    label: LABELS.workLabel,
+    description: LABELS.workDesc,
     whale: WHALE_GIRL_WORKING_SPRITE,
     cat: GEMINI_CAT_WORKING_SPRITE,
     compact: COMPACT_CHIBI_SPRITE,
     combined: null,
-    caption: '全力推进中 · 星星能量满格',
+    caption: LABELS.workCaption,
   }),
   duo: Object.freeze({
     id: 'duo',
-    label: '双人互动',
-    description: '鲸鱼娘与哈基米比心贴贴互动',
+    label: LABELS.duoLabel,
+    description: LABELS.duoDesc,
     whale: WHALE_GIRL_DUO_SPRITE,
     cat: GEMINI_CAT_DUO_SPRITE,
     compact: COMPACT_CAT_SPRITE,
     combined: MASCOT_DUO_SCENE_SPRITE,
-    caption: '鲸鱼娘 \u2665\uFE0E 哈基米 贴贴互动中',
+    caption: LABELS.duoCaption,
   }),
 })

@@ -4,6 +4,14 @@ import { stripTerminalControls } from './sanitize.mjs'
 import { clip, toolSummary, cleanInline } from './text-utils.mjs'
 import { S, HOURGLASS } from './symbols.mjs'
 
+// Compact age strings: 刚刚 / 12 分钟 / 3 小时 / 2 天.
+const LABELS = Object.freeze({
+  justNow: '刚刚',
+  minutesSuffix: ' 分钟',
+  hoursSuffix: ' 小时',
+  daysSuffix: ' 天',
+})
+
 /** Title of a session list item, whatever shape the projections put it in. */
 export const titleOf = item => {
   const raw = item?.projections?.values?.title ?? item?.projections?.title ?? item?.header?.title
@@ -24,11 +32,11 @@ export const shortAge = timestamp => {
   const ts = Number(timestamp)
   if (!Number.isFinite(ts) || ts <= 0) return ''
   const minutes = Math.floor((Date.now() - ts) / 60000)
-  if (minutes < 1) return '刚刚'
-  if (minutes < 60) return minutes + ' 分钟'
+  if (minutes < 1) return LABELS.justNow
+  if (minutes < 60) return minutes + LABELS.minutesSuffix
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return hours + ' 小时'
-  return Math.floor(hours / 24) + ' 天'
+  if (hours < 24) return hours + LABELS.hoursSuffix
+  return Math.floor(hours / 24) + LABELS.daysSuffix
 }
 
 const toolLine = (name, args) => '  ' + S.tool + ' ' + toolSummary({ name, arguments: args })

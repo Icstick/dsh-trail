@@ -4,6 +4,16 @@ import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
 import { clipFlat } from './width.mjs'
 
+// Pane status notes.
+const LABELS = Object.freeze({
+  reconnecting: '重连中…',
+  journalMismatch: (host, client) => 'Host journal v' + host + '，本客户端按 v' + client + ' 写的',
+  loadedEarlierPrefix: '载入 ',
+  loadedEarlierSuffix: ' 条更早',
+  noEarlier: '没有更早的记录了',
+  loadFailed: '载入失败：',
+})
+
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 const PROJECTIONS_THROTTLE_MS = 1500
 const REFRESH_PROJECTION_EVENTS = new Set([
@@ -133,12 +143,12 @@ export function createPane({
     if (outcome.kind === 'snapshot') {
       pane.extra.connected = true
       turnStartEventTime = null
-      if (pane.extra.note === '重连中…') pane.extra.note = ''
+      if (pane.extra.note === LABELS.reconnecting) pane.extra.note = ''
       // Say it once instead of failing obscurely later: the journal schema this
       // client reads is fixed, and a Host on another version will differ somewhere.
       const version = pane.state.header?.version
       if (typeof version === 'number' && version !== JOURNAL_VERSION) {
-        pane.extra.note = 'Host journal v' + version + '，本客户端按 v' + JOURNAL_VERSION + ' 写的'
+        pane.extra.note = LABELS.journalMismatch(version, JOURNAL_VERSION)
       }
       void refreshQueue()
       if (
@@ -227,9 +237,9 @@ export function createPane({
         const addedRows = Number.isFinite(measured) && measured >= 0 ? measured : added
         pane.scroll += addedRows
       }
-      pane.extra.note = added > 0 ? '载入 ' + added + ' 条更早' : '没有更早的记录了'
+      pane.extra.note = added > 0 ? LABELS.loadedEarlierPrefix + added + LABELS.loadedEarlierSuffix : LABELS.noEarlier
     } catch (error) {
-      pane.extra.note = '载入失败：' + clipFlat(String(error?.message ?? error), 40)
+      pane.extra.note = LABELS.loadFailed + clipFlat(String(error?.message ?? error), 40)
     } finally {
       pane.loadingOlder = false
       touch()
@@ -263,7 +273,7 @@ export function createPane({
         }
         if (controller.signal.aborted) break
         pane.extra.connected = false
-        pane.extra.note = '重连中…'
+        pane.extra.note = LABELS.reconnecting
         touch()
         await sleep(backoff, controller.signal)
         backoff = Math.min(backoff * 2, 10_000)
