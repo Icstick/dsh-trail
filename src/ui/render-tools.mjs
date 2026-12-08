@@ -6,6 +6,11 @@ import { spinGlyph } from './spin.mjs'
 import { clipFlat, clipTo, padTo, visibleWidth, wrap } from './width.mjs'
 import { extractEditDiffSummary, renderInlineEditDiff } from './diff.mjs'
 
+// Wording for the tool result overflow notice.
+const LABELS = Object.freeze({
+  hiddenLines: n => '\u2026 ' + n + ' 行未显示',
+})
+
 export const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 
 export const styleStr = (pal, role, text) => {
@@ -316,7 +321,7 @@ export const pushFullToolResultLines = (pushLine, prefix, allLines, safeWidth, p
   for (const rl of shown) pushWrappedWithPrefix(out, prefix, rl, safeWidth, pal, resCol)
   for (const line of out) pushLine(line)
   if (allLines.length > shown.length) {
-    const notice = prefix + styleStr(pal, resCol, '\u2026 ' + (allLines.length - shown.length) + ' 行未显示')
+    const notice = prefix + styleStr(pal, resCol, LABELS.hiddenLines(allLines.length - shown.length))
     pushLine(visibleWidth(notice) <= safeWidth ? notice : clipTo(notice, safeWidth, { ellipsis: '\u2026' }))
   }
 }

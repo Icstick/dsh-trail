@@ -5,6 +5,33 @@ import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
 import { renderHomeBanner } from '../ui/ascii-art.mjs'
 import { artPackOf } from '../ui/art-pack.mjs'
 
+// Status capsule, prompt and viewer wording drawn by the Home frame.
+const LABELS = Object.freeze({
+  // status capsule
+  connected: '已连接',
+  unauthenticated: '未鉴权',
+  disconnected: '未连接',
+  hostNotFound: '未找到 Host',
+  recentPrefix: '最近：',
+  sessions: (total, running) => '  ' + total + ' 个会话（' + running + ' 运行中）',
+  // input prompt
+  inputTitle: '请输入',
+  inputHelp: 'Enter 提交 · Esc 返回',
+  inputAllowBlankHelp: 'Enter 提交/空回车建空白 · Esc 返回',
+  completeHint: '↑↓ 选 · Tab/Enter 补全 · Esc 关补全',
+  inputStatusHint: 'Enter 提交 · Ctrl+U 清空 · Esc 返回',
+  referenceHint: (from, to, total) => '  @引用 ' + from + '-' + to + '/' + total + '（↑↓ 选 · Tab/Enter 补全 · Esc 关）',
+  // text viewer
+  viewerTitle: '详情',
+  viewerRange: (from, to, total) => from + '-' + to + '/' + total + ' 行',
+  viewerTotal: total => total + ' 行',
+  viewerScrollHint: '↑↓/PgUp/PgDn 滚动 · Esc 返回',
+  viewerScrollHintShort: '↑↓ 滚动 · Esc 返回',
+  // menu card
+  menuHint: '↑↓ 选 · Enter 确认 · r 扫描 · n 新建 · d 检查 · Esc 返回',
+  menuHintCompact: '↑↓ · Enter · r 扫描 · n 新建 · Esc',
+})
+
 function buildRoundedCard({ title, badge, hint, innerLines, boxWidth, leftPad, pal, reset }) {
   const pack = artPackOf(pal)
   const paint = (col, s) => (col && reset ? col + s + reset : s)
@@ -122,22 +149,22 @@ function buildStatusLines({ st, busyText, short, inner, paint, pal }) {
   if (busyText) {
     statusLines.push(paint(accentCol, clipFlat('\u25cc ' + busyText, inner)))
   } else if (st.status === 'connected') {
-    const line1 = `\u25cf 已连接  ${cleanInline(st.base)}  [${cleanInline(st.sourceLabel || '已连接')}]`
+    const line1 = `\u25cf ${LABELS.connected}  ${cleanInline(st.base)}  [${cleanInline(st.sourceLabel || LABELS.connected)}]`
     statusLines.push(paint(okCol, clipFlat(line1, inner)))
     if (!short) {
       const recentInfo = st.recentSession
-        ? ` · 最近：${cleanInline(st.recentSession.title || st.recentSession.id)}`
+        ? ` · ${LABELS.recentPrefix}${cleanInline(st.recentSession.title || st.recentSession.id)}`
         : ''
-      const line2 = `  ${st.totalCount ?? 0} 个会话（${st.runningCount ?? 0} 运行中）${recentInfo}`
+      const line2 = LABELS.sessions(st.totalCount ?? 0, st.runningCount ?? 0) + recentInfo
       statusLines.push(paint(dimCol, clipFlat(line2, inner)))
     }
   } else if (st.status === 'auth_failed') {
-    statusLines.push(paint(warnCol, clipFlat(`\u25d0 未鉴权  ${cleanInline(st.base)}  [${cleanInline(st.error || '401')}]`, inner)))
+    statusLines.push(paint(warnCol, clipFlat(`\u25d0 ${LABELS.unauthenticated}  ${cleanInline(st.base)}  [${cleanInline(st.error || '401')}]`, inner)))
     if (!short && st.hint) {
       statusLines.push(paint(dimCol, clipFlat('  ' + st.hint, inner)))
     }
   } else {
-    statusLines.push(paint(errCol, clipFlat(`\u25cb 未连接  ${cleanInline(st.base)}  [${cleanInline(st.error || '未找到 Host')}]`, inner)))
+    statusLines.push(paint(errCol, clipFlat(`\u25cb ${LABELS.disconnected}  ${cleanInline(st.base)}  [${cleanInline(st.error || LABELS.hostNotFound)}]`, inner)))
     if (!short && st.hint) {
       statusLines.push(paint(dimCol, clipFlat('  ' + st.hint, inner)))
     }
@@ -169,8 +196,8 @@ function renderInputMode({
   const okCol = pal.success || pal.accent || ''
   const errCol = pal.error || ''
 
-  const promptHeader = paint(accentCol, clipFlat(inputState.title || '请输入', inner))
-  const helpLine = paint(dimCol, clipFlat(inputState.help || 'Enter 提交 · Esc 返回', inner))
+  const promptHeader = paint(accentCol, clipFlat(inputState.title || LABELS.inputTitle, inner))
+  const helpLine = paint(dimCol, clipFlat(inputState.help || LABELS.inputHelp, inner))
   const inputInner = Math.max(1, inner - 4)
   const win = inputState.window
   const inputBoxRow =
@@ -189,7 +216,7 @@ function renderInputMode({
     const maxShown = Math.min(5, Math.max(1, bodyRows - innerLines.length - 4))
     const start = compIdx >= maxShown ? Math.min(compList.length - maxShown, compIdx - maxShown + 1) : 0
     const shownComps = compList.slice(start, start + maxShown)
-    innerLines.push(paint(dimCol, clipFlat(`  @引用 ${start + 1}-${start + shownComps.length}/${compList.length}（↑↓ 选 · Tab/Enter 补全 · Esc 关）`, inner)))
+    innerLines.push(paint(dimCol, clipFlat(LABELS.referenceHint(start + 1, start + shownComps.length, compList.length), inner)))
     for (let i = 0; i < shownComps.length; i += 1) {
       const comp = shownComps[i]
       const active = start + i === compIdx
@@ -208,8 +235,8 @@ function renderInputMode({
     innerLines.push(paint(notice.isError ? errCol : okCol, clipFlat(notice.text, inner)))
   }
   const hintText = compList.length > 0
-    ? '↑↓ 选 · Tab/Enter 补全 · Esc 关补全'
-    : (inputState.allowBlank ? 'Enter 提交/空回车建空白 · Esc 返回' : 'Enter 提交 · Esc 返回')
+    ? LABELS.completeHint
+    : (inputState.allowBlank ? LABELS.inputAllowBlankHelp : LABELS.inputHelp)
   const card = buildRoundedCard({
     title: headerTitle,
     badge: headerBadge,
@@ -227,7 +254,7 @@ function renderInputMode({
   const visibleStart = Math.max(0, cardLines.length - bodyRows)
   const cursorRow = Math.max(1, (boxMidIndex - visibleStart) + 1)
   const cursorColumn = leftPadCols + 5 + win.cursorCols
-  const statusBarText = `${cleanInline(st.base)} · Enter 提交 · Ctrl+U 清空 · Esc 返回`
+  const statusBarText = `${cleanInline(st.base)} · ${LABELS.inputStatusHint}`
   return { lines: cardLines, cursorRow, cursorColumn, statusBarText, clampedScroll: 0, inputInner }
 }
 
@@ -264,15 +291,15 @@ function renderViewerMode({
   const clampedScroll = Math.max(0, Math.min(maxScroll, scrollOffset))
   const slice = wrapped.slice(clampedScroll, clampedScroll + viewBudget)
   const posTag = wrapped.length > viewBudget
-    ? `${clampedScroll + 1}-${Math.min(wrapped.length, clampedScroll + slice.length)}/${wrapped.length} 行`
-    : `${wrapped.length} 行`
+    ? LABELS.viewerRange(clampedScroll + 1, Math.min(wrapped.length, clampedScroll + slice.length), wrapped.length)
+    : LABELS.viewerTotal(wrapped.length)
 
   const innerLines = short
-    ? [paint(accentCol, clipFlat(`${viewerState.title || '详情'}  (${posTag})`, inner)), ...slice]
+    ? [paint(accentCol, clipFlat(`${viewerState.title || LABELS.viewerTitle}  (${posTag})`, inner)), ...slice]
     : [
         ...statusLines,
         { divider: true },
-        paint(accentCol, clipFlat(`${viewerState.title || '详情'}  (${posTag})`, inner)),
+        paint(accentCol, clipFlat(`${viewerState.title || LABELS.viewerTitle}  (${posTag})`, inner)),
         ...slice,
       ]
   if (notice?.text) {
@@ -281,7 +308,7 @@ function renderViewerMode({
   const card = buildRoundedCard({
     title: headerTitle,
     badge: headerBadge,
-    hint: viewerState.hint || '↑↓/PgUp/PgDn 滚动 · Esc 返回',
+    hint: viewerState.hint || LABELS.viewerScrollHint,
     innerLines,
     boxWidth,
     leftPad,
@@ -290,7 +317,7 @@ function renderViewerMode({
   })
   const top = Math.max(0, Math.floor((bodyRows - card.length) / 2))
   const cardLines = [...Array(top).fill(''), ...card]
-  const statusBarText = `${cleanInline(st.base)} · ${viewerState.hint || '↑↓ 滚动 · Esc 返回'}`
+  const statusBarText = `${cleanInline(st.base)} · ${viewerState.hint || LABELS.viewerScrollHintShort}`
   return { lines: cardLines, cursorRow: 1, cursorColumn: 1, statusBarText, clampedScroll, inputInner: inner }
 }
 
@@ -440,8 +467,8 @@ export function renderHomeFrame({
   }
 
   const cardHint = bodyRows >= 16 && inner >= 56
-    ? '↑↓ 选 · Enter 确认 · r 扫描 · n 新建 · d 检查 · Esc 返回'
-    : '↑↓ · Enter · r 扫描 · n 新建 · Esc'
+    ? LABELS.menuHint
+    : LABELS.menuHintCompact
   const card = buildRoundedCard({
     title: headerTitle,
     badge: headerBadge,

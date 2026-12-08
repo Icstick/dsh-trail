@@ -31,16 +31,44 @@ import {
   pushToolResultBody,
 } from './render-tools.mjs'
 
+// Wording for the thinking block and the aggregated process group.
+const LABELS = Object.freeze({
+  // thinking block
+  collapse: '收起',
+  rowUnit: ' 行',
+  reasoningTag: ' 推理 \u00b7 ',
+  thinkingRunning: ' 思考中\u2026',
+  thinkingDone: ' 思考完成',
+  // process-group header
+  groupDone: '工具链已完成',
+  groupAwaitingApproval: '等待工具授权',
+  groupRunning: '正在执行工具链',
+  groupErrored: '工具链执行异常',
+  stepCount: total => '(' + total + ' 步)',
+  stepCountWithErrors: (total, failed) => '(' + total + ' 步 \u00b7 ' + failed + ' 失败)',
+  stepDone: n => n + ' 已完成',
+  stepRunning: n => n + ' 进行中',
+  stepAwaitingApproval: n => n + ' 待审批',
+  stepFailed: n => n + ' 失败',
+  // step rows
+  detachedSuffix: ' \u00b7 转后台',
+  detachedOnly: '转后台',
+  doneSuffix: ' 完成',
+  toolFallback: '工具',
+  askApproval: '请求授权',
+  handled: '已处理',
+})
+
 const renderThinkingStyle1 = ({ allLines, lineCount, summary, dur, expanded, safeWidth, pal }) => {
   const out = []
   const rail = styleStr(pal, 'border', RAIL) || RAIL
-  const countLabel = lineCount > 1 ? ' (' + (expanded ? '收起' : lineCount + ' 行') + ')' : ''
+  const countLabel = lineCount > 1 ? ' (' + (expanded ? LABELS.collapse : lineCount + LABELS.rowUnit) + ')' : ''
   const right = dur ? mutedStyle(pal, dur) : ''
   const rightBudget = right ? visibleWidth(right) + 2 : 0
   const prefixPlainW = 13 // "  ▏ ✦︎ 推理 · "
   const summaryBudget = Math.max(8, safeWidth - prefixPlainW - visibleWidth(countLabel) - rightBudget)
   const clippedSummary = clipFlat(summary, summaryBudget)
-  const left = '  ' + rail + ' ' + styleStr(pal, 'reasoning', S.reasoning + ' 推理 \u00b7 ' + clippedSummary + countLabel)
+  const left = '  ' + rail + ' ' + styleStr(pal, 'reasoning', S.reasoning + LABELS.reasoningTag + clippedSummary + countLabel)
   out.push(formatRightAlignedRow(left, right, safeWidth))
   if (expanded) {
     const bodyPrefix = '  ' + rail + '   '
@@ -73,8 +101,8 @@ const renderThinkingStyle2 = ({ allLines, lineCount, summary, dur, streaming, ex
   const out = []
   const caret = expanded ? CARET_OPEN : CARET_CLOSED
   const statusText = streaming
-    ? (spinChar + ' ' + S.reasoning + ' 思考中\u2026')
-    : (S.reasoning + ' 思考完成')
+    ? (spinChar + ' ' + S.reasoning + LABELS.thinkingRunning)
+    : (S.reasoning + LABELS.thinkingDone)
   const statusRole = streaming
     ? 'accent'
     : (pal.codeHeader ? 'codeHeader' : (pal.info ? 'info' : 'reasoning'))
@@ -85,7 +113,7 @@ const renderThinkingStyle2 = ({ allLines, lineCount, summary, dur, streaming, ex
     + styleStr(pal, statusRole, statusText)
     + styleStr(pal, sepRole, ' \u00b7 ')
     + styleStr(pal, 'reasoning', summary)
-  const rightText = (dur ? dur + ' \u00b7 ' : '') + lineCount + ' 行'
+  const rightText = (dur ? dur + ' \u00b7 ' : '') + lineCount + LABELS.rowUnit
   const right = mutedStyle(pal, rightText)
   out.push(formatRightAlignedRow(left, right, safeWidth))
   if (expanded) {
@@ -189,35 +217,35 @@ const formatProcessGroupHeader = (summary, collapsed, spinChar, safeWidth, pal) 
   const { total, doneCount, runningCount, errorCount, approvalCount, hasPending, groupElapsed } = summary
   let headIcon = CHECK
   let headCol = 'success'
-  let headTitle = '工具链已完成'
+  let headTitle = LABELS.groupDone
   if (approvalCount > 0) {
     headIcon = S.approval
     headCol = 'warning'
-    headTitle = '等待工具授权'
+    headTitle = LABELS.groupAwaitingApproval
   } else if (runningCount > 0) {
     headIcon = spinChar
     headCol = 'accent'
-    headTitle = '正在执行工具链'
+    headTitle = LABELS.groupRunning
   } else if (errorCount > 0) {
     headIcon = S.error
     headCol = 'error'
-    headTitle = '工具链执行异常'
+    headTitle = LABELS.groupErrored
   }
 
   let countLabel
   if (collapsed) {
     countLabel = errorCount > 0
-      ? '(' + total + ' 步 \u00b7 ' + errorCount + ' 失败)'
-      : '(' + total + ' 步)'
+      ? LABELS.stepCountWithErrors(total, errorCount)
+      : LABELS.stepCount(total)
   } else if (runningCount > 0 || approvalCount > 0 || errorCount > 0) {
     const parts = []
-    if (doneCount > 0) parts.push(doneCount + ' 已完成')
-    if (runningCount > 0) parts.push(runningCount + ' 进行中')
-    if (approvalCount > 0) parts.push(approvalCount + ' 待审批')
-    if (errorCount > 0) parts.push(errorCount + ' 失败')
+    if (doneCount > 0) parts.push(LABELS.stepDone(doneCount))
+    if (runningCount > 0) parts.push(LABELS.stepRunning(runningCount))
+    if (approvalCount > 0) parts.push(LABELS.stepAwaitingApproval(approvalCount))
+    if (errorCount > 0) parts.push(LABELS.stepFailed(errorCount))
     countLabel = '(' + parts.join(' \u00b7 ') + ')'
   } else {
-    countLabel = '(' + total + ' 步)'
+    countLabel = LABELS.stepCount(total)
   }
 
   const caret = collapsed ? CARET_CLOSED : CARET_OPEN
@@ -267,23 +295,23 @@ const formatStepRow = (step, branch, spinChar, safeWidth, pal, now) => {
     verb = 'ptc'
     verbCol = 'accent'
     const baseTarget = step.target || cleanInline(step.name, 'tool')
-    target = step.status === 'detached' ? (baseTarget + ' \u00b7 转后台') : baseTarget
+    target = step.status === 'detached' ? (baseTarget + LABELS.detachedSuffix) : baseTarget
   } else if (step.kind === 'job') {
     verb = 'job'
     verbCol = 'job'
     const baseTarget = cleanInline(step.kindName, 'job')
-      + (step.status === 'done' && !step.label ? ' 完成' : '')
+      + (step.status === 'done' && !step.label ? LABELS.doneSuffix : '')
       + (step.label ? ' \u00b7 ' + step.label : '')
-    target = step.status === 'detached' ? (baseTarget + ' \u00b7 转后台') : baseTarget
+    target = step.status === 'detached' ? (baseTarget + LABELS.detachedSuffix) : baseTarget
   } else if (step.kind === 'subagent') {
     verb = 'subagent'
     verbCol = 'accent'
-    target = cleanInline(step.name, 'subagent') + (step.status === 'done' ? ' 完成' : '')
+    target = cleanInline(step.name, 'subagent') + (step.status === 'done' ? LABELS.doneSuffix : '')
   } else if (step.kind === 'approval') {
     verb = 'approval'
     verbCol = 'warning'
-    const toolLabel = cleanInline(step.toolName, '工具')
-    const stText = step.status === 'approval' ? '请求授权' : (step.outcomeLabel || '已处理')
+    const toolLabel = cleanInline(step.toolName, LABELS.toolFallback)
+    const stText = step.status === 'approval' ? LABELS.askApproval : (step.outcomeLabel || LABELS.handled)
     target = toolLabel + ' ' + stText
   }
 
@@ -315,7 +343,7 @@ const renderPtcChildren = (lines, children, contPrefix, safeWidth, pal) => {
     const cVerb = conciseToolAction(child.name)
     const cBaseTarget = child.target ?? ''
     const cTarget = child.detached
-      ? (cBaseTarget ? cBaseTarget + ' \u00b7 转后台' : '转后台')
+      ? (cBaseTarget ? cBaseTarget + LABELS.detachedSuffix : LABELS.detachedOnly)
       : cBaseTarget
     const cRow = contPrefix
       + (styleStr(pal, 'border', cBranch) || cBranch)

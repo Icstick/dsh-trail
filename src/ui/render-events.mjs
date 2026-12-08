@@ -31,6 +31,29 @@ import {
   renderProcessGroup,
 } from './render-process-group.mjs'
 
+// Wording for the approval, job, agent, retry and compaction rows.
+const LABELS = Object.freeze({
+  // approval rows
+  allowedOnce: '已允许（本次）',
+  rejected: '已拒绝',
+  handled: '已处理',
+  handledAs: outcome => '已' + outcome,
+  toolFallback: '工具',
+  askApproval: '请求授权',
+  policyAsk: '审批策略：每次询问',
+  policyNever: '审批策略：从不询问',
+  // job / agent rows
+  doneSuffix: ' 完成',
+  agentPrefix: '子代理 ',
+  agentEnded: '子代理结束',
+  // retry / compaction rows
+  retry: '接口重试',
+  retryOf: (attempt, total) => '第 ' + attempt + '/' + total + ' 次',
+  retryAttempt: attempt => '第 ' + attempt + ' 次',
+  compacted: '上下文已自动压缩',
+  commandFallback: '命令',
+})
+
 export {
   capabilityOf,
   conciseToolAction,
@@ -178,15 +201,15 @@ const renderAssistantMessageEvent = (event, {
 
 const approvalOutcomeLabel = outcome => (
   outcome === 'allowed-once'
-    ? '已允许（本次）'
+    ? LABELS.allowedOnce
     : outcome === 'rejected'
-      ? '已拒绝'
-      : outcome ? '已' + outcome : '已处理'
+      ? LABELS.rejected
+      : outcome ? LABELS.handledAs(outcome) : LABELS.handled
 )
 
 const renderApprovalAskedEvent = (event, { push, pal, cap, style, safeWidth, level, approvalTools, now, pairedDecided }) => {
   const data = event.data ?? {}
-  const tool = cleanInline(data.toolName ?? data.tool, '工具')
+  const tool = cleanInline(data.toolName ?? data.tool, LABELS.toolFallback)
   if (data.id && approvalTools) approvalTools.set(data.id, tool)
   const appMode = level('approval')
   if (appMode === 'hidden') return
@@ -195,7 +218,7 @@ const renderApprovalAskedEvent = (event, { push, pal, cap, style, safeWidth, lev
   const outcome = decided ? cleanInline(decided.data?.outcome) : ''
   const settled = Boolean(decided)
   const isRejected = outcome === 'rejected'
-  const label = !settled ? '请求授权' : approvalOutcomeLabel(outcome)
+  const label = !settled ? LABELS.askApproval : approvalOutcomeLabel(outcome)
   const durMs = settled ? safeElapsedMs(event.time, decided.time, null) : safeElapsedMs(event.time, null, now)
   const dur = isFiniteNumber(durMs) ? formatDuration(durMs) : ''
   const icon = !settled ? S.approval : (isRejected ? S.error : CHECK)
@@ -330,7 +353,7 @@ export function renderEvent(event, ctx) {
       if (level('approval') === 'hidden') break
       const policy = cleanInline(event.data?.policy)
       if (policy !== 'ask' && policy !== 'never') break
-      const msg = policy === 'ask' ? '审批策略：每次询问' : '审批策略：从不询问'
+      const msg = policy === 'ask' ? LABELS.policyAsk : LABELS.policyNever
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, S.approval, 'dim', msg, 'dim', '')
       } else if (style === 3) {
@@ -369,7 +392,7 @@ export function renderEvent(event, ctx) {
         ? safeElapsedMs(event.time, pairedEnd.time, null)
         : safeElapsedMs(event.time, null, now)
       const dur = isFiniteNumber(durMs) ? formatDuration(durMs) : ''
-      const body = kind + (settled && !label ? ' 完成' : '') + (label ? ' \u00b7 ' + label : '')
+      const body = kind + (settled && !label ? LABELS.doneSuffix : '') + (label ? ' \u00b7 ' + label : '')
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, 'job ' + body, 'job', dur)
@@ -389,7 +412,7 @@ export function renderEvent(event, ctx) {
       const isErr = Boolean(event.data?.isError || event.data?.failed)
       const icon = isErr ? S.error : CHECK
       const role = isErr ? 'error' : 'success'
-      const body = kind + ' 完成' + (label ? ' \u00b7 ' + label : '')
+      const body = kind + LABELS.doneSuffix + (label ? ' \u00b7 ' + label : '')
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, 'job ' + body, 'job', '')
@@ -421,14 +444,14 @@ export function renderEvent(event, ctx) {
         ? safeElapsedMs(event.time, pairedEnd.time, null)
         : safeElapsedMs(event.time, null, now)
       const dur = isFiniteNumber(durMs) ? formatDuration(durMs) : ''
-      const body = name + (settled ? ' 完成' : '') + (task ? ' \u00b7 ' + task : '')
+      const body = name + (settled ? LABELS.doneSuffix : '') + (task ? ' \u00b7 ' + task : '')
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, 'agent ' + body, 'dim', dur)
       } else if (style === 3) {
         renderStyle3Row(push, pal, cap, safeWidth, 'AGENT ' + icon, settled && isErr ? 'error' : 'accent', styleStr(pal, 'dim', body), dur)
       } else {
-        const row = '  ' + styleStr(pal, role, icon) + ' ' + styleStr(pal, 'dim', '子代理 ' + body)
+        const row = '  ' + styleStr(pal, role, icon) + ' ' + styleStr(pal, 'dim', LABELS.agentPrefix + body)
         push(formatRightAlignedRow(row, dur ? mutedStyle(pal, dur) : '', safeWidth), null)
       }
       break
@@ -441,7 +464,7 @@ export function renderEvent(event, ctx) {
       const isErr = Boolean(event.data?.isError)
       const icon = isErr ? S.error : CHECK
       const role = isErr ? 'error' : 'success'
-      const body = (name ? name + ' ' : '') + '子代理结束'
+      const body = (name ? name + ' ' : '') + LABELS.agentEnded
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, body, 'dim', '')
@@ -460,20 +483,20 @@ export function renderEvent(event, ctx) {
       const attempt = data.attempt ?? data.retryCount ?? data.count ?? data.n
       const maxAttempts = data.maxAttempts ?? data.maxRetries ?? data.limit ?? data.total
       const countText = isFiniteNumber(attempt) && isFiniteNumber(maxAttempts)
-        ? ('第 ' + attempt + '/' + maxAttempts + ' 次')
-        : (isFiniteNumber(attempt) ? ('第 ' + attempt + ' 次') : '')
+        ? LABELS.retryOf(attempt, maxAttempts)
+        : (isFiniteNumber(attempt) ? LABELS.retryAttempt(attempt) : '')
       const suffix = countText ? (' \u00b7 ' + countText) : ''
       const ms = pairedStart ? safeElapsedMs(pairedStart.time, event.time, null) : null
       const dur = isFiniteNumber(ms) ? formatDuration(ms) : ''
 
       if (style === 1) {
-        const label = styleStr(pal, 'warning', '接口重试') + (suffix ? mutedStyle(pal, suffix) : '')
+        const label = styleStr(pal, 'warning', LABELS.retry) + (suffix ? mutedStyle(pal, suffix) : '')
         renderStyle1Row(push, pal, safeWidth, '\u21bb', 'warning', label, null, dur)
       } else if (style === 3) {
-        const body = styleStr(pal, 'warning', '接口重试') + (suffix ? mutedStyle(pal, suffix) : '')
+        const body = styleStr(pal, 'warning', LABELS.retry) + (suffix ? mutedStyle(pal, suffix) : '')
         renderStyle3Row(push, pal, cap, safeWidth, 'RETRY', 'warning', body, dur)
       } else {
-        const row = '  ' + styleStr(pal, 'warning', '\u21bb 接口重试') + (suffix ? mutedStyle(pal, suffix) : '')
+        const row = '  ' + styleStr(pal, 'warning', '\u21bb ' + LABELS.retry) + (suffix ? mutedStyle(pal, suffix) : '')
         push(formatRightAlignedRow(row, dur ? mutedStyle(pal, dur) : '', safeWidth), null)
       }
       break
@@ -490,11 +513,11 @@ export function renderEvent(event, ctx) {
       const dur = isFiniteNumber(ms) ? formatDuration(ms) : ''
 
       if (style === 1) {
-        renderStyle1Row(push, pal, safeWidth, S.reasoning, 'accent', '上下文已自动压缩', 'reasoning', dur)
+        renderStyle1Row(push, pal, safeWidth, S.reasoning, 'accent', LABELS.compacted, 'reasoning', dur)
       } else if (style === 3) {
-        renderStyle3Row(push, pal, cap, safeWidth, 'COMPACT', 'accent', styleStr(pal, 'reasoning', '上下文已自动压缩'), dur)
+        renderStyle3Row(push, pal, cap, safeWidth, 'COMPACT', 'accent', styleStr(pal, 'reasoning', LABELS.compacted), dur)
       } else {
-        const row = '  ' + styleStr(pal, 'accent', S.reasoning) + ' ' + styleStr(pal, 'reasoning', '上下文已自动压缩')
+        const row = '  ' + styleStr(pal, 'accent', S.reasoning) + ' ' + styleStr(pal, 'reasoning', LABELS.compacted)
         push(formatRightAlignedRow(row, dur ? mutedStyle(pal, dur) : '', safeWidth), null)
       }
 
@@ -537,7 +560,7 @@ export function renderEvent(event, ctx) {
 
       const rawName = cleanInline(data.name ?? data.command ?? pairedStart?.data?.name ?? pairedStart?.data?.command ?? '', '')
       const cmdName = rawName.replace(/^\/+/u, '')
-      const cmdPart = cmdName ? ('/' + cmdName) : '命令'
+      const cmdPart = cmdName ? ('/' + cmdName) : LABELS.commandFallback
       const summary = firstLine(cleanOut)
       const ms = pairedStart ? safeElapsedMs(pairedStart.time, event.time, null) : null
       const dur = isFiniteNumber(ms) ? formatDuration(ms) : ''
