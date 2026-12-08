@@ -2,7 +2,7 @@
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { rawTextOf, eventText } from '../render/text.mjs'
-import { classifyInboxOrUserEvent } from './background.mjs'
+import { classifyInboxOrUserEvent } from '../session/classify.mjs'
 
 // Export text is `archive`: it leaves the terminal and has to read back the way
 // it was written. A Makefile or a Go file whose tabs arrived as two spaces is a
