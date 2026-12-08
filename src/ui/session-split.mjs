@@ -5,6 +5,31 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
 
+// Split-pane toasts and pickers.
+const LABELS = Object.freeze({
+  noSessions: '没有可用于分屏的会话',
+  pickTitlePrefix: '选择分屏会话 ',
+  pickTitleSuffix: ' 个',
+  pickHint: '↑↓ 选 · Enter 分屏打开 · Esc 关闭',
+  currentTag: '[当前] ',
+  openedPrefix: '已分屏打开：',
+  fetchFailed: '拉取会话失败：',
+  onlyOnePane: '只有一格，无法对调',
+  swapped: '已对调两格位置',
+  missingSessionId: 'Host 没有返回会话 id',
+  createdPrefix: '已新建分屏会话：',
+  createFailed: '分屏新建失败：',
+  noRecent: '没有可切换的最近会话',
+  recentTitlePrefix: '最近会话 · 格 ',
+  recentTitleMid: ' (',
+  recentTitleSuffix: ')',
+  recentHintBoth: '↑↓ 选 · Enter 换当前格 · o/s 换另一格 · Esc 关闭',
+  recentHintOne: '↑↓ 选 · Enter 切换 · s 分屏打开 · Esc 关闭',
+  switchedPrefix: '已切换当前格：',
+  switchedSplitPrefix: '已切换分屏：',
+  recentFetchFailed: '拉取最近会话失败：',
+})
+
 export function createSplitController({
   panes,
   rpc,
@@ -107,17 +132,17 @@ export function createSplitController({
         })
         .slice(0, 40)
       if (items.length === 0) {
-        toast.show('没有可用于分屏的会话', { level: 'info', paneIndex: focus })
+        toast.show(LABELS.noSessions, { level: 'info', paneIndex: focus })
         requestRedraw()
         return
       }
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '选择分屏会话 ' + items.length + ' 个',
-        hint: '↑↓ 选 · Enter 分屏打开 · Esc 关闭',
+        title: LABELS.pickTitlePrefix + items.length + LABELS.pickTitleSuffix,
+        hint: LABELS.pickHint,
         rows: items.map(item => ({
-          label: (item.sessionId === currentId ? '[当前] ' : '')
+          label: (item.sessionId === currentId ? LABELS.currentTag : '')
             + clipWithEllipsis(titleOf(item), 26)
             + '  ·  '
             + shortCwd(item.cwd)
@@ -126,7 +151,7 @@ export function createSplitController({
           onEnter: () => {
             closeList(ui)
             openSplit(item.sessionId, nextOrientation)
-            toast.show('已分屏打开：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+            toast.show(LABELS.openedPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
             requestRedraw()
           },
         })),
@@ -134,7 +159,7 @@ export function createSplitController({
       requestRedraw()
     } catch (error) {
       const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
-      toast.show('拉取会话失败：' + msg, { level: 'error', paneIndex: getFocus() })
+      toast.show(LABELS.fetchFailed + msg, { level: 'error', paneIndex: getFocus() })
       requestRedraw()
     } finally {
       splitPickerLoading = false
@@ -144,7 +169,7 @@ export function createSplitController({
   const swapPanes = () => {
     const focus = getFocus()
     if (panes.length < 2) {
-      toast.show('只有一格，无法对调', { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.onlyOnePane, { level: 'warn', paneIndex: focus })
       requestRedraw()
       return
     }
@@ -152,7 +177,7 @@ export function createSplitController({
     panes[0] = panes[1]
     panes[1] = tmp
     syncFocusedRefs()
-    toast.show('已对调两格位置', { level: 'info', paneIndex: focus })
+    toast.show(LABELS.swapped, { level: 'info', paneIndex: focus })
     requestRedraw()
   }
 
@@ -161,13 +186,13 @@ export function createSplitController({
       const focus = getFocus()
       const targetCwd = resolveSessionPane()?.state?.header?.cwd || panes[focus]?.cwd || process.cwd()
       const created = await rpc('session/create', { request: { cwd: targetCwd } })
-      if (!created?.sessionId) throw new Error('Host 没有返回会话 id')
+      if (!created?.sessionId) throw new Error(LABELS.missingSessionId)
       openSplit(created.sessionId)
-      toast.show('已新建分屏会话：' + clipFlat(String(created.sessionId).replace(/^session-/, ''), 8), { level: 'success', paneIndex: getFocus() })
+      toast.show(LABELS.createdPrefix + clipFlat(String(created.sessionId).replace(/^session-/, ''), 8), { level: 'success', paneIndex: getFocus() })
       requestRedraw()
     } catch (error) {
       const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
-      toast.show('分屏新建失败：' + msg, { level: 'error', paneIndex: getFocus() })
+      toast.show(LABELS.createFailed + msg, { level: 'error', paneIndex: getFocus() })
       requestRedraw()
     }
   }
@@ -193,19 +218,19 @@ export function createSplitController({
         })
         .slice(0, 40)
       if (items.length === 0) {
-        toast.show('没有可切换的最近会话', { level: 'info', paneIndex: focus })
+        toast.show(LABELS.noRecent, { level: 'info', paneIndex: focus })
         requestRedraw()
         return
       }
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '最近会话 · 格 ' + (focus + 1) + ' (' + items.length + ')',
+        title: LABELS.recentTitlePrefix + (focus + 1) + LABELS.recentTitleMid + items.length + LABELS.recentTitleSuffix,
         hint: panes.length > 1
-          ? '↑↓ 选 · Enter 换当前格 · o/s 换另一格 · Esc 关闭'
-          : '↑↓ 选 · Enter 切换 · s 分屏打开 · Esc 关闭',
+          ? LABELS.recentHintBoth
+          : LABELS.recentHintOne,
         rows: items.map(item => ({
-          label: (item.sessionId === currentId ? '[当前] ' : '')
+          label: (item.sessionId === currentId ? LABELS.currentTag : '')
             + clipWithEllipsis(titleOf(item), 26)
             + '  ·  '
             + shortCwd(item.cwd)
@@ -214,7 +239,7 @@ export function createSplitController({
           onEnter: () => {
             closeList(ui)
             openInPane(panes[getFocus()])(item.sessionId)
-            toast.show('已切换当前格：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+            toast.show(LABELS.switchedPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
             requestRedraw()
           },
           keystrokes: {
@@ -223,7 +248,7 @@ export function createSplitController({
                   o: () => {
                     closeList(ui)
                     openSplit(item.sessionId)
-                    toast.show('已切换分屏：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+                    toast.show(LABELS.switchedSplitPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
                     requestRedraw()
                   },
                 }
@@ -231,7 +256,7 @@ export function createSplitController({
             s: () => {
               closeList(ui)
               openSplit(item.sessionId)
-              toast.show('已切换分屏：' + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+              toast.show(LABELS.switchedSplitPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
               requestRedraw()
             },
           },
@@ -240,7 +265,7 @@ export function createSplitController({
       requestRedraw()
     } catch (error) {
       const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
-      toast.show('拉取最近会话失败：' + msg, { level: 'error', paneIndex: getFocus() })
+      toast.show(LABELS.recentFetchFailed + msg, { level: 'error', paneIndex: getFocus() })
       requestRedraw()
     } finally {
       recentSwitcherLoading = false

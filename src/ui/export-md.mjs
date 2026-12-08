@@ -7,6 +7,17 @@ import { classifyInboxOrUserEvent } from './background.mjs'
 // Export text is `archive`: it leaves the terminal and has to read back the way
 // it was written. A Makefile or a Go file whose tabs arrived as two spaces is a
 // different file, and the terminal's column arithmetic does not apply here.
+//
+// Labels written into exported Markdown.
+const LABELS = Object.freeze({
+  cwdLine: '- 工作目录: `',
+  exportedAtLine: '- 导出时间: `',
+  headingUser: '## 用户',
+  headingAssistant: '## 助手',
+  toolCallPrefix: '> 工具调用 `',
+  toolErrorPrefix: '> 工具报错: `',
+})
+
 const cleanBlock = value =>
   stripTerminalControls(String(value ?? ''), { tier: 'archive' }).trim()
 
@@ -126,8 +137,8 @@ export function formatSessionMarkdown(state, { sessionId, includeTools = false, 
     '# ' + data.title,
     '',
     '- Session ID: `' + data.sessionId + '`',
-    ...(data.cwd ? ['- 工作目录: `' + data.cwd + '`'] : []),
-    '- 导出时间: `' + data.exportedAt + '`',
+    ...(data.cwd ? [LABELS.cwdLine + data.cwd + '`'] : []),
+    LABELS.exportedAtLine + data.exportedAt + '`',
     '',
     '---',
     '',
@@ -135,13 +146,13 @@ export function formatSessionMarkdown(state, { sessionId, includeTools = false, 
 
   for (const entry of data.entries) {
     if (entry.kind === 'user') {
-      out.push('## 用户', '', entry.text, '')
+      out.push(LABELS.headingUser, '', entry.text, '')
     } else if (entry.kind === 'assistant') {
-      out.push('## 助手', '', entry.text, '')
+      out.push(LABELS.headingAssistant, '', entry.text, '')
     } else if (entry.kind === 'tool_call') {
-      out.push('> 工具调用 `' + entry.name + '`' + (entry.arguments ? ': `' + cleanInline(entry.arguments).slice(0, 120) + '`' : ''), '')
+      out.push(LABELS.toolCallPrefix + entry.name + '`' + (entry.arguments ? ': `' + cleanInline(entry.arguments).slice(0, 120) + '`' : ''), '')
     } else if (entry.kind === 'tool_error') {
-      out.push('> 工具报错: `' + entry.error.slice(0, 160) + '`', '')
+      out.push(LABELS.toolErrorPrefix + entry.error.slice(0, 160) + '`', '')
     }
   }
 

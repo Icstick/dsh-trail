@@ -7,6 +7,22 @@ import { clipFlat } from './width.mjs'
 import { runCommand } from './commands-run.mjs'
 import { applyCompletion } from './commands.mjs'
 
+// Status notes shown after a send, a cancel or a queue edit.
+const LABELS = Object.freeze({
+  queueRewritten: '已改写排队项',
+  queueGone: '这条已经不在队列里了（大概已经开始跑了）',
+  rewriteFailed: '改写失败：',
+  steerHint: '插话模式 · Enter 发送 · Esc 退出',
+  hostRefused: 'Host 未接受',
+  steered: '已插话',
+  queued: '已排队',
+  sent: '已发送',
+  sendFailed: '发送失败：',
+  nothingRunning: '当前无运行中回合',
+  cancelRequested: '已请求取消',
+  cancelFailed: '取消失败：',
+})
+
 export function createActions(ctx) {
   const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq, jumpSearch } = ctx
 
@@ -64,15 +80,15 @@ export function createActions(ctx) {
           await rpc('session/updateQueue', { request: {
             sessionId: targetPane.sessionId, itemId, action: { kind: 'edit', content: [{ type: 'text', text: replacement }] },
           } })
-          showNote('已改写排队项', 'success')
+          showNote(LABELS.queueRewritten, 'success')
         } catch (error) {
           const rawMsg = String(error?.message ?? error)
           // A queued item can start running while the panel is open; by the time
           // the replacement is typed the identity is gone.
           if (/queue-item-not-found/.test(rawMsg)) {
-            showNote('这条已经不在队列里了（大概已经开始跑了）', 'warn')
+            showNote(LABELS.queueGone, 'warn')
           } else {
-            showNote('改写失败：' + formatErr(error), 'error')
+            showNote(LABELS.rewriteFailed + formatErr(error), 'error')
           }
         }
       } else if (!ctx.toast?.show) {
@@ -98,7 +114,7 @@ export function createActions(ctx) {
     let mode = ui.steer ? 'steer' : 'queue'
     if (raw === '/steer') {
       ui.steer = true
-      showNote('插话模式 · Enter 发送 · Esc 退出', 'info')
+      showNote(LABELS.steerHint, 'info')
       redraw(); return
     }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
@@ -163,24 +179,24 @@ export function createActions(ctx) {
         sessionId: targetSessionId, requestId: randomUUID(), mode, content: [{ type: 'text', text }],
       } })
       void targetPane.refreshQueue()
-      if (receipt && receipt.accepted === false) showNote('Host 未接受', 'warn')
-      else showNote(mode === 'steer' ? '已插话' : (targetExtra.running ? '已排队' : '已发送'), 'success')
+      if (receipt && receipt.accepted === false) showNote(LABELS.hostRefused, 'warn')
+      else showNote(mode === 'steer' ? LABELS.steered : (targetExtra.running ? LABELS.queued : LABELS.sent), 'success')
     } catch (error) {
       // Put the draft back so a failed send does not cost the text. Anything the
       // user typed since is kept: only an empty composer is restored into.
       if (!ui.input) setInput(raw)
-      showNote('发送失败：' + formatErr(error), 'error')
+      showNote(LABELS.sendFailed + formatErr(error), 'error')
     }
     redraw()
   }
 
   const cancel = async () => {
-    if (!ctx.extra.running) { showNote('当前无运行中回合', 'info'); redraw(); return }
+    if (!ctx.extra.running) { showNote(LABELS.nothingRunning, 'info'); redraw(); return }
     try {
       await rpc('session/cancel', { request: { sessionId: getTargetSessionPane().sessionId } })
-      showNote('已请求取消', 'info')
+      showNote(LABELS.cancelRequested, 'info')
     } catch (error) {
-      showNote('取消失败：' + formatErr(error), 'error')
+      showNote(LABELS.cancelFailed + formatErr(error), 'error')
     }
     redraw()
   }

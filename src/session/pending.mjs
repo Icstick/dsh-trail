@@ -3,6 +3,12 @@
 import { S } from '../render/symbols.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clip } from '../render/text-utils.mjs'
+// Card wording for pending approvals and questions.
+const LABELS = Object.freeze({
+  needsApproval: ' 需要授权',
+  allowHint: '  y 允许一次 · n 拒绝 · Esc 交给别的客户端',
+  chooseHint: '  数字选择 · Enter 提交 · Esc 交给别的客户端',
+})
 
 export const DEFAULT_MAX_PENDING = 64
 // After this many failed submissions the card offers a local discard: the Host may
@@ -131,7 +137,7 @@ export function pendingLines(pending) {
     // Two spaces, like every other line in the transcript: the card used to start
     // at column 0 and its wrapped text fell back there too.
     const toolName = clip(cleanText(request.toolName) || 'tool', 60)
-    const lines = ['  ' + S.approval + ' ' + toolName + ' 需要授权']
+    const lines = ['  ' + S.approval + ' ' + toolName + LABELS.needsApproval]
     const reason = firstCleanClipped(
       [request.displayReason?.zh, request.displayReason?.en, request.reason],
       100,
@@ -139,7 +145,7 @@ export function pendingLines(pending) {
     if (reason) lines.push('  ' + reason)
     const callId = request.callId != null ? clip(cleanText(request.callId), 24) : ''
     if (callId) lines.push('  call ' + callId)
-    lines.push('  y 允许一次 · n 拒绝 · Esc 交给别的客户端')
+    lines.push(LABELS.allowHint)
     return lines
   }
   const question = (Array.isArray(item.questions) ? item.questions[0] : null) ?? {}
@@ -154,6 +160,6 @@ export function pendingLines(pending) {
       return (index + 1) + mark + label
     }).join('   '))
   }
-  lines.push('  数字选择 · Enter 提交 · Esc 交给别的客户端')
+  lines.push(LABELS.chooseHint)
   return lines
 }

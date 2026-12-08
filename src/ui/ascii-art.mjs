@@ -19,6 +19,17 @@ import {
   MASCOT_POSES,
 } from './ascii-sprites.mjs'
 
+// Empty-session prompts and the mascot preview chrome.
+const LABELS = Object.freeze({
+  startPrompt: '直接输入开始新会话',
+  startPromptWithSep: ' · 直接输入开始新会话',
+  hintMascot: '@ 文件 · / 命令 · /mascot 切换姿态 · /home 主菜单',
+  hintPlain: '@ 文件 · / 命令 · Tab 补全 · /home 菜单',
+  hintShort: '@ 文件 · / 命令',
+  mascotPreview: '看板娘预览',
+  escClose: ' · Esc 关闭',
+})
+
 export {
   WORDMARK_LINES,
   WHALE_GIRL_SPRITE,
@@ -348,10 +359,10 @@ export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capa
   const spec = MASCOT_POSES[poseKey]
 
   const resolvePromptHint = () => {
-    if (poseKey === 'idle') return '直接输入开始新会话'
+    if (poseKey === 'idle') return LABELS.startPrompt
     if (pack === 'default') return spec.caption
-    const full = spec.caption + ' · 直接输入开始新会话'
-    return visibleWidth(full) <= width ? full : '直接输入开始新会话'
+    const full = spec.caption + LABELS.startPromptWithSep
+    return visibleWidth(full) <= width ? full : LABELS.startPrompt
   }
 
   if (asciiArt !== false && width >= 30) {
@@ -400,8 +411,8 @@ export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capa
         ? (() => { const s = Math.max(4, Math.min(12, Math.floor((width - 10) / 2))); return '\u2500'.repeat(s) + ' \u25c8 ' + '\u2500'.repeat(s) })()
         : '\u2500'.repeat(20))
     const subHint = pack === 'atelier'
-      ? '@ 文件 · / 命令 · /mascot 切换姿态 · /home 主菜单'
-      : '@ 文件 · / 命令 · Tab 补全 · /home 菜单'
+      ? LABELS.hintMascot
+      : LABELS.hintPlain
 
     return [
       ...artRows,
@@ -427,7 +438,7 @@ export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capa
     centerLine(narrowRule, width, borderCol, reset),
     '',
     centerLine(resolvePromptHint(), width, whaleCol, reset),
-    centerLine('@ 文件 · / 命令', width, dimCol, reset),
+    centerLine(LABELS.hintShort, width, dimCol, reset),
   ]
 }
 
@@ -464,32 +475,32 @@ export function renderMascotPreview(pose = 'idle', width = 60, pal = null, { cap
 
   if (pack === 'engineering') {
     return [
-      paint(clipTo('\u250c\u2500 看板娘预览 · ' + spec.label + ' [' + spec.id + ']', safeW), titleCol, reset),
+      paint(clipTo('\u250c\u2500 ' + LABELS.mascotPreview + ' · ' + spec.label + ' [' + spec.id + ']', safeW), titleCol, reset),
       paint(clipTo('\u2502 ' + spec.description, safeW), dimCol, reset),
       '',
       ...spriteLines,
       '',
-      paint(clipTo('\u2514\u2500 ' + spec.caption + ' · Esc 关闭', safeW), borderCol || dimCol, reset),
+      paint(clipTo('\u2514\u2500 ' + spec.caption + LABELS.escClose, safeW), borderCol || dimCol, reset),
     ]
   }
 
   if (pack === 'atelier') {
     return [
-      paint(clipTo('\u256d\u2500 \u2726\uFE0E 看板娘预览 · ' + spec.label + ' (' + spec.id + ')', safeW), titleCol, reset),
+      paint(clipTo('\u256d\u2500 \u2726\uFE0E ' + LABELS.mascotPreview + ' · ' + spec.label + ' (' + spec.id + ')', safeW), titleCol, reset),
       paint(clipTo('\u2502 ' + spec.description, safeW), dimCol, reset),
       '',
       ...spriteLines,
       '',
-      paint(clipTo('\u2570\u2500 \u25c7 ' + spec.caption + ' · Esc 关闭', safeW), borderCol || dimCol, reset),
+      paint(clipTo('\u2570\u2500 \u25c7 ' + spec.caption + LABELS.escClose, safeW), borderCol || dimCol, reset),
     ]
   }
 
   return [
-    paint(clipTo('看板娘预览 · ' + spec.label + ' (' + spec.id + ')', safeW), titleCol, reset),
+    paint(clipTo(LABELS.mascotPreview + ' · ' + spec.label + ' (' + spec.id + ')', safeW), titleCol, reset),
     paint(clipTo('  ' + spec.description, safeW), dimCol, reset),
     '',
     ...spriteLines,
     '',
-    paint(clipTo('  ' + spec.caption + ' · Esc 关闭', safeW), dimCol, reset),
+    paint(clipTo('  ' + spec.caption + LABELS.escClose, safeW), dimCol, reset),
   ]
 }

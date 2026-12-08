@@ -4,6 +4,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+// Candidate labels shown in the @-reference picker.
+const LABELS = Object.freeze({
+  refThisDir: './（引用此目录）',
+  insertDirRef: '插入目录引用 @',
+  dir: '目录',
+  file: '文件',
+})
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules'])
 
@@ -201,8 +208,8 @@ export function buildCompletionItemsFromCandidates(candidates, mention, { maxIte
     })
     if (inserted) {
       items.push({
-        text: './（引用此目录）',
-        description: '插入目录引用 @' + dirPath + '/',
+        text: LABELS.refThisDir,
+        description: LABELS.insertDirRef + dirPath + '/',
         kind: 'directory-self',
         source: 'at',
         replace: mention.prefix + inserted + mention.suffix,
@@ -230,7 +237,7 @@ export function buildCompletionItemsFromCandidates(candidates, mention, { maxIte
       : cleanPath.replace(/\/+$/u, '')
     items.push({
       text: cleanLabel + (isDir ? '/' : ''),
-      description: isDir ? '目录' : '文件',
+      description: isDir ? LABELS.dir : LABELS.file,
       kind,
       source: 'at',
       replace: mention.prefix + inserted + mention.suffix,

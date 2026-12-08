@@ -10,6 +10,20 @@ import { dimPalette } from './dim.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { DEFAULTS as DETAIL_DEFAULTS } from './detail.mjs'
 import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
+
+// Wording for split-pane chrome, the composer placeholder and toast notes.
+const LABELS = Object.freeze({
+  prefixHelp: '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc',
+  splitVertical: '上下分屏',
+  splitHorizontal: '左右分屏',
+  composerPlaceholder: '输入消息 · @ 文件 · / 命令 · Tab 补全',
+  noSearchResults: '当前没有活跃的搜索结果',
+  hitPrefix: '命中 ',
+  noCodeBlocks: '当前没有可选代码块',
+  messageHasNoBlocks: '当前消息没有代码块',
+  blockPickedPrefix: '已选代码块 #',
+  blockPickedSuffix: '（/copy 复制）',
+})
 import { classifyInboxOrUserEvent } from './background.mjs'
 import { titleOf, eventText } from '../render/text.mjs'
 import { renderEmptySessionArt, resolveMascotPose } from './ascii-art.mjs'
@@ -237,7 +251,7 @@ export function createScreenView(ctx) {
     const toastLine = toast?.render?.(columns, pal) ?? null
     const prefixLabel = keymap.label('app:prefix')
     const prefixHintText = ctx.prefix()
-      ? ('[' + prefixLabel + '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc]')
+      ? ('[' + prefixLabel + LABELS.prefixHelp + ']')
       : ''
     const extraNote = cleanInline(ctx.extra()?.note ?? '')
     const notePill = !toastLine && !prefixHintText && extraNote
@@ -451,7 +465,7 @@ export function createScreenView(ctx) {
     // Title bar right side: strictly static window chrome decoupled from live
     // status/title/spinner so outer border rows stay cache-stable across ticks.
     const outerBadge = panes.length > 1
-      ? ((ctx.orientation() === 'horizontal' ? '上下分屏' : '左右分屏') + ' \u00b7 ' + prefixLabel)
+      ? ((ctx.orientation() === 'horizontal' ? LABELS.splitVertical : LABELS.splitHorizontal) + ' \u00b7 ' + prefixLabel)
       : ('dsh-trail v' + version)
 
     screen.drawPanes({
@@ -594,7 +608,7 @@ export function createScreenView(ctx) {
   const jumpSearch = (delta = 1) => {
     const matches = ui.search?.matches
     if (!Array.isArray(matches) || matches.length === 0) {
-      toast?.show?.('当前没有活跃的搜索结果', { level: 'info', paneIndex: ctx.focus() })
+      toast?.show?.(LABELS.noSearchResults, { level: 'info', paneIndex: ctx.focus() })
       return false
     }
     const len = matches.length
@@ -605,7 +619,7 @@ export function createScreenView(ctx) {
     ui.anchor = hit.unitId
     if (ui.selectedCodeBlock && ui.selectedCodeBlock.unitId !== ui.anchor) ui.selectedCodeBlock = null
     jumpToSeq(hit.seq)
-    toast?.show?.('命中 ' + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info', paneIndex: ctx.focus() })
+    toast?.show?.(LABELS.hitPrefix + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info', paneIndex: ctx.focus() })
     return true
   }
 
@@ -620,7 +634,7 @@ export function createScreenView(ctx) {
   const cycleCodeBlock = (delta = 1) => {
     const { pane, each, units } = visibleUnits()
     if (!pane || units.length === 0) {
-      toast?.show?.('当前没有可选代码块', { level: 'info', paneIndex: ctx.focus() })
+      toast?.show?.(LABELS.noCodeBlocks, { level: 'info', paneIndex: ctx.focus() })
       return null
     }
     let targetUnitIdx = ui.anchor ? units.findIndex(u => unitMatchesId(u, ui.anchor)) : -1
@@ -636,7 +650,7 @@ export function createScreenView(ctx) {
       }
     }
     if (blocks.length === 0 || targetUnitIdx < 0) {
-      toast?.show?.('当前消息没有代码块', { level: 'info', paneIndex: ctx.focus() })
+      toast?.show?.(LABELS.messageHasNoBlocks, { level: 'info', paneIndex: ctx.focus() })
       return null
     }
     const unit = units[targetUnitIdx]
@@ -649,7 +663,7 @@ export function createScreenView(ctx) {
       ? ((((prevIdx - 1 + delta) % blocks.length) + blocks.length) % blocks.length) + 1
       : (delta < 0 ? blocks.length : 1)
     ui.selectedCodeBlock = { unitId: unit.id, blockIndex: nextBlock }
-    toast?.show?.('已选代码块 #' + nextBlock + '/' + blocks.length + '（/copy 复制）', { level: 'info', paneIndex: ctx.focus() })
+    toast?.show?.(LABELS.blockPickedPrefix + nextBlock + '/' + blocks.length + LABELS.blockPickedSuffix, { level: 'info', paneIndex: ctx.focus() })
     return ui.selectedCodeBlock
   }
 

@@ -1,6 +1,52 @@
 // CLI argument parser and usage text for dsh-trail.
 import { stripTerminalControls } from '../render/sanitize.mjs'
 
+// Wording for the CLI error messages and the `--help` usage text.
+const LABELS = Object.freeze({
+  missingValue: name => '参数 ' + name + ' 缺少值',
+  missingValueWithNext: (name, next) => '参数 ' + name + ' 缺少值（收到 ' + next + '）',
+  boolNoValue: name => '布尔参数 ' + name + ' 不接受赋值',
+  unknownArg: name => '未知参数：' + name,
+  usageHeader: version => 'dsh-trail ' + version + ' — DSH 终端客户端',
+  currentHostPrefix: '当前 Host：',
+  usageBody: [
+    'Commands:',
+    '  dsh-trail                                       打开主菜单',
+    '  dsh-trail resume                                选择并打开会话',
+    '  dsh-trail open <id> [id2]                       打开会话（传两 id 自动分屏）',
+    '  dsh-trail list [--all] [--json]                 列出会话（--all 含子代理）',
+    '  dsh-trail tail <id> [n] [--json]                持续输出会话流',
+    '  dsh-trail copy <id> [seq]                       输出单条消息',
+    '  dsh-trail export <id> [--out <file>] [--format md|html|json] [--tools]',
+    '                                                  导出会话（默认按文件扩展名）',
+    '  dsh-trail send <id> <msg> [--steer] [--json]    发送消息',
+    '  dsh-trail serve --session <id>...               后台缓存（支持 --recent <n>）',
+    '  dsh-trail serve --detach|--status|--stop        管理后台缓存',
+    '  dsh-trail cache [id]                            查看本地缓存',
+    '  dsh-trail doctor [--host <name>] [--json]       检查环境与连接',
+    '  dsh-trail mcp [--host <name>]                   启动 stdio MCP Server',
+    '  dsh-trail where                                 显示当前配置与路径',
+    '  dsh-trail init [--force]                        生成默认 config.toml',
+    '',
+    'Options:',
+    '  --config <path>          指定 config.toml 路径',
+    '  --host <name>            使用 config.toml 中的 [[hosts]]',
+    '  --probe                  扫描本机 Host 端口',
+    '  --boot <profile>         无 Host 时先启动 dsh --profile <name>',
+    '  --boot-port <port>       --boot 指定端口（附带 --no-open）',
+    '  --boot-command <path>    指定 dsh 可执行文件路径',
+    '  --boot-timeout <sec>     --boot 等待超时秒数（默认 30）',
+    '  --cookie-file <path>     指定 cookie 文件',
+    '  --cache-dir <path>       指定缓存目录（默认 ~/.dsh-trail/cache）',
+    '  --max-messages <n>       serve 初始窗口消息数（默认 50）',
+    '  --recent <n>             serve 跟随最近 n 个会话',
+    '  --format <md|html|json>  export 输出格式（默认按 --out 扩展名）',
+    '  -v, --version            版本号',
+    '  -h, --help               帮助',
+
+  ],
+})
+
 export const VALUE_FLAGS = new Set([
   '--config',
   '--host',
@@ -73,24 +119,24 @@ export function parseArgs(rawArgv) {
       const name = arg.slice(0, eq)
       const val = arg.slice(eq + 1)
       if (VALUE_FLAGS.has(name)) {
-        if (val.length === 0) throw new Error('参数 ' + name + ' 缺少值')
+        if (val.length === 0) throw new Error(LABELS.missingValue(name))
         singleValues.set(name, val)
         if (!multiValues.has(name)) multiValues.set(name, [])
         multiValues.get(name).push(val)
         continue
       }
       if (BOOLEAN_FLAGS.has(name)) {
-        throw new Error('布尔参数 ' + name + ' 不接受赋值')
+        throw new Error(LABELS.boolNoValue(name))
       }
-      throw new Error('未知参数：' + name)
+      throw new Error(LABELS.unknownArg(name))
     }
     if (VALUE_FLAGS.has(arg)) {
       if (i + 1 >= rawArgv.length) {
-        throw new Error('参数 ' + arg + ' 缺少值')
+        throw new Error(LABELS.missingValue(arg))
       }
       const next = rawArgv[i + 1]
       if (next === '--' || VALUE_FLAGS.has(next) || BOOLEAN_FLAGS.has(next)) {
-        throw new Error('参数 ' + arg + ' 缺少值（收到 ' + next + '）')
+        throw new Error(LABELS.missingValueWithNext(arg, next))
       }
       singleValues.set(arg, next)
       if (!multiValues.has(arg)) multiValues.set(arg, [])
@@ -103,7 +149,7 @@ export function parseArgs(rawArgv) {
       continue
     }
     if (arg.startsWith('-')) {
-      throw new Error('未知参数：' + arg)
+      throw new Error(LABELS.unknownArg(arg))
     }
     positional.push(arg)
   }
@@ -118,42 +164,10 @@ export function parseArgs(rawArgv) {
 
 export function formatUsage(version, baseDisplay) {
   return [
-    'dsh-trail ' + version + ' — DSH 终端客户端',
+    LABELS.usageHeader(version),
     '',
-    'Commands:',
-    '  dsh-trail                                       打开主菜单',
-    '  dsh-trail resume                                选择并打开会话',
-    '  dsh-trail open <id> [id2]                       打开会话（传两 id 自动分屏）',
-    '  dsh-trail list [--all] [--json]                 列出会话（--all 含子代理）',
-    '  dsh-trail tail <id> [n] [--json]                持续输出会话流',
-    '  dsh-trail copy <id> [seq]                       输出单条消息',
-    '  dsh-trail export <id> [--out <file>] [--format md|html|json] [--tools]',
-    '                                                  导出会话（默认按文件扩展名）',
-    '  dsh-trail send <id> <msg> [--steer] [--json]    发送消息',
-    '  dsh-trail serve --session <id>...               后台缓存（支持 --recent <n>）',
-    '  dsh-trail serve --detach|--status|--stop        管理后台缓存',
-    '  dsh-trail cache [id]                            查看本地缓存',
-    '  dsh-trail doctor [--host <name>] [--json]       检查环境与连接',
-    '  dsh-trail mcp [--host <name>]                   启动 stdio MCP Server',
-    '  dsh-trail where                                 显示当前配置与路径',
-    '  dsh-trail init [--force]                        生成默认 config.toml',
+    ...LABELS.usageBody,
     '',
-    'Options:',
-    '  --config <path>          指定 config.toml 路径',
-    '  --host <name>            使用 config.toml 中的 [[hosts]]',
-    '  --probe                  扫描本机 Host 端口',
-    '  --boot <profile>         无 Host 时先启动 dsh --profile <name>',
-    '  --boot-port <port>       --boot 指定端口（附带 --no-open）',
-    '  --boot-command <path>    指定 dsh 可执行文件路径',
-    '  --boot-timeout <sec>     --boot 等待超时秒数（默认 30）',
-    '  --cookie-file <path>     指定 cookie 文件',
-    '  --cache-dir <path>       指定缓存目录（默认 ~/.dsh-trail/cache）',
-    '  --max-messages <n>       serve 初始窗口消息数（默认 50）',
-    '  --recent <n>             serve 跟随最近 n 个会话',
-    '  --format <md|html|json>  export 输出格式（默认按 --out 扩展名）',
-    '  -v, --version            版本号',
-    '  -h, --help               帮助',
-    '',
-    '当前 Host：' + stripTerminalControls(String(baseDisplay ?? ''), { preserveNewlines: false }),
+    LABELS.currentHostPrefix + stripTerminalControls(String(baseDisplay ?? ''), { preserveNewlines: false }),
   ]
 }

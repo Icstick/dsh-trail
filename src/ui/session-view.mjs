@@ -8,6 +8,20 @@ import {
   MIN_VERTICAL_PANE_WIDTH,
   MIN_HORIZONTAL_PANE_HEIGHT,
 } from './screen.mjs'
+
+// Toast wording for pane and split management.
+const LABELS = Object.freeze({
+  otherPaneDone: '另一格已完成本轮',
+  noSplit: '当前未开启分屏',
+  tooNarrow: '终端尺寸过小，无法继续调整分屏比例',
+  splitRatioPrefix: '分屏比例 ',
+  splitReset: '分屏比例已重置为 50% / 50%',
+  streamNotReady: '事件流未就绪',
+  submitted: '已提交',
+  handedOff: '已转交其他端',
+  submitFailed: '提交失败：',
+  pickFirst: '请先按数字选择',
+})
 import { MASCOT_MODES } from './ascii-art.mjs'
 import { createPending, isApproval, LOCAL_DISCARD_FAILURES } from '../session/pending.mjs'
 import { createDetails } from './detail.mjs'
@@ -186,7 +200,7 @@ export async function openSession({
         if (useBellOnTurnEnd) ringBell()
         if (panes.length > 1 && panes[focus] !== pane) {
           const idx = panes.indexOf(pane)
-          if (idx >= 0) toast.show('另一格已完成本轮', { level: 'info', paneIndex: idx })
+          if (idx >= 0) toast.show(LABELS.otherPaneDone, { level: 'info', paneIndex: idx })
         }
       },
       onTrim: trimmed => evictUnitCacheSeqs(cache, trimmed),
@@ -556,7 +570,7 @@ export async function openSession({
 
   const adjustSplitRatio = (delta = SPLIT_RATIO_STEP) => {
     if (!split || panes.length < 2) {
-      toast.show('当前未开启分屏', { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.noSplit, { level: 'warn', paneIndex: focus })
       requestUrgentRedraw()
       return false
     }
@@ -569,7 +583,7 @@ export async function openSession({
       : Math.max(1, innerCols - 3)
     const minBound = orientation === 'horizontal' ? MIN_HORIZONTAL_PANE_HEIGHT : MIN_VERTICAL_PANE_WIDTH
     if (avail <= minBound * 2) {
-      toast.show('终端尺寸过小，无法继续调整分屏比例', { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.tooNarrow, { level: 'warn', paneIndex: focus })
       requestUrgentRedraw()
       return false
     }
@@ -579,14 +593,14 @@ export async function openSession({
     screen.memo.clear()
     for (const p of panes) paneCaches.get(p)?.clear()
     const pct0 = Math.round(splitRatio * 100)
-    toast.show('分屏比例 ' + pct0 + '% / ' + (100 - pct0) + '%', { level: 'info', paneIndex: focus })
+    toast.show(LABELS.splitRatioPrefix + pct0 + '% / ' + (100 - pct0) + '%', { level: 'info', paneIndex: focus })
     requestUrgentRedraw()
     return true
   }
 
   const resetSplitRatio = () => {
     if (!split || panes.length < 2) {
-      toast.show('当前未开启分屏', { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.noSplit, { level: 'warn', paneIndex: focus })
       requestUrgentRedraw()
       return false
     }
@@ -594,7 +608,7 @@ export async function openSession({
     setConfigField('splitRatio', splitRatio)
     screen.memo.clear()
     for (const p of panes) paneCaches.get(p)?.clear()
-    toast.show('分屏比例已重置为 50% / 50%', { level: 'info', paneIndex: focus })
+    toast.show(LABELS.splitReset, { level: 'info', paneIndex: focus })
     requestUrgentRedraw()
     return true
   }
@@ -839,7 +853,7 @@ export async function openSession({
     const item = pending.first
     if (!item) return
     if (!ui.clientId) {
-      toast.show('事件流未就绪', { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.streamNotReady, { level: 'warn', paneIndex: focus })
       return
     }
     // Take the lock before the await. `item` is a snapshot taken before the request,
@@ -873,7 +887,7 @@ export async function openSession({
       await Promise.race([attempt, deadline])
       pending.markAnswered(item.eventId)
       pending.remove(item.eventId)
-      toast.show(outcome.kind === 'result' ? '已提交' : '已转交其他端', { level: 'success', paneIndex: focus })
+      toast.show(outcome.kind === 'result' ? LABELS.submitted : LABELS.handedOff, { level: 'success', paneIndex: focus })
     } catch (error) {
       // The card may be gone by now (dropped after a reconnect); then there is
       // nothing to report and no attempt to count.
@@ -928,7 +942,7 @@ export async function openSession({
     const question = item.questions[0] ?? {}
     const selected = [...item.selected]
     if (selected.length === 0) {
-      toast.show('请先按数字选择', { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.pickFirst, { level: 'warn', paneIndex: focus })
       return
     }
     await settlePending({ kind: 'result', value: { answers: [{ id: question.id, selected }] } })

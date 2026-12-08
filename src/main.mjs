@@ -49,6 +49,50 @@ import { serve } from './daemon/serve.mjs'
 import { stripTerminalControls } from './render/sanitize.mjs'
 import { getBuildInfo, getBundledConfigExample, getVersion, runtimeMode } from './runtime.mjs'
 
+// Wording the entry path prints: startup, arguments, connection, and serve.
+const LABELS = Object.freeze({
+  // Config file and `init`
+  configUnreadable: file => '配置文件读不出来：' + file,
+  configFixHint: '修复配置或通过 DSH_TRAIL_CONFIG 指定其他文件（dsh-trail where 可查当前路径）。',
+  initRefused: file => 'config exists: ' + file + ' (use --force to overwrite)',
+  initWrote: file => 'wrote ' + file,
+  initExists: file => '配置文件已存在：' + file,
+  initCreated: file => '已生成配置：' + file,
+
+  // Command line
+  unknownCommand: command => '不认识这个命令：' + command,
+  unknownCommandHint: 'dsh-trail --help 看全部子命令。',
+  hostResolveHint: 'dsh-trail where 看已配置的 Host；没有的话 dsh-trail init 写一份样例。',
+  badBootTimeout: value => '--boot-timeout 要是大于 0 的数字：' + value,
+  mcpStrayArgs: args => 'mcp 不接受额外位置参数：' + args,
+
+  // Connection and session lookup
+  cookieFileMissing: file => '找不到 cookie 文件：' + file,
+  cookieFileHint: '远程 Host 需从对端复制 cookie 到该路径（建议 0600）；本机无需 cookie_file。',
+  credentialUnreadable: file => '读不到 dsh 的凭据：' + file,
+  credentialHint: '先运行 dsh --profile <name> 或 dsh-trail --boot <profile> 生成；远程 Host 请使用 --cookie-file。',
+  hostUnreachable: base => '连不上 Host：' + base,
+  hostSettingsHint: '用 dsh-trail where 看当前 Host 设置；Host 没起来的话先把它启起来。',
+  hostStartHint: '请确认 Host 已启动，或用 dsh-trail where 查看当前地址。',
+  noSuchSession: id => '没有这个会话：' + id,
+  sessionListHint: '用 dsh-trail list 看现有会话，或直接 dsh-trail 新建一个。',
+  listSessionHint: '用 dsh-trail list 看现有会话。',
+  authFailed: message => '鉴权失败 (401)：' + message,
+  bootTokenSpent: base => base + ' 上已有 Host 运行且启动令牌已消耗，请关闭后重试 --boot 或直连桌面版 Host。',
+  webTokenHint: 'web 模式需通过 --boot 获取启动令牌 cookie。',
+
+  // `serve` and the daemon actions behind it
+  serveNeedsTarget: 'serve 需要至少一个 --session <id>，或者 --recent <n>。',
+  serveNoSessions: 'Host 没有可跟的会话。',
+  recentSessions: (count, list) => '跟最近 ' + count + ' 个会话：' + list,
+  serveAlreadyRunning: pid => '已经有一个 serve 在跑' + (pid ? '（pid ' + pid + '）' : '') + '。',
+  serveAlreadyRunningBare: '已经有一个 serve 在跑。',
+  serveControlHint: 'dsh-trail serve --status 看它，--stop 停下。',
+  serveStarted: pid => 'serve 已在后台起来，pid ' + pid + '。',
+  serveRunning: pid => 'serve 已在运行 (pid ' + pid + ')',
+  serveStartedDetached: (pid, recent) => 'serve 已后台启动 (pid ' + pid + ' · 最近 ' + recent + ' 个会话)',
+})
+
 process.stdout?.on?.('error', error => {
   if (error?.code === 'EPIPE') process.exit(0)
 })
@@ -183,16 +227,16 @@ async function main() {
   }
 
   if (configError && command !== 'where' && !(command === 'init' && hasFlag('--force'))) {
-    printError('dsh-trail: 配置文件读不出来：' + CONFIG_PATH)
+    printError('dsh-trail: ' + LABELS.configUnreadable(CONFIG_PATH))
     printError('  ' + configError)
-    printError('  修复配置或通过 DSH_TRAIL_CONFIG 指定其他文件（dsh-trail where 可查当前路径）。')
+    printError('  ' + LABELS.configFixHint)
     process.exitCode = 1
     return
   }
 
   if (command === 'init') {
     if (fs.existsSync(CONFIG_PATH) && !hasFlag('--force')) {
-      printError('config exists: ' + CONFIG_PATH + ' (use --force to overwrite)')
+      printError(LABELS.initRefused(CONFIG_PATH))
       process.exitCode = 1
       return
     }
@@ -200,7 +244,7 @@ async function main() {
     const example = getBundledConfigExample(sampleConfig)
     fs.writeFileSync(CONFIG_PATH, example, { mode: 0o600 })
     ensurePrivateFile(CONFIG_PATH)
-    console.log('wrote ' + CONFIG_PATH)
+    console.log(LABELS.initWrote(CONFIG_PATH))
     return
   }
 
@@ -248,8 +292,8 @@ async function main() {
   if (command !== undefined && !KNOWN_COMMANDS.has(command)) {
     // A typo must be distinguishable from success in a pipeline: the usage still
     // goes to stdout (so `dsh-trail bogus | grep` reads), the verdict does not.
-    printError('dsh-trail: 不认识这个命令：' + command)
-    printError('  dsh-trail --help 看全部子命令。')
+    printError('dsh-trail: ' + LABELS.unknownCommand(command))
+    printError('  ' + LABELS.unknownCommandHint)
     usage(previewBase)
     process.exitCode = 1
     return
@@ -263,7 +307,7 @@ async function main() {
       : resolveHost(config, hostName)
   } catch (error) {
     printError('dsh-trail: ' + (error?.message ?? error))
-    printError('  dsh-trail where 看已配置的 Host；没有的话 dsh-trail init 写一份样例。')
+    printError('  ' + LABELS.hostResolveHint)
     process.exitCode = 1
     return
   }
@@ -274,7 +318,7 @@ async function main() {
   if (rawBootTimeout !== undefined) {
     bootTimeoutSec = Number(rawBootTimeout)
     if (!Number.isFinite(bootTimeoutSec) || bootTimeoutSec <= 0) {
-      printError('dsh-trail: --boot-timeout 要是大于 0 的数字：' + rawBootTimeout)
+      printError('dsh-trail: ' + LABELS.badBootTimeout(rawBootTimeout))
       process.exitCode = 1
       return
     }
@@ -300,7 +344,7 @@ async function main() {
 
   if (command === 'mcp') {
     if (rest.length > 0) {
-      printError('dsh-trail: mcp 不接受额外位置参数：' + rest.join(' '))
+      printError('dsh-trail: ' + LABELS.mcpStrayArgs(rest.join(' ')))
       process.exitCode = 1
       return
     }
@@ -403,11 +447,11 @@ async function main() {
       await conn.init()
     } catch (error) {
       if (error?.code === 'ERR_COOKIE_FILE_MISSING') {
-        printError('dsh-trail: 找不到 cookie 文件：' + error.cookieFile)
-        printError('  远程 Host 需从对端复制 cookie 到该路径（建议 0600）；本机无需 cookie_file。')
+        printError('dsh-trail: ' + LABELS.cookieFileMissing(error.cookieFile))
+        printError('  ' + LABELS.cookieFileHint)
       } else if (error?.code === 'ERR_CREDENTIAL_UNAVAILABLE') {
-        printError('dsh-trail: 读不到 dsh 的凭据：' + error.credentialPath)
-        printError('  先运行 dsh --profile <name> 或 dsh-trail --boot <profile> 生成；远程 Host 请使用 --cookie-file。')
+        printError('dsh-trail: ' + LABELS.credentialUnreadable(error.credentialPath))
+        printError('  ' + LABELS.credentialHint)
       } else {
         printError('dsh-trail: ' + (error?.message ?? error))
       }
@@ -421,9 +465,9 @@ async function main() {
       try {
         listed = await conn.rpc('session/list', { _request: {} })
       } catch (error) {
-        printError('dsh-trail: 连不上 Host：' + activeBase)
+        printError('dsh-trail: ' + LABELS.hostUnreachable(activeBase))
         printError('  ' + String(error?.message ?? error).slice(0, 120))
-        printError('  用 dsh-trail where 看当前 Host 设置；Host 没起来的话先把它启起来。')
+        printError('  ' + LABELS.hostSettingsHint)
         process.exitCode = 1
         return
       }
@@ -432,8 +476,8 @@ async function main() {
       const known = buildSessionIndex(listed?.items ?? [], { includeSubagents: true })
         .entries.some(entry => entry.id === id)
       if (!known) {
-        printError('dsh-trail: 没有这个会话：' + id)
-        printError('  用 dsh-trail list 看现有会话，或直接 dsh-trail 新建一个。')
+        printError('dsh-trail: ' + LABELS.noSuchSession(id))
+        printError('  ' + LABELS.sessionListHint)
         process.exitCode = 1
         return
       }
@@ -484,8 +528,8 @@ async function main() {
       const lockPath = lockFile(CACHE_ROOT)
       const recent = Number(flag('--recent') ?? 0)
       if (ids.length === 0 && !(Number.isInteger(recent) && recent > 0)) {
-        console.error('dsh-trail: serve 需要至少一个 --session <id>，或者 --recent <n>。')
-        console.error('  用 dsh-trail list 看现有会话。')
+        console.error('dsh-trail: ' + LABELS.serveNeedsTarget)
+        console.error('  ' + LABELS.listSessionHint)
         process.exitCode = 1
         return
       }
@@ -494,7 +538,7 @@ async function main() {
       try {
         listed = await conn.rpc('session/list', { _request: {} })
       } catch (error) {
-        printError('dsh-trail: 连不上 Host：' + conn.base)
+        printError('dsh-trail: ' + LABELS.hostUnreachable(conn.base))
         printError('  ' + String(error?.message ?? error).slice(0, 120))
         process.exitCode = 1
         return
@@ -516,11 +560,11 @@ async function main() {
           .slice(0, recent)
         ids = top.map(entry => entry.id)
         if (ids.length === 0) {
-          printError('dsh-trail: Host 没有可跟的会话。')
+          printError('dsh-trail: ' + LABELS.serveNoSessions)
           process.exitCode = 1
           return
         }
-        console.log('跟最近 ' + ids.length + ' 个会话：' + ids.map(id => String(id).replace(/^session-/, '').slice(0, 8)).join(' '))
+        console.log(LABELS.recentSessions(ids.length, ids.map(id => String(id).replace(/^session-/, '').slice(0, 8)).join(' ')))
       }
 
       const known = new Set(
@@ -528,8 +572,8 @@ async function main() {
       )
       const unknown = ids.filter(id => !known.has(id))
       if (unknown.length > 0) {
-        printError('dsh-trail: 没有这个会话：' + unknown.join(', '))
-        printError('  用 dsh-trail list 看现有会话。')
+        printError('dsh-trail: ' + LABELS.noSuchSession(unknown.join(', ')))
+        printError('  ' + LABELS.listSessionHint)
         process.exitCode = 1
         return
       }
@@ -555,8 +599,8 @@ async function main() {
           alreadyRunning = true
         }
         if (alreadyRunning) {
-          console.error('dsh-trail: 已经有一个 serve 在跑' + (existing?.pid ? '（pid ' + existing.pid + '）' : '') + '。')
-          console.error('  dsh-trail serve --status 看它，--stop 停下。')
+          console.error('dsh-trail: ' + LABELS.serveAlreadyRunning(existing?.pid))
+          console.error('  ' + LABELS.serveControlHint)
           process.exitCode = 1
           return
         }
@@ -580,8 +624,8 @@ async function main() {
         // of making the child ask the Host again through its own tunnel.
         for (const id of ids) childArgv.push('--session', id)
         const childPid = await spawnDetachedServe({ argv: childArgv, cacheRoot: CACHE_ROOT })
-        console.log('serve 已在后台起来，pid ' + childPid + '。')
-        console.log('  dsh-trail serve --status 看它，--stop 停下。')
+        console.log(LABELS.serveStarted(childPid))
+        console.log('  ' + LABELS.serveControlHint)
         return
       }
 
@@ -592,8 +636,8 @@ async function main() {
         lock = acquireServeLock(lockPath, { endpoint })
       } catch (error) {
         if (error?.code === 'ELOCKED') {
-          console.error('dsh-trail: 已经有一个 serve 在跑。')
-          console.error('  dsh-trail serve --status 看它，--stop 停下。')
+          console.error('dsh-trail: ' + LABELS.serveAlreadyRunningBare)
+          console.error('  ' + LABELS.serveControlHint)
           process.exitCode = 1
           return
         }
@@ -705,7 +749,7 @@ async function main() {
       start: async ({ recent = 5 } = {}) => {
         const current = await inspectServeStatus(CACHE_ROOT)
         if (current.running) {
-          throw new Error('serve 已在运行 (pid ' + current.pid + ')')
+          throw new Error(LABELS.serveRunning(current.pid))
         }
         const entry = conn.hostEntry
         const entryName = entry?.name
@@ -739,7 +783,7 @@ async function main() {
           cacheRoot: CACHE_ROOT,
           extraEnv,
         })
-        return `serve 已后台启动 (pid ${childPid} · 最近 ${recent} 个会话)`
+        return LABELS.serveStartedDetached(childPid, recent)
       },
       stop: async () => {
         const res = await stopServeProcess(CACHE_ROOT)
@@ -764,13 +808,13 @@ async function main() {
 
     const initConfig = async () => {
       if (fs.existsSync(CONFIG_PATH)) {
-        return `配置文件已存在：${CONFIG_PATH}`
+        return LABELS.initExists(CONFIG_PATH)
       }
       ensurePrivateDir(path.dirname(CONFIG_PATH))
       const example = getBundledConfigExample(sampleConfig)
       fs.writeFileSync(CONFIG_PATH, example, { mode: 0o600 })
       ensurePrivateFile(CONFIG_PATH)
-      return `已生成配置：${CONFIG_PATH}`
+      return LABELS.initCreated(CONFIG_PATH)
     }
 
     const cli = createCli({
@@ -843,19 +887,19 @@ async function main() {
       const message = String(error?.message ?? error)
       const refused = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT/i.test(message)
       if (/HTTP 401|unauthorized/i.test(message)) {
-        printError('dsh-trail: 鉴权失败 (401)：' + message.slice(0, 120))
+        printError('dsh-trail: ' + LABELS.authFailed(message.slice(0, 120)))
         if (bootProfile) {
-          printError('  ' + conn.base + ' 上已有 Host 运行且启动令牌已消耗，请关闭后重试 --boot 或直连桌面版 Host。')
+          printError('  ' + LABELS.bootTokenSpent(conn.base))
         } else {
-          printError('  web 模式需通过 --boot 获取启动令牌 cookie。')
+          printError('  ' + LABELS.webTokenHint)
         }
         process.exitCode = 1
         return
       }
       if (refused) {
-        printError('dsh-trail: 连不上 Host：' + conn.base)
+        printError('dsh-trail: ' + LABELS.hostUnreachable(conn.base))
         printError('  ' + message.slice(0, 120))
-        printError('  请确认 Host 已启动，或用 dsh-trail where 查看当前地址。')
+        printError('  ' + LABELS.hostStartHint)
       } else {
         printError('dsh-trail: ' + message)
       }

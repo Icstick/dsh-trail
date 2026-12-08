@@ -18,6 +18,16 @@ import { createInputProcessor, createLineEditor, windowSlice } from './home-inpu
 import { buildMenuPage, renderHomeFrame } from './home-menu.mjs'
 import { createHomeActions } from './home-actions.mjs'
 
+// Composer prompts and the disconnected notice.
+const LABELS = Object.freeze({
+  sourceDefault: '默认',
+  newConversation: '新建对话',
+  newInWorkspace: title => '在工作区「' + title + '」新建对话',
+  firstPromptHint: '输入首句按 Enter 创建会话',
+  composerHint: ' · @ 引用文件 · 空回车建空白会话 · Esc 返回',
+  notConnected: '未连接 Host（按 r 扫描端口）',
+})
+
 export const home = async ({
   rpc,
   open,
@@ -111,7 +121,7 @@ export const home = async ({
   let connStatus = initialStatus ?? {
     status: 'connected',
     base: base ?? localConfig.base ?? 'http://127.0.0.1:3080',
-    sourceLabel: '默认',
+    sourceLabel: LABELS.sourceDefault,
     sessions: [],
     totalCount: 0,
     runningCount: 0,
@@ -302,14 +312,14 @@ export const home = async ({
     const wsTitle = workspace?.title ? cleanInline(workspace.title) : ''
     enterInputMode({
       kind: 'new-prompt',
-      crumb: wsTitle ? clipFlat(wsTitle, 18) : '新建对话',
+      crumb: wsTitle ? clipFlat(wsTitle, 18) : LABELS.newConversation,
       workspace,
       targetCwd: dir,
       allowBlank: true,
       title: wsTitle
-        ? `在工作区「${wsTitle}」新建对话`
-        : '输入首句按 Enter 创建会话',
-      help: `${dir} · @ 引用文件 · 空回车建空白会话 · Esc 返回`,
+        ? LABELS.newInWorkspace(wsTitle)
+        : LABELS.firstPromptHint,
+      help: dir + LABELS.composerHint,
     })
   }
 
@@ -504,7 +514,7 @@ export const home = async ({
     }
     if (key === 'n' || key === 'N') {
       if (connStatus?.status !== 'connected') {
-        setNotice('未连接 Host（按 r 扫描端口）', true)
+        setNotice(LABELS.notConnected, true)
         draw()
         return
       }

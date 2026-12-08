@@ -18,6 +18,46 @@ import { shortCwd } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { buildSessionIndex, cleanInline } from '../ui/session-index.mjs'
 
+// Source labels and connect failure copy shown by the home status line.
+const LABELS = Object.freeze({
+  sshTunnel: ssh => 'SSH 隧道 (' + ssh + ')',
+  hostNode: name => '配置节点 (' + name + ')',
+  hostConfig: name => '配置 (' + name + ')',
+  defaultWebui: '默认 WebUI (3080)',
+  currentConfig: '当前配置',
+  envBase: '环境变量 (DSH_TRAIL_BASE)',
+  badHostAddr: '无效的 Host 地址：',
+  noHostAnswer: '没有 Host 应答（试过 3080 / 2830 / 19387 / 38080，以及本机由 node / dsh 持有的监听端口）',
+  probeFound: '探测发现 (--probe)',
+  discovered: '自动发现',
+  alreadyServing: base => 'dsh-trail: ' + base + ' 已经有 Host 在应答，跳过 --boot。',
+  booting: desc => 'dsh-trail: 正在启动 ' + desc + ' …',
+  hostReady: (base, pid) => 'dsh-trail: Host 已在 ' + base + ' 应答（pid ' + pid + '）。它不随本进程退出。',
+  bootLabel: profile => '启动 (--boot ' + profile + ')',
+  tokenSwapped: 'dsh-trail: 已用启动令牌换到会话 cookie。',
+  tokenSwapFailed: '启动令牌换取失败：',
+  missingCookieFile: name => '缺少 cookie 文件 (' + name + ')',
+  noLocalCreds: '未找到本地凭据 (.credentials.yaml)',
+  cookieFileHint: '放置对端签发的 cookie 文件，或切回本机 Host',
+  startDshHint: '先运行一次 dsh，或在「连接与 Host ▸ 启动本地 Host」启动',
+  noHostDetected: '未检测到运行中的 DSH Host',
+  startThenScan: '启动 DSH 后按 r 扫描，或进入「连接与 Host」启动本地 Host',
+  authRejected: '鉴权被拒 (401)',
+  webTokenHint: 'Web 模式需一次性启动令牌，请用「启动本地 Host」或检查 .credentials.yaml',
+  hostNoResponse: code => 'Host 无响应 (' + code + ')',
+  connectFailed: msg => '连接失败：' + msg,
+  scanThenSwitch: '启动 DSH 后按 r 扫描，或在「连接与 Host」切换节点',
+  scanNoHost: '扫描未发现运行中的本机 DSH Host',
+  scanScope: '已扫描 3080 / 2830 / 19387 / 38080 及本机 node/dsh 监听端口',
+  cookieFileMissing: '找不到 cookie 文件：',
+  manualHost: '手动指定',
+  promptHostAddr: '请输入 Host 地址，例如 http://127.0.0.1:3080',
+  badUrl: '无效的 URL：',
+  badPort: '端口必须是 1..65535 整数：',
+  bootTokenLabel: profile => '启动令牌 (' + profile + ')',
+  localBootLabel: profile => '本地启动 (' + profile + ')',
+})
+
 /**
  * Auto-probe runs only on default local loopback startups without explicit
  * host/base/boot/tunnel/cookie overrides, and can be disabled with DSH_TRAIL_AUTO_PROBE=0.
@@ -48,14 +88,14 @@ export function shouldAutoProbe({
 }
 
 function defaultSourceLabel(hostEntry, base, hostName) {
-  if (hostEntry?.ssh) return `SSH 隧道 (${hostEntry.ssh})`
-  if (hostName !== undefined) return `配置节点 (${hostName})`
-  if (hostEntry?.name && hostEntry.name !== 'default') return `配置 (${hostEntry.name})`
+  if (hostEntry?.ssh) return LABELS.sshTunnel(hostEntry.ssh)
+  if (hostName !== undefined) return LABELS.hostNode(hostName)
+  if (hostEntry?.name && hostEntry.name !== 'default') return LABELS.hostConfig(hostEntry.name)
   try {
     const p = new URL(base).port
-    return p === '3080' ? '默认 WebUI (3080)' : '当前配置'
+    return p === '3080' ? LABELS.defaultWebui : LABELS.currentConfig
   } catch {
-    return '当前配置'
+    return LABELS.currentConfig
   }
 }
 
@@ -107,7 +147,7 @@ export function createConnectionManager({
     cookieSource: 'none',
     credentialError: null,
     credentialPath: null,
-    sourceLabel: baseFromEnv ? '环境变量 (DSH_TRAIL_BASE)' : defaultSourceLabel(initialHostEntry, initialBase, hostName),
+    sourceLabel: baseFromEnv ? LABELS.envBase : defaultSourceLabel(initialHostEntry, initialBase, hostName),
     tunnel: null,
     // A tunnel still inside its ssh handshake: state.tunnel is only assigned once
     // ready, so without this slot cleanup() during the dial window cannot reach it.
@@ -159,7 +199,7 @@ export function createConnectionManager({
     try {
       parsedUrl = new URL(state.base)
     } catch {
-      const err = new Error('无效的 Host 地址：' + state.base)
+      const err = new Error(LABELS.badHostAddr + state.base)
       err.code = 'ERR_INVALID_BASE'
       throw err
     }
@@ -240,12 +280,12 @@ export function createConnectionManager({
     if (explicitProbe) {
       const found = await probeHostImpl()
       if (!found) {
-        const err = new Error('没有 Host 应答（试过 3080 / 2830 / 19387 / 38080，以及本机由 node / dsh 持有的监听端口）')
+        const err = new Error(LABELS.noHostAnswer)
         err.code = 'ERR_PROBE_NOT_FOUND'
         throw err
       }
       state.base = found
-      state.sourceLabel = '探测发现 (--probe)'
+      state.sourceLabel = LABELS.probeFound
       resolvedViaAutoProbe = true
     } else if (shouldAutoProbe({
       explicitProbe,
@@ -262,7 +302,7 @@ export function createConnectionManager({
         const found = await probeHostImpl(undefined, { timeoutMs: 500 })
         if (found) {
           state.base = found
-          state.sourceLabel = '自动发现'
+          state.sourceLabel = LABELS.discovered
           resolvedViaAutoProbe = true
         }
       }
@@ -272,7 +312,7 @@ export function createConnectionManager({
 
     if (state.hostEntry?.ssh) {
       state.tunnel = await startTunnelFor(state.hostEntry, state.base)
-      state.sourceLabel = `SSH 隧道 (${state.hostEntry.ssh})`
+      state.sourceLabel = LABELS.sshTunnel(state.hostEntry.ssh)
     }
 
     if (state.cookieFile && !existsSyncImpl(state.cookieFile)) {
@@ -287,7 +327,7 @@ export function createConnectionManager({
     let launchCookie = null
     if (bootProfile) {
       if (await probeHostImpl([state.base])) {
-        onStdout('dsh-trail: ' + state.base + ' 已经有 Host 在应答，跳过 --boot。')
+        onStdout(LABELS.alreadyServing(state.base))
       } else {
         const booted = bootHostImpl({
           profile: bootProfile,
@@ -295,21 +335,21 @@ export function createConnectionManager({
           command: bootCommand,
         })
         state.booted = booted
-        onStdout('dsh-trail: 正在启动 ' + booted.describe() + ' …')
+        onStdout(LABELS.booting(booted.describe()))
         await booted.ready(state.base, bootTimeoutMs, probeHostImpl)
-        onStdout('dsh-trail: Host 已在 ' + state.base + ' 应答（pid ' + booted.pid + '）。它不随本进程退出。')
-        state.sourceLabel = `启动 (--boot ${bootProfile})`
+        onStdout(LABELS.hostReady(state.base, booted.pid))
+        state.sourceLabel = LABELS.bootLabel(bootProfile)
         try {
           const launch = await booted.launchUrl(12_000)
           if (launch) {
             const exchanged = await cookieFromLaunchImpl(launch, { expectedBase: state.base })
             if (exchanged) {
               launchCookie = exchanged
-              onStdout('dsh-trail: 已用启动令牌换到会话 cookie。')
+              onStdout(LABELS.tokenSwapped)
             }
           }
         } catch (error) {
-          onWarning('启动令牌换取失败：' + (error?.message ?? error))
+          onWarning(LABELS.tokenSwapFailed + (error?.message ?? error))
         }
       }
     }
@@ -355,11 +395,11 @@ export function createConnectionManager({
           runningCount: 0,
           recentSession: null,
           error: state.cookieFile
-            ? `缺少 cookie 文件 (${cleanInline(missingName)})`
-            : '未找到本地凭据 (.credentials.yaml)',
+            ? LABELS.missingCookieFile(cleanInline(missingName))
+            : LABELS.noLocalCreds,
           hint: state.cookieFile
-            ? '放置对端签发的 cookie 文件，或切回本机 Host'
-            : '先运行一次 dsh，或在「连接与 Host ▸ 启动本地 Host」启动',
+            ? LABELS.cookieFileHint
+            : LABELS.startDshHint,
           archiveKnown,
           checkedAt: Date.now(),
         }
@@ -376,8 +416,8 @@ export function createConnectionManager({
         allCount: 0,
         runningCount: 0,
         recentSession: null,
-        error: '未检测到运行中的 DSH Host',
-        hint: '启动 DSH 后按 r 扫描，或进入「连接与 Host」启动本地 Host',
+        error: LABELS.noHostDetected,
+        hint: LABELS.startThenScan,
         archiveKnown,
         checkedAt: Date.now(),
       }
@@ -496,8 +536,8 @@ export function createConnectionManager({
           allCount: 0,
           runningCount: 0,
           recentSession: null,
-          error: '鉴权被拒 (401)',
-          hint: 'Web 模式需一次性启动令牌，请用「启动本地 Host」或检查 .credentials.yaml',
+          error: LABELS.authRejected,
+          hint: LABELS.webTokenHint,
           archiveKnown,
           checkedAt: Date.now(),
         }
@@ -515,8 +555,8 @@ export function createConnectionManager({
         allCount: 0,
         runningCount: 0,
         recentSession: null,
-        error: refused ? `Host 无响应 (${refused[1]})` : `连接失败：${cleanInline(msg).slice(0, 72)}`,
-        hint: '启动 DSH 后按 r 扫描，或在「连接与 Host」切换节点',
+        error: refused ? LABELS.hostNoResponse(refused[1]) : LABELS.connectFailed(cleanInline(msg).slice(0, 72)),
+        hint: LABELS.scanThenSwitch,
         archiveKnown,
         checkedAt: Date.now(),
       }
@@ -538,8 +578,8 @@ export function createConnectionManager({
         allCount: 0,
         runningCount: 0,
         recentSession: null,
-        error: '扫描未发现运行中的本机 DSH Host',
-        hint: '已扫描 3080 / 2830 / 19387 / 38080 及本机 node/dsh 监听端口',
+        error: LABELS.scanNoHost,
+        hint: LABELS.scanScope,
         archiveKnown: false,
         checkedAt: Date.now(),
       }
@@ -549,14 +589,14 @@ export function createConnectionManager({
     state.hostEntry = { name: 'probe', base: found, allow_insecure: false }
     state.base = found
     state.cookieFile = undefined
-    state.sourceLabel = '自动发现'
+    state.sourceLabel = LABELS.discovered
     bindCredentials({ allowMissing: true, useEntryAuthority: false })
     return checkStatus()
   }
 
   const refresh = async () => {
     if (state.cookieSource !== 'launch') {
-      bindCredentials({ allowMissing: true, useEntryAuthority: state.sourceLabel !== '自动发现' })
+      bindCredentials({ allowMissing: true, useEntryAuthority: state.sourceLabel !== LABELS.discovered })
     }
     return checkStatus()
   }
@@ -572,7 +612,7 @@ export function createConnectionManager({
     assertPolicyImpl(nextBase, { allowInsecure: Boolean(nextEntry.allow_insecure), protocols: ['http:', 'https:'] })
     const nextCookieFile = cookieFromEnv ?? cookiePathForImpl(nextEntry)
     if (nextCookieFile && !existsSyncImpl(nextCookieFile)) {
-      throw new Error('找不到 cookie 文件：' + nextCookieFile)
+      throw new Error(LABELS.cookieFileMissing + nextCookieFile)
     }
 
     let nextTunnel = null
@@ -586,8 +626,8 @@ export function createConnectionManager({
     state.base = nextBase
     state.cookieFile = nextCookieFile
     state.sourceLabel = nextEntry.ssh
-      ? `SSH 隧道 (${nextEntry.ssh})`
-      : `配置 (${nextEntry.name ?? 'default'})`
+      ? LABELS.sshTunnel(nextEntry.ssh)
+      : LABELS.hostConfig(nextEntry.name ?? 'default')
 
     bindCredentials({ allowMissing: true, useEntryAuthority: true })
     return checkStatus()
@@ -595,13 +635,13 @@ export function createConnectionManager({
 
   const connectCustomBase = async rawInput => {
     const trimmed = String(rawInput ?? '').trim()
-    if (!trimmed) throw new Error('请输入 Host 地址，例如 http://127.0.0.1:3080')
+    if (!trimmed) throw new Error(LABELS.promptHostAddr)
     const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : ('http://' + trimmed)
     let parsedUrl
     try {
       parsedUrl = new URL(normalized)
     } catch {
-      throw new Error('无效的 URL：' + trimmed)
+      throw new Error(LABELS.badUrl + trimmed)
     }
     const nextBase = parsedUrl.origin
     assertPolicyImpl(nextBase, { allowInsecure: false, protocols: ['http:', 'https:'] })
@@ -610,7 +650,7 @@ export function createConnectionManager({
     state.hostEntry = { name: 'manual', base: nextBase, allow_insecure: false }
     state.base = nextBase
     state.cookieFile = undefined
-    state.sourceLabel = '手动指定'
+    state.sourceLabel = LABELS.manualHost
     bindCredentials({ allowMissing: true, useEntryAuthority: false })
     return checkStatus()
   }
@@ -618,7 +658,7 @@ export function createConnectionManager({
   const bootLocalHost = async ({ profile = 'headless', port = 3080 } = {}) => {
     const portNum = port === undefined || port === null || port === '' ? 3080 : Number(port)
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-      throw new Error('端口必须是 1..65535 整数：' + String(port))
+      throw new Error(LABELS.badPort + String(port))
     }
     const targetBase = `http://127.0.0.1:${portNum}`
     let launchCookie = null
@@ -642,7 +682,7 @@ export function createConnectionManager({
     state.hostEntry = { name: 'boot', base: targetBase, allow_insecure: false }
     state.base = targetBase
     state.cookieFile = undefined
-    state.sourceLabel = launchCookie ? `启动令牌 (${profile})` : `本地启动 (${profile})`
+    state.sourceLabel = launchCookie ? LABELS.bootTokenLabel(profile) : LABELS.localBootLabel(profile)
     bindCredentials({ launchCookie, allowMissing: true, useEntryAuthority: false })
     return checkStatus()
   }

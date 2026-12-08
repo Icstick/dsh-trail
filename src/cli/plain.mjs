@@ -13,6 +13,14 @@ import { resolveExportFormat, formatSession } from '../ui/export-format.mjs'
 import { buildSessionIndex } from '../ui/session-index.mjs'
 import { readArchivedSet } from '../ui/workspaces.mjs'
 
+// Trailers printed under the plain session list.
+const LABELS = Object.freeze({
+  hiddenArchivedPrefix: '另有 ',
+  hiddenArchivedSuffix: ' 条归档会话（已隐藏）',
+  hiddenSubagentsSuffix: ' 条子代理会话（--all 查看）',
+  workspaceUnknown: '（归档状态未知：workspace 流没有应答，以上可能包含已归档会话）',
+})
+
 export function createPlain({ rpc, BASE, cookie, followSession, followLiveSession, openStream, authority, stdout = process.stdout, env = process.env }) {
   const write = text => { stdout.write(String(text ?? '')) }
   const writeLine = text => { stdout.write(String(text ?? '') + '\n') }
@@ -56,13 +64,13 @@ export function createPlain({ rpc, BASE, cookie, followSession, followLiveSessio
       writeLine('  ' + idCol + (item.running ? '● ' : '  ') + item.title)
     }
     if (index.hidden > 0) {
-      writeLine('另有 ' + index.hidden + ' 条归档会话（已隐藏）')
+      writeLine(LABELS.hiddenArchivedPrefix + index.hidden + LABELS.hiddenArchivedSuffix)
     }
     if (index.hiddenSubagents > 0) {
-      writeLine('另有 ' + index.hiddenSubagents + ' 条子代理会话（--all 查看）')
+      writeLine(LABELS.hiddenArchivedPrefix + index.hiddenSubagents + LABELS.hiddenSubagentsSuffix)
     }
     if (!archiveKnown) {
-      writeLine('（归档状态未知：workspace 流没有应答，以上可能包含已归档会话）')
+      writeLine(LABELS.workspaceUnknown)
     }
   }
 

@@ -1,6 +1,23 @@
 // Pure/async viewer payload builders for Home Menu's scrollable detail screens.
 import { cleanInline } from '../render/text-utils.mjs'
 
+// Titles and hints for the read-only viewer overlays.
+const LABELS = Object.freeze({
+  whereTitle: '路径与配置 (where)',
+  notProvided: '(未提供)',
+  none: '(无)',
+  scrollRefreshBack: '↑↓ 滚动 · r 刷新 · Esc 返回',
+  unavailable: '当前不可用',
+  backOnly: 'Esc 返回',
+  scrollRerunBack: '↑↓ 滚动 · r 重跑 · v 详细 · Esc 返回',
+  cacheUnreadable: '无法读取缓存',
+  cacheTitle: '本地缓存 (~/.dsh-trail/cache)',
+  cacheEmpty: '缓存为空',
+  serveRunningPrefix: 'serve 运行中 pid=',
+  serveNotRunning: 'serve 未运行',
+  serveTitle: 'serve 状态',
+})
+
 export function buildWhereViewer({ whereInfo, version, connStatus }) {
   const info = typeof whereInfo === 'function'
     ? whereInfo()
@@ -13,7 +30,7 @@ export function buildWhereViewer({ whereInfo, version, connStatus }) {
   return {
     kind: 'where',
     crumb: 'where',
-    title: '路径与配置 (where)',
+    title: LABELS.whereTitle,
     lines: [
       `version     : ${info.version ?? version}`,
       `runtime     : ${info.runtime ?? 'unknown'}`,
@@ -21,13 +38,13 @@ export function buildWhereViewer({ whereInfo, version, connStatus }) {
       `authority   : ${info.authority ?? connStatus?.authority ?? ''}`,
       `source      : ${info.sourceLabel ?? connStatus?.sourceLabel ?? ''}`,
       `status      : ${connStatus?.status ?? 'unknown'}`,
-      `configFile  : ${info.configFile ?? '(未提供)'}`,
-      `credentials : ${info.credentials ?? '(未提供)'}`,
-      `cacheDir    : ${info.cacheDir ?? '(未提供)'}`,
-      `hosts       : ${(info.hosts?.length ? info.hosts.join(', ') : '(无)')}`,
+      `configFile  : ${info.configFile ?? LABELS.notProvided}`,
+      `credentials : ${info.credentials ?? LABELS.notProvided}`,
+      `cacheDir    : ${info.cacheDir ?? LABELS.notProvided}`,
+      `hosts       : ${(info.hosts?.length ? info.hosts.join(', ') : LABELS.none)}`,
       `home        : ${info.home ?? ''}`,
     ],
-    hint: '↑↓ 滚动 · r 刷新 · Esc 返回',
+    hint: LABELS.scrollRefreshBack,
   }
 }
 
@@ -37,8 +54,8 @@ export async function buildDoctorViewer({ runDoctorInline, verbose = false }) {
       kind: 'doctor',
       crumb: 'doctor',
       title: 'dsh-trail doctor',
-      lines: ['当前不可用'],
-      hint: 'Esc 返回',
+      lines: [LABELS.unavailable],
+      hint: LABELS.backOnly,
       verbose,
     }
   }
@@ -49,7 +66,7 @@ export async function buildDoctorViewer({ runDoctorInline, verbose = false }) {
     crumb: 'doctor',
     title: `dsh-trail doctor (exit=${res?.exitCode ?? 0}${verbose ? ' · verbose' : ''})`,
     lines: rawLines,
-    hint: '↑↓ 滚动 · r 重跑 · v 详细 · Esc 返回',
+    hint: LABELS.scrollRerunBack,
     verbose,
   }
 }
@@ -57,25 +74,25 @@ export async function buildDoctorViewer({ runDoctorInline, verbose = false }) {
 export function buildCacheViewer({ daemon }) {
   const lines = typeof daemon?.cacheLines === 'function'
     ? daemon.cacheLines().map(l => cleanInline(l))
-    : ['无法读取缓存']
+    : [LABELS.cacheUnreadable]
   return {
     kind: 'cache',
     crumb: 'cache',
-    title: '本地缓存 (~/.dsh-trail/cache)',
-    lines: lines.length ? lines : ['缓存为空'],
-    hint: '↑↓ 滚动 · r 刷新 · Esc 返回',
+    title: LABELS.cacheTitle,
+    lines: lines.length ? lines : [LABELS.cacheEmpty],
+    hint: LABELS.scrollRefreshBack,
   }
 }
 
 export async function buildServeStatusViewer({ daemon, daemonStatus }) {
   const lines = typeof daemon?.statusLines === 'function'
     ? await daemon.statusLines()
-    : [daemonStatus?.running ? `serve 运行中 pid=${daemonStatus.pid}` : 'serve 未运行']
+    : [daemonStatus?.running ? LABELS.serveRunningPrefix + daemonStatus.pid : LABELS.serveNotRunning]
   return {
     kind: 'serve-status',
     crumb: 'serve',
-    title: 'serve 状态',
+    title: LABELS.serveTitle,
     lines: lines.map(l => cleanInline(l)),
-    hint: '↑↓ 滚动 · r 刷新 · Esc 返回',
+    hint: LABELS.scrollRefreshBack,
   }
 }
