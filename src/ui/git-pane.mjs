@@ -1,6 +1,12 @@
 // Non-session Pane adapter wrapping createGitPanel for the split-pane host.
 import { createGitPanel } from './git-panel.mjs'
 
+// Copy-failure notices.
+const LABELS = Object.freeze({
+  copyTooLong: '复制失败：内容超出剪贴板上限',
+  copyUnavailable: '复制失败：剪贴板不可用',
+})
+
 let nextGitPaneSeq = 0
 
 /**
@@ -43,8 +49,8 @@ export function createGitPane(options = {}) {
     if (copyVerdict) {
       if (copyVerdict.ok === false) {
         text = copyVerdict.reason === 'too-long'
-          ? '复制失败：内容超出剪贴板上限'
-          : '复制失败：剪贴板不可用'
+          ? LABELS.copyTooLong
+          : LABELS.copyUnavailable
         lv = 'warn'
       }
       copyVerdict = null

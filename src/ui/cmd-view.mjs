@@ -113,6 +113,15 @@ const LABELS = Object.freeze({
   mascotUnsupported: '当前模式不支持切换看板娘',
   unknownMascotPrefix: '未知看板娘姿态：',
   usageMascot: '用法：/mascot [auto|idle|slacking|working|duo|list|preview]',
+  copyUnavailable: '复制失败：剪贴板不可用，可改用 dsh-trail copy ',
+  contrastTitlePrefix: '对比度 (',
+  contrastSwitched: '已切换对比度：',
+  contrastUnsupported: '当前模式不支持切换对比度',
+  contrastInvalid: '无效对比度：',
+  contrastOptions: '（可选 0.9 / 1.0 / 1.15）',
+  noFileBrowser: '当前视图不支持文件浏览器',
+  usageGit: '用法：/git（只读面板，不接受参数）',
+  noGitPanel: '当前视图不支持 Git 面板',
 })
 
 const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
@@ -220,16 +229,16 @@ const runCopyAndNotify = (ctx, value, { isCode, state, sessionId }) => {
     exec: ctx.clipboardExec,
     stream: ctx.stream,
   })
-  const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
+  const channelLabel = result.channel === 'system' ? LABELS.sysClipboard : 'OSC52'
   let message
   if (result.ok) {
-    message = (isCode ? '已复制代码块 ' : '已复制 ') + result.bytes + 'B (' + channelLabel + ')'
+    message = (isCode ? LABELS.copiedBlockPrefix : LABELS.copiedPrefix) + result.bytes + 'B (' + channelLabel + ')'
   } else if (result.reason === 'too-long') {
-    message = (isCode ? '代码块过长（' : '内容过长（') + result.bytes + 'B），超出剪贴板上限'
+    message = (isCode ? LABELS.blockTooLongPrefix : LABELS.textTooLongPrefix) + result.bytes + 'B），超出剪贴板上限'
   } else if (result.reason === 'unavailable' || result.reason === 'write-failed') {
-    message = '复制失败：剪贴板不可用，可改用 dsh-trail copy ' + shortCopyId(state, sessionId)
+    message = LABELS.copyUnavailable + shortCopyId(state, sessionId)
   } else {
-    message = isCode ? '没有可复制的代码块' : '没有可复制的文字'
+    message = isCode ? LABELS.noCodeBlocks : LABELS.noCopyableText
   }
   const level = result.ok
     ? 'success'
@@ -603,7 +612,7 @@ export async function runViewCommand(text, ctx) {
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '对比度 (' + contrastOptions.length + ')',
+        title: LABELS.contrastTitlePrefix + contrastOptions.length + LABELS.countSuffix,
         hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
         rows: contrastOptions.map(opt => ({
           label: (opt.value === curContrast ? '● ' : '○ ') + padTo(opt.label, 8) + opt.desc,
@@ -612,9 +621,9 @@ export async function runViewCommand(text, ctx) {
             if (typeof ctx.setContrast === 'function') {
               const applied = ctx.setContrast(opt.value)
               const displayVal = applied === 1 ? '1.0' : String(applied)
-              notifyNote(ctx, '已切换对比度：' + displayVal, { level: 'success' })
+              notifyNote(ctx, LABELS.contrastSwitched + displayVal, { level: 'success' })
             } else {
-              notifyNote(ctx, '当前模式不支持切换对比度', { level: 'warn' })
+              notifyNote(ctx, LABELS.contrastUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -624,16 +633,16 @@ export async function runViewCommand(text, ctx) {
     }
     const validArg = arg === '0.9' || arg === '1' || arg === '1.0' || arg === '1.15'
     if (!validArg) {
-      notifyNote(ctx, '无效对比度：' + clipFlat(arg, 24) + '（可选 0.9 / 1.0 / 1.15）', { level: 'warn' })
+      notifyNote(ctx, LABELS.contrastInvalid + clipFlat(arg, 24) + LABELS.contrastOptions, { level: 'warn' })
       redraw(); return true
     }
     const parsed = normalizeContrast(arg)
     if (typeof ctx.setContrast === 'function') {
       const applied = ctx.setContrast(parsed)
       const displayVal = applied === 1 ? '1.0' : String(applied)
-      notifyNote(ctx, '已切换对比度：' + displayVal, { level: 'success' })
+      notifyNote(ctx, LABELS.contrastSwitched + displayVal, { level: 'success' })
     } else {
-      notifyNote(ctx, '当前模式不支持切换对比度', { level: 'warn' })
+      notifyNote(ctx, LABELS.contrastUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -943,7 +952,7 @@ export async function runViewCommand(text, ctx) {
     if (typeof ctx.openFilesView === 'function') {
       ctx.openFilesView(subpath)
     } else {
-      notifyNote(ctx, '当前视图不支持文件浏览器', { level: 'warn' })
+      notifyNote(ctx, LABELS.noFileBrowser, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -951,13 +960,13 @@ export async function runViewCommand(text, ctx) {
   if (text === '/git' || text.startsWith('/git ')) {
     const arg = text.slice(4).trim()
     if (arg) {
-      notifyNote(ctx, '用法：/git（只读面板，不接受参数）', { level: 'warn' })
+      notifyNote(ctx, LABELS.usageGit, { level: 'warn' })
       redraw(); return true
     }
     if (typeof ctx.openGitView === 'function') {
       ctx.openGitView()
     } else {
-      notifyNote(ctx, '当前视图不支持 Git 面板', { level: 'warn' })
+      notifyNote(ctx, LABELS.noGitPanel, { level: 'warn' })
     }
     redraw(); return true
   }

@@ -3,6 +3,11 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { DEFAULTS } from './detail.mjs'
 
+// Folded-unit summary line.
+const LABELS = Object.freeze({
+  foldedUnit: count => '已折叠 ' + count + ' 行（/unfold 展开）',
+})
+
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 export const hasVisibleText = value =>
   typeof value === 'string' && stripTerminalControls(value, { preserveNewlines: true }).trim().length > 0
@@ -154,7 +159,7 @@ export function applyUnitFolds(units, { folded, processExpandSet, processFoldSet
     if (!isFolded || unit.lines.length === 0) continue
     unit.folded = true
     const body = unit.lines[0] === '' ? unit.lines.slice(1) : unit.lines
-    unit.lines = [palette.dim + '  \u2934 已折叠 ' + body.length + ' 行（/unfold 展开）' + palette.reset]
+    unit.lines = [palette.dim + '  \u2934 ' + LABELS.foldedUnit(body.length) + palette.reset]
   }
 }
 

@@ -80,6 +80,12 @@ const LABELS = Object.freeze({
   noServeStop: '当前环境不支持停止 serve',
   noSaveConfig: '不支持写入配置',
   noInitConfig: '不支持初始化配置',
+  contrastSoft: '0.9 柔和',
+  contrastHigh: '1.15 高对比',
+  contrastStandard: '1.0 标准（默认）',
+  contrastSet: label => '对比度：' + label,
+  profileEmpty: 'profile 不能为空：输入 profile 或 profile:port',
+  badPort: raw => '端口要是 1-65535 的整数：' + raw,
 })
 
 export function createHomeActions(ctx) {
@@ -427,8 +433,8 @@ export function createHomeActions(ctx) {
           const next = CONTRAST_VALUES[(idx + 1) % CONTRAST_VALUES.length]
           localConfig.contrast = next
           refreshPalette()
-          const label = next === 0.9 ? '0.9 柔和' : (next === 1.15 ? '1.15 高对比' : '1.0 标准（默认）')
-          setNotice(`对比度：${label}`, false)
+          const label = next === 0.9 ? LABELS.contrastSoft : (next === 1.15 ? LABELS.contrastHigh : LABELS.contrastStandard)
+          setNotice(LABELS.contrastSet(label), false)
         } else if (act.key === 'bellOnTurnEnd') {
           localConfig.bellOnTurnEnd = !(localConfig.bellOnTurnEnd === true)
           setNotice(LABELS.bellOnTurnEndSet(localConfig.bellOnTurnEnd), false)
@@ -552,12 +558,12 @@ export function createHomeActions(ctx) {
       const rawPort = (parts[1] ?? '').trim()
       const port = rawPort ? Number(rawPort) : 3080
       if (!profile) {
-        setNotice('profile 不能为空：输入 profile 或 profile:port', true)
+        setNotice(LABELS.profileEmpty, true)
         draw()
         return
       }
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        setNotice('端口要是 1-65535 的整数：' + rawPort, true)
+        setNotice(LABELS.badPort(rawPort), true)
         draw()
         return
       }

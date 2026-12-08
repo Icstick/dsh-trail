@@ -3,6 +3,15 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { conciseToolAction, extractToolTarget, extractToolResultText } from './render-events.mjs'
 import { extractEditDiffSummary } from './diff.mjs'
 
+// Outcome wording and the fallback tool name for approval steps.
+const LABELS = Object.freeze({
+  outcomeAllowedOnce: '已允许（本次）',
+  outcomeRejected: '已拒绝',
+  outcomeOther: value => '已' + value,
+  outcomeDone: '已处理',
+  toolFallback: '工具',
+})
+
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 
 export const PROCESS_TYPES = new Set([
@@ -42,10 +51,10 @@ export const isStyle2BridgeEvent = ev => {
 
 const outcomeLabelOf = outcome => {
   const clean = cleanInline(outcome)
-  if (clean === 'allowed-once') return '已允许（本次）'
-  if (clean === 'rejected') return '已拒绝'
-  if (clean) return '已' + clean
-  return '已处理'
+  if (clean === 'allowed-once') return LABELS.outcomeAllowedOnce
+  if (clean === 'rejected') return LABELS.outcomeRejected
+  if (clean) return LABELS.outcomeOther(clean)
+  return LABELS.outcomeDone
 }
 
 function applyToolResultToStep(step, resultData, resultTime, text, isErr) {
@@ -557,7 +566,7 @@ export function buildProcessSteps(groupEvents, ctx, { baseIndex = 0, pairedByInd
         })
       }
     } else if (type === 'approval/asked') {
-      const toolName = cleanInline(data.toolName ?? data.tool, '工具')
+      const toolName = cleanInline(data.toolName ?? data.tool, LABELS.toolFallback)
       if (data.id) {
         ctx.approvalTools.set(data.id, toolName)
         approvalToolsOut.push({ id: data.id, tool: toolName })

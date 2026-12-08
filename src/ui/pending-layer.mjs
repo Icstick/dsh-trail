@@ -7,6 +7,26 @@ import { normalizeKey } from './keymap.mjs'
 import { clipWithEllipsis } from './width.mjs'
 import { renderCard } from './card.mjs'
 
+// Card wording: the pane badge, status rows, the two hint sets and the fallback prompts.
+const LABELS = Object.freeze({
+  paneBadgePrefix: '\u7a97\u683c ',
+  statusReconnected: '事件流已重连 · 这张卡可能已失效',
+  statusFailed: failures => '提交失败 ' + failures + ' 次 · 可能未生效',
+  statusSent: '已发出 · 等待 Host 确认',
+  inFlightHint: '提交中… 等待 Host 确认',
+  panelOpenHint: '面板打开中 · Esc 关闭面板后再处理这张卡',
+  hintAltDecision: 'Alt+Y 允许一次 · Alt+N 拒绝 · Esc 转交',
+  hintApprovalDiscard: 'y 允许一次 · n 拒绝 · x 本地丢弃（可能未生效）',
+  hintApproval: 'y 允许一次 · n 拒绝 · Esc 转交',
+  hintComposerBusy: '输入框有内容：Esc 转交，清空后可选',
+  hintQuestionDiscard: '1-9 选择 · Enter 提交 · x 本地丢弃（可能未生效）',
+  hintQuestion: '1-9 选择 · Enter 提交 · Esc 转交',
+  approvalTag: ' [\u6388\u6743] ',
+  confirmExecution: '\u786e\u8ba4\u6267\u884c\u6b64\u64cd\u4f5c\uff1f',
+  needConfirm: '\u9700\u8981\u786e\u8ba4',
+  questionTitle: '? \u9700\u8981\u786e\u8ba4',
+})
+
 const firstClean = candidates => {
   for (const candidate of candidates) {
     const cleaned = cleanInline(candidate)
@@ -68,7 +88,7 @@ export function createPendingLayer({
       : -1
     const shortSid = hasAgentId ? cleanInline(String(item.agentId).replace(/^session-/, '')).slice(0, 8) : ''
     if (paneIdx >= 0) {
-      return '\u7a97\u683c ' + (paneIdx + 1) + '/' + paneList.length + (shortSid ? ' \u00b7 ' + shortSid : '')
+      return LABELS.paneBadgePrefix + (paneIdx + 1) + '/' + paneList.length + (shortSid ? ' \u00b7 ' + shortSid : '')
     }
     return shortSid
   }
@@ -77,31 +97,31 @@ export function createPendingLayer({
   // that survived a reconnect, has to admit it instead of looking freshly arrived.
   const statusRows = item => {
     const rows = []
-    if (item.stale) rows.push('事件流已重连 · 这张卡可能已失效')
+    if (item.stale) rows.push(LABELS.statusReconnected)
     const failures = failureCountOf(item)
-    if (failures > 0) rows.push('提交失败 ' + failures + ' 次 · 可能未生效')
-    if (item.inFlight) rows.push('已发出 · 等待 Host 确认')
+    if (failures > 0) rows.push(LABELS.statusFailed(failures))
+    if (item.inFlight) rows.push(LABELS.statusSent)
     return rows
   }
 
   const approvalHint = (item, composerEmpty) => {
-    if (item.inFlight) return '提交中… 等待 Host 确认'
-    if (readerPanelOpen(ui)) return '面板打开中 · Esc 关闭面板后再处理这张卡'
+    if (item.inFlight) return LABELS.inFlightHint
+    if (readerPanelOpen(ui)) return LABELS.panelOpenHint
     if (!composerEmpty) {
-      return 'Alt+Y 允许一次 · Alt+N 拒绝 · Esc 转交'
+      return LABELS.hintAltDecision
     }
     return canDiscard(item)
-      ? 'y 允许一次 · n 拒绝 · x 本地丢弃（可能未生效）'
-      : 'y 允许一次 · n 拒绝 · Esc 转交'
+      ? LABELS.hintApprovalDiscard
+      : LABELS.hintApproval
   }
 
   const questionHint = (item, composerEmpty) => {
-    if (item.inFlight) return '提交中… 等待 Host 确认'
-    if (readerPanelOpen(ui)) return '面板打开中 · Esc 关闭面板后再处理这张卡'
-    if (!composerEmpty) return '输入框有内容：Esc 转交，清空后可选'
+    if (item.inFlight) return LABELS.inFlightHint
+    if (readerPanelOpen(ui)) return LABELS.panelOpenHint
+    if (!composerEmpty) return LABELS.hintComposerBusy
     return canDiscard(item)
-      ? '1-9 选择 · Enter 提交 · x 本地丢弃（可能未生效）'
-      : '1-9 选择 · Enter 提交 · Esc 转交'
+      ? LABELS.hintQuestionDiscard
+      : LABELS.hintQuestion
   }
 
   const lines = (ctx = {}) => {
@@ -123,9 +143,9 @@ export function createPendingLayer({
       const badge = [paneBadge, callId ? '#' + callId : ''].filter(Boolean).join(' \u00b7 ')
       const borderRole = isCriticalApproval(req) ? 'error' : 'warning'
       return renderCard({
-        title: S.approval + ' [\u6388\u6743] ' + toolName,
+        title: S.approval + LABELS.approvalTag + toolName,
         badge,
-        rows: [reason ? clipWithEllipsis(reason, 240) : '\u786e\u8ba4\u6267\u884c\u6b64\u64cd\u4f5c\uff1f', ...statusRows(item)],
+        rows: [reason ? clipWithEllipsis(reason, 240) : LABELS.confirmExecution, ...statusRows(item)],
         hint: approvalHint(item, composerEmpty),
         width,
         palette,
@@ -136,7 +156,7 @@ export function createPendingLayer({
     if (isQuestion(item.event) || Array.isArray(item.questions)) {
       const q = (Array.isArray(item.questions) ? item.questions[0] : null) ?? {}
       const options = Array.isArray(q.options) ? q.options : []
-      const prompt = clipWithEllipsis(cleanInline(q.question) || cleanInline(item.event) || '\u9700\u8981\u786e\u8ba4', 240)
+      const prompt = clipWithEllipsis(cleanInline(q.question) || cleanInline(item.event) || LABELS.needConfirm, 240)
       const accent = palette?.accent ?? ''
       const dim = palette?.dim ?? ''
       const reset = palette?.reset ?? ''
@@ -148,7 +168,7 @@ export function createPendingLayer({
         return '  ' + (idx + 1) + '. ' + mark + ' ' + label
       })
       return renderCard({
-        title: '? \u9700\u8981\u786e\u8ba4',
+        title: LABELS.questionTitle,
         badge: paneBadge,
         rows: [prompt, ...optRows, ...statusRows(item)],
         hint: questionHint(item, composerEmpty),

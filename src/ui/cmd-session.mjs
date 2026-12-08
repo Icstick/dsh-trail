@@ -98,6 +98,8 @@ const LABELS = Object.freeze({
   exportedOpen: ' (',
   exportedClose: 'B)',
   exportFailed: '导出失败：',
+  noFilesSplit: '当前视图不支持分屏文件浏览',
+  noGitSplit: '当前视图不支持分屏 Git 面板',
 })
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
@@ -482,7 +484,7 @@ export async function runSessionCommand(text, ctx) {
       if (typeof ctx.openFilesSplit === 'function') {
         ctx.openFilesSplit(subpath)
       } else {
-        notifyNote(ctx, '当前视图不支持分屏文件浏览', { level: 'warn' })
+        notifyNote(ctx, LABELS.noFilesSplit, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -490,7 +492,7 @@ export async function runSessionCommand(text, ctx) {
       if (typeof ctx.openGitSplit === 'function') {
         ctx.openGitSplit()
       } else {
-        notifyNote(ctx, '当前视图不支持分屏 Git 面板', { level: 'warn' })
+        notifyNote(ctx, LABELS.noGitSplit, { level: 'warn' })
       }
       redraw(); return true
     }
