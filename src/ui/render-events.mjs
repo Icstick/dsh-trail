@@ -20,6 +20,50 @@ import { artPackOf } from './art-pack.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from './background.mjs'
 import { extractEditDiffSummary, renderInlineEditDiff } from './diff.mjs'
 
+// User-facing wording for tool, process-group, job, subagent and approval event lines.
+const LABELS = Object.freeze({
+  // thinking block and the process-group header
+  collapsed: '收起',
+  linesSuffix: ' 行',
+  reasoning: ' 推理 \u00b7 ',
+  thinking: ' 思考中\u2026',
+  thinkingDone: ' 思考完成',
+  chainDone: '工具链已完成',
+  chainAwaiting: '等待工具授权',
+  chainRunning: '正在执行工具链',
+  chainFailed: '工具链执行异常',
+  // process-group step counters
+  stepsCount: n => '(' + n + ' 步)',
+  stepsFailed: (n, failed) => '(' + n + ' 步 \u00b7 ' + failed + ' 失败)',
+  partDone: ' 已完成',
+  partRunning: ' 进行中',
+  partApproval: ' 待审批',
+  partFailed: ' 失败',
+  // tool, job and subagent step rows
+  doneSuffix: ' 完成',
+  detached: '转后台',
+  detachedSuffix: ' \u00b7 转后台',
+  toolFallback: '工具',
+  // approval rows
+  requestAuth: '请求授权',
+  allowedOnce: '已允许（本次）',
+  rejected: '已拒绝',
+  donePrefix: '已',
+  handled: '已处理',
+  policyAsk: '审批策略：每次询问',
+  policyNever: '审批策略：从不询问',
+  // truncated result bodies
+  hiddenLines: n => '\u2026 ' + n + ' 行未显示',
+  // jobs, subagents, retries, compaction and command echoes
+  agentPrefix: '子代理 ',
+  subagentEnd: '子代理结束',
+  retryCount: (n, max) => '第 ' + n + '/' + max + ' 次',
+  retryCountOnce: n => '第 ' + n + ' 次',
+  retry: '接口重试',
+  contextCompacted: '上下文已自动压缩',
+  commandFallback: '命令',
+})
+
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 
 const styleStr = (pal, role, text) => {
@@ -324,13 +368,13 @@ export function renderThinkingBlock({
 
   if (s === 1) {
     const rail = styleStr(pal, 'border', RAIL) || RAIL
-    const countLabel = lineCount > 1 ? ' (' + (expanded ? '收起' : lineCount + ' 行') + ')' : ''
+    const countLabel = lineCount > 1 ? ' (' + (expanded ? LABELS.collapsed : lineCount + LABELS.linesSuffix) + ')' : ''
     const right = dur ? mutedStyle(pal, dur) : ''
     const rightBudget = right ? visibleWidth(right) + 2 : 0
     const prefixPlainW = 13 // "  ▏ ✦︎ 推理 · "
     const summaryBudget = Math.max(8, safeWidth - prefixPlainW - visibleWidth(countLabel) - rightBudget)
     const clippedSummary = clipFlat(summary, summaryBudget)
-    const left = '  ' + rail + ' ' + styleStr(pal, 'reasoning', S.reasoning + ' 推理 \u00b7 ' + clippedSummary + countLabel)
+    const left = '  ' + rail + ' ' + styleStr(pal, 'reasoning', S.reasoning + LABELS.reasoning + clippedSummary + countLabel)
     out.push(formatRightAlignedRow(left, right, safeWidth))
     if (expanded) {
       const bodyPrefix = '  ' + rail + '   '
@@ -361,8 +405,8 @@ export function renderThinkingBlock({
   // Style 2 (tree, default)
   const caret = expanded ? CARET_OPEN : CARET_CLOSED
   const statusText = streaming
-    ? (spinChar + ' ' + S.reasoning + ' 思考中\u2026')
-    : (S.reasoning + ' 思考完成')
+    ? (spinChar + ' ' + S.reasoning + LABELS.thinking)
+    : (S.reasoning + LABELS.thinkingDone)
   const statusRole = streaming
     ? 'accent'
     : (pal.codeHeader ? 'codeHeader' : (pal.info ? 'info' : 'reasoning'))
@@ -373,7 +417,7 @@ export function renderThinkingBlock({
     + styleStr(pal, statusRole, statusText)
     + styleStr(pal, sepRole, ' \u00b7 ')
     + styleStr(pal, 'reasoning', summary)
-  const rightText = (dur ? dur + ' \u00b7 ' : '') + lineCount + ' 行'
+  const rightText = (dur ? dur + ' \u00b7 ' : '') + lineCount + LABELS.linesSuffix
   const right = mutedStyle(pal, rightText)
   out.push(formatRightAlignedRow(left, right, safeWidth))
   if (expanded) {
@@ -457,35 +501,35 @@ export function renderProcessGroup(group, ctx = {}) {
 
   let headIcon = CHECK
   let headCol = 'success'
-  let headTitle = '工具链已完成'
+  let headTitle = LABELS.chainDone
   if (approvalCount > 0) {
     headIcon = S.approval
     headCol = 'warning'
-    headTitle = '等待工具授权'
+    headTitle = LABELS.chainAwaiting
   } else if (runningCount > 0) {
     headIcon = spinChar
     headCol = 'accent'
-    headTitle = '正在执行工具链'
+    headTitle = LABELS.chainRunning
   } else if (errorCount > 0) {
     headIcon = S.error
     headCol = 'error'
-    headTitle = '工具链执行异常'
+    headTitle = LABELS.chainFailed
   }
 
   let countLabel
   if (collapsed) {
     countLabel = errorCount > 0
-      ? '(' + visibleSteps.length + ' 步 \u00b7 ' + errorCount + ' 失败)'
-      : '(' + visibleSteps.length + ' 步)'
+      ? LABELS.stepsFailed(visibleSteps.length, errorCount)
+      : LABELS.stepsCount(visibleSteps.length)
   } else if (runningCount > 0 || approvalCount > 0 || errorCount > 0) {
     const parts = []
-    if (doneCount > 0) parts.push(doneCount + ' 已完成')
-    if (runningCount > 0) parts.push(runningCount + ' 进行中')
-    if (approvalCount > 0) parts.push(approvalCount + ' 待审批')
-    if (errorCount > 0) parts.push(errorCount + ' 失败')
+    if (doneCount > 0) parts.push(doneCount + LABELS.partDone)
+    if (runningCount > 0) parts.push(runningCount + LABELS.partRunning)
+    if (approvalCount > 0) parts.push(approvalCount + LABELS.partApproval)
+    if (errorCount > 0) parts.push(errorCount + LABELS.partFailed)
     countLabel = '(' + parts.join(' \u00b7 ') + ')'
   } else {
-    countLabel = '(' + visibleSteps.length + ' 步)'
+    countLabel = LABELS.stepsCount(visibleSteps.length)
   }
 
   const caret = collapsed ? CARET_CLOSED : CARET_OPEN
@@ -547,23 +591,23 @@ export function renderProcessGroup(group, ctx = {}) {
       verb = 'ptc'
       verbCol = 'accent'
       const baseTarget = step.target || cleanInline(step.name, 'tool')
-      target = step.status === 'detached' ? (baseTarget + ' \u00b7 转后台') : baseTarget
+      target = step.status === 'detached' ? (baseTarget + LABELS.detachedSuffix) : baseTarget
     } else if (step.kind === 'job') {
       verb = 'job'
       verbCol = 'job'
       const baseTarget = cleanInline(step.kindName, 'job')
-        + (step.status === 'done' && !step.label ? ' 完成' : '')
+        + (step.status === 'done' && !step.label ? LABELS.doneSuffix : '')
         + (step.label ? ' \u00b7 ' + step.label : '')
-      target = step.status === 'detached' ? (baseTarget + ' \u00b7 转后台') : baseTarget
+      target = step.status === 'detached' ? (baseTarget + LABELS.detachedSuffix) : baseTarget
     } else if (step.kind === 'subagent') {
       verb = 'subagent'
       verbCol = 'accent'
-      target = cleanInline(step.name, 'subagent') + (step.status === 'done' ? ' 完成' : '')
+      target = cleanInline(step.name, 'subagent') + (step.status === 'done' ? LABELS.doneSuffix : '')
     } else if (step.kind === 'approval') {
       verb = 'approval'
       verbCol = 'warning'
-      const toolLabel = cleanInline(step.toolName, '工具')
-      const stText = step.status === 'approval' ? '请求授权' : (step.outcomeLabel || '已处理')
+      const toolLabel = cleanInline(step.toolName, LABELS.toolFallback)
+      const stText = step.status === 'approval' ? LABELS.requestAuth : (step.outcomeLabel || LABELS.handled)
       target = toolLabel + ' ' + stText
     }
 
@@ -595,7 +639,7 @@ export function renderProcessGroup(group, ctx = {}) {
         const cVerb = conciseToolAction(child.name)
         const cBaseTarget = child.target ?? ''
         const cTarget = child.detached
-          ? (cBaseTarget ? cBaseTarget + ' \u00b7 转后台' : '转后台')
+          ? (cBaseTarget ? cBaseTarget + LABELS.detachedSuffix : LABELS.detached)
           : cBaseTarget
         const cRow = contPrefix
           + (styleStr(pal, 'border', cBranch) || cBranch)
@@ -641,7 +685,7 @@ export function renderProcessGroup(group, ctx = {}) {
         const shown = all.slice(0, 40)
         for (const rl of shown) pushWrappedWithPrefix(lines, contPrefix, rl, safeWidth, pal, resCol)
         if (all.length > shown.length) {
-          const restNotice = contPrefix + styleStr(pal, resCol, '\u2026 ' + (all.length - shown.length) + ' 行未显示')
+          const restNotice = contPrefix + styleStr(pal, resCol, LABELS.hiddenLines(all.length - shown.length))
           lines.push(visibleWidth(restNotice) <= safeWidth ? restNotice : clipTo(restNotice, safeWidth, { ellipsis: '\u2026' }))
         }
       }
@@ -839,7 +883,7 @@ export function renderEvent(event, ctx) {
 
     case 'approval/asked': {
       const data = event.data ?? {}
-      const tool = cleanInline(data.toolName ?? data.tool, '工具')
+      const tool = cleanInline(data.toolName ?? data.tool, LABELS.toolFallback)
       if (data.id && approvalTools) approvalTools.set(data.id, tool)
       const appMode = level('approval')
       if (appMode === 'hidden') break
@@ -849,8 +893,8 @@ export function renderEvent(event, ctx) {
       const settled = Boolean(decided)
       const isRejected = outcome === 'rejected'
       const label = !settled
-        ? '请求授权'
-        : (outcome === 'allowed-once' ? '已允许（本次）' : isRejected ? '已拒绝' : outcome ? '已' + outcome : '已处理')
+        ? LABELS.requestAuth
+        : (outcome === 'allowed-once' ? LABELS.allowedOnce : isRejected ? LABELS.rejected : outcome ? LABELS.donePrefix + outcome : LABELS.handled)
       const durMs = settled ? safeElapsedMs(event.time, decided.time, null) : safeElapsedMs(event.time, null, now)
       const dur = isFiniteNumber(durMs) ? formatDuration(durMs) : ''
 
@@ -889,8 +933,8 @@ export function renderEvent(event, ctx) {
       const outcome = cleanInline(data.outcome)
       const tool = data.id && approvalTools ? approvalTools.get(data.id) : null
       const label = outcome === 'allowed-once'
-        ? '已允许（本次）'
-        : outcome === 'rejected' ? '已拒绝' : outcome ? '已' + outcome : '已处理'
+        ? LABELS.allowedOnce
+        : outcome === 'rejected' ? LABELS.rejected : outcome ? LABELS.donePrefix + outcome : LABELS.handled
       const isRejected = outcome === 'rejected'
       const icon = isRejected ? S.error : CHECK
       const role = isRejected ? 'error' : 'success'
@@ -911,7 +955,7 @@ export function renderEvent(event, ctx) {
       if (level('approval') === 'hidden') break
       const policy = cleanInline(event.data?.policy)
       if (policy !== 'ask' && policy !== 'never') break
-      const msg = policy === 'ask' ? '审批策略：每次询问' : '审批策略：从不询问'
+      const msg = policy === 'ask' ? LABELS.policyAsk : LABELS.policyNever
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, S.approval, 'dim', msg, 'dim', '')
       } else if (style === 3) {
@@ -989,7 +1033,7 @@ export function renderEvent(event, ctx) {
             for (const rl of all.slice(0, 40)) pushWrappedWithPrefix(resOut, bodyPrefix, rl, safeWidth, pal, resCol)
             for (const l of resOut) push(l, null)
             if (all.length > 40) {
-              push(clipTo(bodyPrefix + styleStr(pal, resCol, '\u2026 ' + (all.length - 40) + ' 行未显示'), safeWidth, { ellipsis: '\u2026' }), null)
+              push(clipTo(bodyPrefix + styleStr(pal, resCol, LABELS.hiddenLines(all.length - 40)), safeWidth, { ellipsis: '\u2026' }), null)
             }
           }
         }
@@ -1026,7 +1070,7 @@ export function renderEvent(event, ctx) {
             for (const rl of all.slice(0, 40)) pushWrappedWithPrefix(resOut, bodyPrefix, rl, safeWidth, pal, resCol)
             for (const l of resOut) push(l, null)
             if (all.length > 40) {
-              push(clipTo(bodyPrefix + styleStr(pal, resCol, '\u2026 ' + (all.length - 40) + ' 行未显示'), safeWidth, { ellipsis: '\u2026' }), null)
+              push(clipTo(bodyPrefix + styleStr(pal, resCol, LABELS.hiddenLines(all.length - 40)), safeWidth, { ellipsis: '\u2026' }), null)
             }
           }
         }
@@ -1088,7 +1132,7 @@ export function renderEvent(event, ctx) {
           for (const rl of all.slice(0, 40)) pushWrappedWithPrefix(resOut, '  ' + rail + '   ', rl, safeWidth, pal, resCol)
           for (const l of resOut) push(l, null)
           if (all.length > 40) {
-            push(clipTo('  ' + rail + '   ' + styleStr(pal, resCol, '\u2026 ' + (all.length - 40) + ' 行未显示'), safeWidth, { ellipsis: '\u2026' }), null)
+            push(clipTo('  ' + rail + '   ' + styleStr(pal, resCol, LABELS.hiddenLines(all.length - 40)), safeWidth, { ellipsis: '\u2026' }), null)
           }
         }
       } else if (style === 3) {
@@ -1101,7 +1145,7 @@ export function renderEvent(event, ctx) {
           for (const rl of all.slice(0, 40)) pushWrappedWithPrefix(resOut, '  ' + padTo('', 9) + ' ', rl, safeWidth, pal, resCol)
           for (const l of resOut) push(l, null)
           if (all.length > 40) {
-            push(clipTo('  ' + padTo('', 9) + ' ' + styleStr(pal, resCol, '\u2026 ' + (all.length - 40) + ' 行未显示'), safeWidth, { ellipsis: '\u2026' }), null)
+            push(clipTo('  ' + padTo('', 9) + ' ' + styleStr(pal, resCol, LABELS.hiddenLines(all.length - 40)), safeWidth, { ellipsis: '\u2026' }), null)
           }
         }
       } else {
@@ -1113,7 +1157,7 @@ export function renderEvent(event, ctx) {
           for (const rl of all.slice(0, 40)) pushWrappedWithPrefix(resOut, '    ', rl, safeWidth, pal, resCol)
           for (const l of resOut) push(l, null)
           if (all.length > 40) {
-            push(clipTo('    ' + styleStr(pal, resCol, '\u2026 ' + (all.length - 40) + ' 行未显示'), safeWidth, { ellipsis: '\u2026' }), null)
+            push(clipTo('    ' + styleStr(pal, resCol, LABELS.hiddenLines(all.length - 40)), safeWidth, { ellipsis: '\u2026' }), null)
           }
         }
       }
@@ -1160,7 +1204,7 @@ export function renderEvent(event, ctx) {
         ? safeElapsedMs(event.time, pairedEnd.time, null)
         : safeElapsedMs(event.time, null, now)
       const dur = isFiniteNumber(durMs) ? formatDuration(durMs) : ''
-      const body = kind + (settled && !label ? ' 完成' : '') + (label ? ' \u00b7 ' + label : '')
+      const body = kind + (settled && !label ? LABELS.doneSuffix : '') + (label ? ' \u00b7 ' + label : '')
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, 'job ' + body, 'job', dur)
@@ -1180,7 +1224,7 @@ export function renderEvent(event, ctx) {
       const isErr = Boolean(event.data?.isError || event.data?.failed)
       const icon = isErr ? S.error : CHECK
       const role = isErr ? 'error' : 'success'
-      const body = kind + ' 完成' + (label ? ' \u00b7 ' + label : '')
+      const body = kind + LABELS.doneSuffix + (label ? ' \u00b7 ' + label : '')
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, 'job ' + body, 'job', '')
@@ -1239,14 +1283,14 @@ export function renderEvent(event, ctx) {
         ? safeElapsedMs(event.time, pairedEnd.time, null)
         : safeElapsedMs(event.time, null, now)
       const dur = isFiniteNumber(durMs) ? formatDuration(durMs) : ''
-      const body = name + (settled ? ' 完成' : '') + (task ? ' \u00b7 ' + task : '')
+      const body = name + (settled ? LABELS.doneSuffix : '') + (task ? ' \u00b7 ' + task : '')
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, 'agent ' + body, 'dim', dur)
       } else if (style === 3) {
         renderStyle3Row(push, pal, cap, safeWidth, 'AGENT ' + icon, settled && isErr ? 'error' : 'accent', styleStr(pal, 'dim', body), dur)
       } else {
-        const row = '  ' + styleStr(pal, role, icon) + ' ' + styleStr(pal, 'dim', '子代理 ' + body)
+        const row = '  ' + styleStr(pal, role, icon) + ' ' + styleStr(pal, 'dim', LABELS.agentPrefix + body)
         push(formatRightAlignedRow(row, dur ? mutedStyle(pal, dur) : '', safeWidth), null)
       }
       break
@@ -1259,7 +1303,7 @@ export function renderEvent(event, ctx) {
       const isErr = Boolean(event.data?.isError)
       const icon = isErr ? S.error : CHECK
       const role = isErr ? 'error' : 'success'
-      const body = (name ? name + ' ' : '') + '子代理结束'
+      const body = (name ? name + ' ' : '') + LABELS.subagentEnd
 
       if (style === 1) {
         renderStyle1Row(push, pal, safeWidth, icon, role, body, 'dim', '')
@@ -1278,20 +1322,20 @@ export function renderEvent(event, ctx) {
       const attempt = data.attempt ?? data.retryCount ?? data.count ?? data.n
       const maxAttempts = data.maxAttempts ?? data.maxRetries ?? data.limit ?? data.total
       const countText = isFiniteNumber(attempt) && isFiniteNumber(maxAttempts)
-        ? ('第 ' + attempt + '/' + maxAttempts + ' 次')
-        : (isFiniteNumber(attempt) ? ('第 ' + attempt + ' 次') : '')
+        ? LABELS.retryCount(attempt, maxAttempts)
+        : (isFiniteNumber(attempt) ? LABELS.retryCountOnce(attempt) : '')
       const suffix = countText ? (' \u00b7 ' + countText) : ''
       const ms = pairedStart ? safeElapsedMs(pairedStart.time, event.time, null) : null
       const dur = isFiniteNumber(ms) ? formatDuration(ms) : ''
 
       if (style === 1) {
-        const label = styleStr(pal, 'warning', '接口重试') + (suffix ? mutedStyle(pal, suffix) : '')
+        const label = styleStr(pal, 'warning', LABELS.retry) + (suffix ? mutedStyle(pal, suffix) : '')
         renderStyle1Row(push, pal, safeWidth, '\u21bb', 'warning', label, null, dur)
       } else if (style === 3) {
-        const body = styleStr(pal, 'warning', '接口重试') + (suffix ? mutedStyle(pal, suffix) : '')
+        const body = styleStr(pal, 'warning', LABELS.retry) + (suffix ? mutedStyle(pal, suffix) : '')
         renderStyle3Row(push, pal, cap, safeWidth, 'RETRY', 'warning', body, dur)
       } else {
-        const row = '  ' + styleStr(pal, 'warning', '\u21bb 接口重试') + (suffix ? mutedStyle(pal, suffix) : '')
+        const row = '  ' + styleStr(pal, 'warning', '\u21bb ' + LABELS.retry) + (suffix ? mutedStyle(pal, suffix) : '')
         push(formatRightAlignedRow(row, dur ? mutedStyle(pal, dur) : '', safeWidth), null)
       }
       break
@@ -1308,11 +1352,11 @@ export function renderEvent(event, ctx) {
       const dur = isFiniteNumber(ms) ? formatDuration(ms) : ''
 
       if (style === 1) {
-        renderStyle1Row(push, pal, safeWidth, S.reasoning, 'accent', '上下文已自动压缩', 'reasoning', dur)
+        renderStyle1Row(push, pal, safeWidth, S.reasoning, 'accent', LABELS.contextCompacted, 'reasoning', dur)
       } else if (style === 3) {
-        renderStyle3Row(push, pal, cap, safeWidth, 'COMPACT', 'accent', styleStr(pal, 'reasoning', '上下文已自动压缩'), dur)
+        renderStyle3Row(push, pal, cap, safeWidth, 'COMPACT', 'accent', styleStr(pal, 'reasoning', LABELS.contextCompacted), dur)
       } else {
-        const row = '  ' + styleStr(pal, 'accent', S.reasoning) + ' ' + styleStr(pal, 'reasoning', '上下文已自动压缩')
+        const row = '  ' + styleStr(pal, 'accent', S.reasoning) + ' ' + styleStr(pal, 'reasoning', LABELS.contextCompacted)
         push(formatRightAlignedRow(row, dur ? mutedStyle(pal, dur) : '', safeWidth), null)
       }
 
@@ -1355,7 +1399,7 @@ export function renderEvent(event, ctx) {
 
       const rawName = cleanInline(data.name ?? data.command ?? pairedStart?.data?.name ?? pairedStart?.data?.command ?? '', '')
       const cmdName = rawName.replace(/^\/+/u, '')
-      const cmdPart = cmdName ? ('/' + cmdName) : '命令'
+      const cmdPart = cmdName ? ('/' + cmdName) : LABELS.commandFallback
       const summary = firstLine(cleanOut)
       const ms = pairedStart ? safeElapsedMs(pairedStart.time, event.time, null) : null
       const dur = isFiniteNumber(ms) ? formatDuration(ms) : ''
