@@ -47,6 +47,12 @@
 | ~~**R8**~~ | ~~`assert.ok(res.stats.durationMs >= 0)` 恒真~~ | 2026-12-06 已修：三处换成有区分力的上界（取消路径 `< 1000`、正常回合 `< 120_000`、40ms 超时 `< 1000`） |
 | **R9** | 界面文案 1277 条散在 52 个文件 | 无 i18n 层。判据：先做「清单化」——收进一张常量表、把宽度从文案里剥出来，抽完渲染测试照旧绿；加语言是之后的事 |
 
+> **R9 进展（2026-12-08）**：在 v0.5.5 之前的线上做了一轮，31 个模块收进模块级 `LABELS`（散落中文字面量 1,314 → 306）。合到 v0.5.5 时，`home-menu` / `render-events` / `view` 三个已被拆成 `home-pages` / `home-render` / `render-process-group` / `render-tools` / `view-cache` / `view-folding` / `view-grouping`，那部分按新结构重做。
+>
+> 当前基线（v0.5.5 结构，全量 1200/1200）：表内 646 条，表外散落 683 处。大头是拆出来的新文件——`cli/home-pages` 170、`ui/commands` 92、`cli/doctor` 91、`ui/cmd-view` 49（键位表 + 选项表）、`ui/file-browser` 39、`ui/git-panel` 34、`ui/render-process-group` 27、`cli/home-render` 20，另有 `pending-layer`、`view-cache` 等零散。
+>
+> 边界（这轮定下来的，对旧结构已执行）：只搬人看的界面文案；正则、用作比较的字符串、协议标记、代码示例不动；符号与布局留在原地；已经有表的模块不再套一层；多插值长句用函数形式而不是拆碎片。据此 `doctor` 91、`commands` 92 等判定不搬。
+
 ### F 不做
 
 - 换框架（Ink / OpenTUI / Ratatui）：OpenTUI 要 Bun + Zig 原生插件，与 SEA 单二进制冲突；Ink 把 2.9 MB 源码依赖带进现在 960 KB 的单文件；Ratatui 等于重写。
