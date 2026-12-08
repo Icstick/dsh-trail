@@ -40,7 +40,7 @@
 | # | 项 | 现状与判据 |
 |---|---|---|
 | ~~**R3**~~ | ~~`.nsi` 的语法未在本机验过~~ | 2026-12-06 已验：本机装 NSIS 3.13，`makensis` 编译 `deploy/windows/dsh-trail.nsi` exit 0。同一轮修掉了它的 PATH 写入缺陷（HKCU 根 vs `Environment` 子键、System 插件寄存器大小写），见 `plan/plan.md` P0-1 |
-| **R4** | `install.ps1` 的动态测试在 ubuntu 上 skip | PATH 保型的运行时行为只在 Windows 开发机上验过。判据：给 ubuntu 补一条不碰注册表的纯函数用例，或明确标注平台限制 |
+| ~~**R4**~~ | ~~`install.ps1` 的动态测试在 ubuntu 上 skip~~ | 2026-12-08 已收口，选的是**补不碰注册表的纯函数用例**这条路（不是标注平台限制）。三处 `t.skip` 换成解释器查找：Windows 优先 Windows PowerShell 5.1、没有就退到 `pwsh`，非 Windows 一律 `pwsh`，两种都查不到才 skip 并写明理由。`test/prod-dist.test.mjs` 的 PATH 探测与 `test/install-checksum.test.mjs` 的两条校验和用例因此在 ubuntu / macos 上真跑。`Microsoft.Win32.RegistryValueKind` 并非 Windows 专属（随 .NET 运行时在 `Microsoft.Win32.Registry.dll` 里各平台都发，Linux pwsh 7.7 实测可取），所以「写回哪种注册表类型」那半条也一并落到 Linux 上。全量 1200/1200 |
 | ~~**R5**~~ | ~~`release.yml` 的 Actions 未锁 SHA~~ | 2026-12-06 已完成：`26e1967` / `086c2c2` 把全部 17 处 Action 锁到 commit SHA，并加 `persist-credentials: false` |
 | ~~**R6**~~ | ~~安装脚本不校验 `SHA256SUMS.txt`~~ | 2026-12-06 已做：两个脚本解压前比对，失败 `exit 1` 且不留半装目录；缺校验文件默认硬失败，`--allow-unverified` 显式绕过 |
 | ~~**R7**~~ | ~~净化器只有一档~~ | 2026-12-07 已收口：`transport` / `display` / `archive` 三档建在 `src/render/sanitize.mjs`，导出 Markdown、`/copy`、`/copy code`、`dsh-trail copy` 全部走 `archive`，锚点在 `test/sanitize-tiers.test.mjs`。候选项 6 的第三项（统一 `titleOf` / `rawTextOf`）仍未做 |

@@ -72,7 +72,7 @@ flowchart TD
 | 编号 | 原 [docs/backlog.md](../docs/backlog.md) 状态 | 代码实测结论 |
 |---|---|---|
 | **R3**（`.nsi` 语法未本机验） | 未关闭 | **升级为 `P0-1` 运行期 Bug**：`deploy/windows/dsh-trail.nsi:73-97` 虽能过 `makensis`，但运行时查错注册表键且传错寄存器大小写，导致 Windows 安装器**完全无法写入 PATH** |
-| **R4**（`install.ps1` ubuntu skip） | 未关闭 | 仍开放：`test/prod-dist.test.mjs:770`、`test/install-checksum.test.mjs:226,305` 在非 `win32` 上 `t.skip` |
+| **R4**（`install.ps1` ubuntu skip） | 未关闭 | **已实际完成**（2026-12-08）：三处 `t.skip` 换成解释器查找，非 Windows 走 `pwsh`，PATH 探测与两条校验和用例在 ubuntu / macos 上真跑；`RegistryValueKind` 随 .NET 运行时各平台可用（Linux pwsh 实测），写回类型那半条一并覆盖。只有两种解释器都缺的机器才 skip，且写明理由 |
 | **R5**（Actions 未锁 SHA） | 文档未划掉 | **已实际完成**（提交 `26e1967` / `086c2c2` 已锁定全部 17 处 Action SHA 并加 `persist-credentials: false`），需同步划掉 |
 | **R7**（净化器单档毁掉 Tab） | 未关闭 | 仍开放：`src/render/sanitize.mjs:158-161` 无条件将 `\t` 转空格，破坏导出与 `/copy` 中的 Makefile/Go/TSV（见候选项 6） |
 | **R8**（`durationMs >= 0` 恒真） | 未关闭 | 仍开放且实际存在 **3 处**：`test/api.test.mjs:654`、`test/e2e/tier1-sdk.test.mjs:198`、`test/e2e/tier2-sdk.test.mjs:157` |

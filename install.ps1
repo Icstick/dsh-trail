@@ -74,8 +74,10 @@ function Get-Target {
 # (DoNotExpandEnvironmentNames) and write it back with its original value type.
 #
 # Split-PathList, Join-PathList, Test-PathEntry, Remove-PathEntry and
-# Resolve-UserPathKind are pure string/type logic; test/prod-dist.test.mjs
-# exercises exactly those, without going near a real registry.
+# Resolve-UserPathKind are pure string and enum logic; test/prod-dist.test.mjs
+# lifts exactly those out of this file and calls them without going near a real
+# registry - under Windows PowerShell on Windows, under pwsh everywhere else -
+# so the rule is checked on every CI shard, not only the Windows one.
 
 function Split-PathList {
   param([string] $Raw)

@@ -16,7 +16,27 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const INSTALL_SH = path.join(ROOT, 'install.sh')
 const INSTALL_PS1 = path.join(ROOT, 'install.ps1')
-const PS1 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+// install.ps1 ships for Windows PowerShell 5.1, so on Windows that is the
+// interpreter used here. Nothing these tests drive is Windows-specific: the
+// parsers are lifted out and called with plain strings and plain files, and the
+// one test that runs the install body stubs the downloader out. pwsh 7 answers
+// the same, so the shards without Windows PowerShell run these too instead of
+// skipping install.ps1 outright.
+const PS_CANDIDATES = process.platform === 'win32'
+  ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), 'pwsh.exe', 'pwsh']
+  : ['pwsh']
+
+function findPowershell() {
+  for (const exe of PS_CANDIDATES) {
+    const probe = spawnSync(exe, ['-NoProfile', '-Command', "'ok'"], { encoding: 'utf8', timeout: 20000 })
+    if (probe.status === 0 && String(probe.stdout).trim() === 'ok') return exe
+  }
+  return null
+}
+
+// -ExecutionPolicy is Windows PowerShell's; pwsh does not take it.
+const powershellArgs = (exe, args) => ['-NoProfile', ...(/powershell\.exe$/iu.test(exe) ? ['-ExecutionPolicy', 'Bypass'] : []), ...args]
+
 const SH_CANDIDATES = process.platform === 'win32'
   ? ['C:\\Program Files\\Git\\bin\\sh.exe', 'C:\\Program Files\\Git\\usr\\bin\\sh.exe', 'sh']
   : ['sh', '/bin/sh']
@@ -224,8 +244,9 @@ test('install.sh refuses a release with no SHA256SUMS.txt unless --allow-unverif
 })
 
 test('install.ps1 Resolve-SumsHash reads a hit, a miss, a missing file, and a malformed one apart', t => {
-  if (process.platform !== 'win32') {
-    t.skip('install.ps1 runs under Windows PowerShell 5.1')
+  const ps = findPowershell()
+  if (!ps) {
+    t.skip('no PowerShell on this machine (neither Windows PowerShell 5.1 nor pwsh)')
     return
   }
   withTmp(dir => {
@@ -266,7 +287,7 @@ test('install.ps1 Resolve-SumsHash reads a hit, a miss, a missing file, and a ma
     ].join('\n')
     const driverPath = path.join(dir, 'probe.ps1')
     fs.writeFileSync(driverPath, driver)
-    const res = spawnSync(PS1, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', driverPath], {
+    const res = spawnSync(ps, powershellArgs(ps, ['-File', driverPath]), {
       encoding: 'utf8',
       timeout: 120000,
       // Runs from inside the throwaway directory: a shell started without the
@@ -303,8 +324,9 @@ test('install.ps1 Resolve-SumsHash reads a hit, a miss, a missing file, and a ma
 })
 
 test('install.ps1 stops on a checksum mismatch without creating the install directory', t => {
-  if (process.platform !== 'win32') {
-    t.skip('install.ps1 runs under Windows PowerShell 5.1')
+  const ps = findPowershell()
+  if (!ps) {
+    t.skip('no PowerShell on this machine (neither Windows PowerShell 5.1 nor pwsh)')
     return
   }
   withTmp(dir => {
@@ -345,7 +367,7 @@ test('install.ps1 stops on a checksum mismatch without creating the install dire
 
     const run = (sumsState, allow = false) => {
       const appDir = path.join(dir, 'app-' + sumsState + (allow ? '-optin' : ''))
-      const res = spawnSync(PS1, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', driverPath], {
+      const res = spawnSync(ps, powershellArgs(ps, ['-File', driverPath]), {
         encoding: 'utf8',
         timeout: 120000,
         cwd: dir,

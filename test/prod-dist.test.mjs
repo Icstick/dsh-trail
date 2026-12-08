@@ -700,6 +700,14 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
 // the source of both installers, the second on install.ps1's pure string/type
 // helpers - pulled out of the script's AST and evaluated, so the download-and-
 // install body never runs and no registry key is ever opened.
+//
+// The second one used to skip anywhere but Windows, so ubuntu and macos ran
+// install.ps1 exactly zero times. Nothing it touches is Windows-only: four of the
+// five helpers are string logic, the fifth only compares registry enum values, and
+// Microsoft.Win32.RegistryValueKind ships in Microsoft.Win32.Registry.dll with the
+// .NET runtime on every platform - it is the registry itself, not the type, that
+// Windows owns. So the probe runs under pwsh 7 wherever Windows PowerShell 5.1 is
+// not there to be used.
 test('installers write HKCU\\Environment\\Path back with the registry type it already has', () => {
   const psRaw = fs.readFileSync(path.join(ROOT, 'install.ps1'), 'utf8')
   assert.equal(psRaw.includes('\r\n'), false, 'install.ps1 must use LF line endings')
@@ -746,6 +754,39 @@ test('installers write HKCU\\Environment\\Path back with the registry type it al
   })
 })
 
+// install.ps1 ships for Windows PowerShell 5.1, so on Windows that is the
+// interpreter the probe is given. What it calls is string and enum logic only -
+// split a ';' list, join it back, compare entries with a trailing backslash
+// trimmed, pick the registry value type a PATH may be written back with - so
+// pwsh 7 answers the same, and shards without Windows PowerShell run this probe
+// instead of skipping it.
+const PS_CANDIDATES = process.platform === 'win32'
+  ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), 'pwsh.exe', 'pwsh']
+  : ['pwsh']
+
+function findPowershell() {
+  for (const exe of PS_CANDIDATES) {
+    const probe = spawnSync(exe, ['-NoProfile', '-Command', "'ok'"], { encoding: 'utf8', timeout: 20000 })
+    if (probe.status === 0 && String(probe.stdout).trim() === 'ok') return exe
+  }
+  return null
+}
+
+const isWindowsPowershell = exe => /powershell\.exe$/iu.test(exe)
+
+// -ExecutionPolicy is Windows PowerShell's; pwsh does not take it.
+const powershellArgs = (exe, args) => ['-NoProfile', ...(isWindowsPowershell(exe) ? ['-ExecutionPolicy', 'Bypass'] : []), ...args]
+
+// -ExecutionPolicy Bypass only outranks the LocalMachine scope; a MachinePolicy or
+// UserPolicy outranking it would make the probe fail for a reason that is not ours.
+function executionPolicyOutranksBypass(exe) {
+  if (!isWindowsPowershell(exe)) return false
+  const policy = spawnSync(exe, ['-NoProfile', '-Command',
+    '(Get-ExecutionPolicy -List | Where-Object { $_.Scope -in @("MachinePolicy","UserPolicy") -and $_.ExecutionPolicy -ne "Undefined" }).Count',
+  ], { encoding: 'utf8', timeout: 10000 })
+  return Number(String(policy.stdout ?? '').trim() || 0) > 0
+}
+
 const PATH_DRIVER = [
   "$ErrorActionPreference = 'Stop'",
   "$errs = $null",
@@ -777,56 +818,55 @@ const PATH_DRIVER = [
 ]
   .join('\n')
 
+// Writes the probe into a throwaway directory, runs it with whatever interpreter
+// this platform has, and returns the JSON it printed last.
+function runPathProbe(exe, driver) {
+  const tmpRoot = fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-path-kind-'))
+  try {
+    const driverPath = path.join(tmpRoot, 'probe.ps1')
+    fs.writeFileSync(driverPath, driver)
+    const res = spawnSync(exe, powershellArgs(exe, ['-File', driverPath]), {
+      encoding: 'utf8',
+      env: { ...process.env, INSTALL_PS1: path.join(ROOT, 'install.ps1') },
+      timeout: 60000,
+    })
+    assert.equal(res.status, 0, res.stderr)
+    return JSON.parse(String(res.stdout).trim().split('\n').pop())
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+}
 
 test('install.ps1 PATH helpers keep %VAR% entries verbatim and never re-type the value', t => {
-  if (process.platform !== 'win32') {
-    t.skip('the helpers run under Windows PowerShell 5.1')
+  const psExe = findPowershell()
+  if (!psExe) {
+    t.skip('no PowerShell on this machine (neither Windows PowerShell 5.1 nor pwsh)')
     return
   }
-  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  // -ExecutionPolicy Bypass only outranks the LocalMachine scope; a domain
-  // policy outranking it would make this fail for a reason that is not ours.
-  const policy = spawnSync(psExe, ['-NoProfile', '-Command',
-    '(Get-ExecutionPolicy -List | Where-Object { $_.Scope -in @("MachinePolicy","UserPolicy") -and $_.ExecutionPolicy -ne "Undefined" }).Count',
-  ], { encoding: 'utf8', timeout: 10000 })
-  if (Number(String(policy.stdout ?? '').trim() || 0) > 0) {
+  if (executionPolicyOutranksBypass(psExe)) {
     t.skip('a MachinePolicy/UserPolicy execution policy outranks -ExecutionPolicy Bypass')
     return
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(ROOT, 'test', '.tmp-path-kind-'))
-  try {
-    const driverPath = path.join(tmpRoot, 'probe.ps1')
-    fs.writeFileSync(driverPath, PATH_DRIVER)
-    const res = spawnSync(psExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', driverPath], {
-      encoding: 'utf8',
-      env: { ...process.env, INSTALL_PS1: path.join(ROOT, 'install.ps1') },
-      timeout: 30000,
-    })
-    assert.equal(res.status, 0, res.stderr)
-    const out = JSON.parse(res.stdout.trim().split('\n').pop())
-
-    for (const fn of ['Split-PathList', 'Join-PathList', 'Test-PathEntry', 'Remove-PathEntry', 'Resolve-UserPathKind']) {
-      assert.ok(out.names.includes(fn), 'install.ps1 no longer defines ' + fn)
-    }
-    assert.deepEqual(out.parts, ['%LOCALAPPDATA%\\agy\\bin', '%PNPM_HOME%\\bin', 'C:\\Tools\\'])
-    assert.equal(out.joined, '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\;C:\\Users\\me\\AppData\\Local\\Programs\\dsh-trail')
-    // Nothing was expanded on the way through: the %VAR% references are still text.
-    assert.equal(out.joined.includes('%LOCALAPPDATA%'), true)
-    assert.equal(/AppData\\Local\\agy/u.test(out.joined), false, 'an entry was expanded')
-    assert.equal(out.hasDir, true)
-    assert.equal(out.hasDirWithSlash, true, 'a trailing backslash must not defeat the comparison')
-    assert.equal(out.hasMissing, false)
-    assert.equal(out.trimmed, '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\', 'uninstall removes only its own entry')
-    assert.equal(out.removedAll, '')
-    assert.equal(out.emptyInput, '')
-    assert.deepEqual(out.emptyEntries, ['a', 'b'], 'empty PATH entries are dropped, not kept as separators')
-    assert.equal(out.kindString, 'String')
-    assert.equal(out.kindExpand, 'ExpandString', 'REG_EXPAND_SZ has to stay REG_EXPAND_SZ')
-    assert.equal(out.kindAbsent, 'ExpandString', 'a new PATH is created the way Windows creates it')
-    assert.equal(out.kindMultiRefused, true)
-    assert.equal(out.kindDwordRefused, true)
-  } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  const out = runPathProbe(psExe, PATH_DRIVER)
+  for (const fn of ['Split-PathList', 'Join-PathList', 'Test-PathEntry', 'Remove-PathEntry', 'Resolve-UserPathKind']) {
+    assert.ok(out.names.includes(fn), 'install.ps1 no longer defines ' + fn)
   }
+  assert.deepEqual(out.parts, ['%LOCALAPPDATA%\\agy\\bin', '%PNPM_HOME%\\bin', 'C:\\Tools\\'])
+  assert.equal(out.joined, '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\;C:\\Users\\me\\AppData\\Local\\Programs\\dsh-trail')
+  // Nothing was expanded on the way through: the %VAR% references are still text.
+  assert.equal(out.joined.includes('%LOCALAPPDATA%'), true)
+  assert.equal(/AppData\\Local\\agy/u.test(out.joined), false, 'an entry was expanded')
+  assert.equal(out.hasDir, true)
+  assert.equal(out.hasDirWithSlash, true, 'a trailing backslash must not defeat the comparison')
+  assert.equal(out.hasMissing, false)
+  assert.equal(out.trimmed, '%LOCALAPPDATA%\\agy\\bin;%PNPM_HOME%\\bin;C:\\Tools\\', 'uninstall removes only its own entry')
+  assert.equal(out.removedAll, '')
+  assert.equal(out.emptyInput, '')
+  assert.deepEqual(out.emptyEntries, ['a', 'b'], 'empty PATH entries are dropped, not kept as separators')
+  assert.equal(out.kindString, 'String')
+  assert.equal(out.kindExpand, 'ExpandString', 'REG_EXPAND_SZ has to stay REG_EXPAND_SZ')
+  assert.equal(out.kindAbsent, 'ExpandString', 'a new PATH is created the way Windows creates it')
+  assert.equal(out.kindMultiRefused, true)
+  assert.equal(out.kindDwordRefused, true)
 })
