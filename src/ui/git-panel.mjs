@@ -8,6 +8,42 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { renderDiffBlock } from './diff.mjs'
 import { clipFlat, clipTo, padTo, visibleWidth } from './width.mjs'
 
+// Titles, section labels and hints for the read-only Git status, log and diff panel.
+const LABELS = Object.freeze({
+  titleRemote: 'Git · 远端（只读不可用）',
+  titleNotRepo: 'Git · 非仓库',
+  commitsSummary: n => '提交 · ' + n + ' 条',
+  statusSummary: (staged, unstaged, untracked) =>
+    '状态 · 暂存 ' + staged + ' · 未暂存 ' + unstaged + ' · 未跟踪 ' + untracked,
+  statusFailed: 'git status 失败',
+  pathOutside: '路径越界，拒绝读取',
+  readFileFailed: '无法读取文件',
+  readFileError: '读取文件失败',
+  notRegularFile: '非普通文件，无法预览 diff',
+  fileTooLarge: '文件超过 512 KiB，跳过预览',
+  binaryFile: '二进制文件，无法预览 diff',
+  diffFailed: '获取 diff 失败',
+  commitDetailFailed: '获取提交详情失败',
+  badHash: '无效提交哈希',
+  copied: v => '已复制: ' + v,
+  remoteOnlyLocal: 'Git 面板仅支持本机回环工作区',
+  remoteHint: '远端工作区不会执行本地 git 命令 · Esc/q 关闭',
+  tabStatus: '状态',
+  tabCommits: '提交',
+  notRepoTag: '非 Git 仓库',
+  notRepoBody: '当前目录不是 Git 仓库',
+  truncTag: '前2000行',
+  loadingDiff: '正在加载 diff…',
+  noTextDiff: '(无文本差异)',
+  truncatedNotice: n => '… 已截断（仅显示前 ' + n + ' 行）',
+  loadingStatus: '正在读取 Git 状态…',
+  cleanWorkspace: '工作区干净（无变更）',
+  loadingCommits: '正在读取提交记录…',
+  noCommits: '暂无提交记录',
+  hintDiff: 'j/k 滚动 · PgUp/PgDn 翻页 · Backspace/h 返回 · y 复制 · q 关闭',
+  hintList: 'Tab 切页 · j/k 移动 · Enter Diff · y 复制 · r 刷新 · s 分屏 · q 关闭',
+})
+
 const READ_ONLY_GIT_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'show'])
 const GIT_TIMEOUT_MS = 3000
 const GIT_MAX_BUFFER = 2 * 1024 * 1024
@@ -381,8 +417,8 @@ export function createGitPanel(options = {}) {
   }
 
   const currentTitle = () => {
-    if (!isLocal) return 'Git · 远端（只读不可用）'
-    if (notGitRepo) return 'Git · 非仓库'
+    if (!isLocal) return LABELS.titleRemote
+    if (notGitRepo) return LABELS.titleNotRepo
     const b = branchSummary()
     return b ? `Git · ${b}` : 'Git'
   }
@@ -394,9 +430,9 @@ export function createGitPanel(options = {}) {
       return `Diff · ${diff.title}`
     }
     if (tab === 'commits') {
-      return `提交 · ${commits.length} 条`
+      return LABELS.commitsSummary(commits.length)
     }
-    return `状态 · 暂存 ${staged.length} · 未暂存 ${unstaged.length} · 未跟踪 ${untracked.length}`
+    return LABELS.statusSummary(staged.length, unstaged.length, untracked.length)
   }
 
   const refresh = async () => {
@@ -416,7 +452,7 @@ export function createGitPanel(options = {}) {
     loading = false
     if (statusRes.status === 'rejected') {
       notGitRepo = isNotGitRepoError(statusRes.reason)
-      error = notGitRepo ? '' : (formatErrorMessage(statusRes.reason) || 'git status 失败')
+      error = notGitRepo ? '' : (formatErrorMessage(statusRes.reason) || LABELS.statusFailed)
       branch = { head: '', oid: '', upstream: '', ahead: 0, behind: 0 }
       staged = []
       unstaged = []
@@ -456,7 +492,7 @@ export function createGitPanel(options = {}) {
       copyValue: safePath,
       rawLines: [],
       truncated: false,
-      error: '路径越界，拒绝读取',
+      error: LABELS.pathOutside,
     })
     if (!isPathInside(root, target)) return outOfBounds()
     // The lexical check above cannot see through symlinks: an entry that looks inside the
@@ -477,7 +513,7 @@ export function createGitPanel(options = {}) {
         copyValue: safePath,
         rawLines: [],
         truncated: false,
-        error: formatErrorMessage(err) || '无法读取文件',
+        error: formatErrorMessage(err) || LABELS.readFileFailed,
       }
     }
     if (!stat.isFile()) {
@@ -487,7 +523,7 @@ export function createGitPanel(options = {}) {
         copyValue: safePath,
         rawLines: [],
         truncated: false,
-        error: '非普通文件，无法预览 diff',
+        error: LABELS.notRegularFile,
       }
     }
     if (stat.size > MAX_UNTRACKED_BYTES) {
@@ -497,7 +533,7 @@ export function createGitPanel(options = {}) {
         copyValue: safePath,
         rawLines: [],
         truncated: false,
-        error: '文件超过 512 KiB，跳过预览',
+        error: LABELS.fileTooLarge,
       }
     }
     let buf
@@ -510,7 +546,7 @@ export function createGitPanel(options = {}) {
         copyValue: safePath,
         rawLines: [],
         truncated: false,
-        error: formatErrorMessage(err) || '读取文件失败',
+        error: formatErrorMessage(err) || LABELS.readFileError,
       }
     }
     if (buf.includes(0)) {
@@ -520,7 +556,7 @@ export function createGitPanel(options = {}) {
         copyValue: safePath,
         rawLines: [],
         truncated: false,
-        error: '二进制文件，无法预览 diff',
+        error: LABELS.binaryFile,
       }
     }
     const cleanText = cleanMultiline(buf.toString('utf8')).replace(/\r\n?/gu, '\n')
@@ -598,7 +634,7 @@ export function createGitPanel(options = {}) {
           copyValue: safePath,
           rawLines: [],
           truncated: false,
-          error: formatErrorMessage(err) || '获取 diff 失败',
+          error: formatErrorMessage(err) || LABELS.diffFailed,
         }
       }
       onUpdate()
@@ -614,7 +650,7 @@ export function createGitPanel(options = {}) {
         copyValue: cleanLine(commit.hash),
         rawLines: [],
         truncated: false,
-        error: '无效提交哈希',
+        error: LABELS.badHash,
       }
       mode = 'diff'
       onUpdate()
@@ -655,7 +691,7 @@ export function createGitPanel(options = {}) {
         copyValue: commit.hash,
         rawLines: [],
         truncated: false,
-        error: formatErrorMessage(err) || '获取提交详情失败',
+        error: formatErrorMessage(err) || LABELS.commitDetailFailed,
       }
     }
     onUpdate()
@@ -721,7 +757,7 @@ export function createGitPanel(options = {}) {
     }
     if (!value) return false
     onCopy?.(value)
-    onNotify?.(`已复制: ${value}`, 'info')
+    onNotify?.(LABELS.copied(value), 'info')
     return true
   }
 
@@ -815,28 +851,28 @@ export function createGitPanel(options = {}) {
 
     if (!isLocal) {
       const remoteLines = [
-        fit(paint(heading, 'Git · 远端（只读不可用）')),
+        fit(paint(heading, LABELS.titleRemote)),
       ]
       if (safeH >= 3) remoteLines.push(fit(paint(borderCol, '─'.repeat(safeW))))
-      if (safeH >= 4) remoteLines.push(fit('  ' + paint(warning, 'Git 面板仅支持本机回环工作区')))
-      if (safeH >= 5) remoteLines.push(fit('  ' + paint(muted, '远端工作区不会执行本地 git 命令 · Esc/q 关闭')))
+      if (safeH >= 4) remoteLines.push(fit('  ' + paint(warning, LABELS.remoteOnlyLocal)))
+      if (safeH >= 5) remoteLines.push(fit('  ' + paint(muted, LABELS.remoteHint)))
       return { lines: remoteLines.slice(0, safeH), scroll: 0, title, subtitle }
     }
 
     const headerLines = []
     if (mode === 'diff' && diff) {
-      const truncTag = diff.truncated ? ' [前2000行]' : ''
+      const truncTag = diff.truncated ? ' [' + LABELS.truncTag + ']' : ''
       const headText = `← Diff: ${diff.title}${truncTag}`
       headerLines.push(fit(paint(heading, headText)))
     } else {
       const statusTab = tab === 'status'
-        ? paint(accent, '[状态]')
-        : paint(muted, ' 状态 ')
+        ? paint(accent, '[' + LABELS.tabStatus + ']')
+        : paint(muted, ' ' + LABELS.tabStatus + ' ')
       const commitsTab = tab === 'commits'
-        ? paint(accent, '[提交]')
-        : paint(muted, ' 提交 ')
+        ? paint(accent, '[' + LABELS.tabCommits + ']')
+        : paint(muted, ' ' + LABELS.tabCommits + ' ')
       const branchPart = notGitRepo
-        ? paint(warning, '非 Git 仓库')
+        ? paint(warning, LABELS.notRepoTag)
         : paint(heading, branchSummary() || '(no branch)')
       const upstreamPart = (!notGitRepo && branch.upstream) ? ' ' + paint(muted, `-> ${branch.upstream}`) : ''
       headerLines.push(fit(`${statusTab} ${commitsTab}  ${branchPart}${upstreamPart}`))
@@ -852,8 +888,8 @@ export function createGitPanel(options = {}) {
           fit(paint(
             muted,
             mode === 'diff'
-              ? 'j/k 滚动 · PgUp/PgDn 翻页 · Backspace/h 返回 · y 复制 · q 关闭'
-              : 'Tab 切页 · j/k 移动 · Enter Diff · y 复制 · r 刷新 · s 分屏 · q 关闭',
+              ? LABELS.hintDiff
+              : LABELS.hintList,
           )),
         ]
       : []
@@ -865,20 +901,20 @@ export function createGitPanel(options = {}) {
     let activeScroll = 0
 
     if (notGitRepo) {
-      bodyLines = [fit('  ' + paint(warning, '当前目录不是 Git 仓库'))]
+      bodyLines = [fit('  ' + paint(warning, LABELS.notRepoBody))]
     } else if (error) {
       bodyLines = [fit('  ' + paint(errCol, error))]
     } else if (mode === 'diff') {
       if (diff?.loading) {
-        bodyLines = [fit('  ' + paint(muted, '正在加载 diff…'))]
+        bodyLines = [fit('  ' + paint(muted, LABELS.loadingDiff))]
       } else if (diff?.error) {
         bodyLines = [fit('  ' + paint(errCol, diff.error))]
       } else if (!diff || diff.rawLines.length === 0) {
-        bodyLines = [fit('  ' + paint(muted, '(无文本差异)'))]
+        bodyLines = [fit('  ' + paint(muted, LABELS.noTextDiff))]
       } else {
         const renderedDiff = renderDiffBlock(diff.rawLines, { palette, width: safeW }).map(item => item.line)
         if (diff.truncated) {
-          renderedDiff.push(paint(muted, `… 已截断（仅显示前 ${MAX_DIFF_LINES} 行）`))
+          renderedDiff.push(paint(muted, LABELS.truncatedNotice(MAX_DIFF_LINES)))
         }
         const maxScroll = Math.max(0, renderedDiff.length - bodyH)
         diffScroll = Math.max(0, Math.min(maxScroll, diffScroll))
@@ -888,7 +924,7 @@ export function createGitPanel(options = {}) {
     } else if (tab === 'status') {
       const entries = statusEntries()
       if (entries.length === 0) {
-        bodyLines = [fit('  ' + paint(muted, loading ? '正在读取 Git 状态…' : '工作区干净（无变更）'))]
+        bodyLines = [fit('  ' + paint(muted, loading ? LABELS.loadingStatus : LABELS.cleanWorkspace))]
         listScroll = 0
       } else {
         const rows = []
@@ -942,7 +978,7 @@ export function createGitPanel(options = {}) {
       }
     } else {
       if (commits.length === 0) {
-        bodyLines = [fit('  ' + paint(muted, loading ? '正在读取提交记录…' : '暂无提交记录'))]
+        bodyLines = [fit('  ' + paint(muted, loading ? LABELS.loadingCommits : LABELS.noCommits))]
         listScroll = 0
       } else {
         if (commitsCursor < listScroll) listScroll = commitsCursor

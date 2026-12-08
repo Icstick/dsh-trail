@@ -8,11 +8,48 @@ import { normalizeKey } from './keymap.mjs'
 import { highlightCodeLine } from './syntax.mjs'
 import { clipTo, highlightAnsi, padTo, visibleWidth } from './width.mjs'
 
+// Titles, empty states and hints for the read-only file browser.
+const LABELS = Object.freeze({
+  truncationNotice: '… 超过 2000 行已截断（只读预览）',
+  remoteReadDenied: '远端会话仅支持浏览与插入路径，无法读取文件内容',
+  dirMissing: '工作区目录不存在：',
+  escapeBlocked: '路径越界，已阻止访问',
+  enterBlocked: '路径越界，已阻止进入',
+  previewBlocked: '路径超出工作区根目录，已拦截读取',
+  dirReadFailed: '读取目录失败',
+  rpcUnavailable: '远端 RPC 不可用',
+  remoteListFailed: '远端列表拉取失败',
+  tooLarge: '超大文件',
+  fileTooLarge: size => '文件过大（' + size + ' > 512 KiB），跳过预览（只读）',
+  binary: '二进制',
+  binaryPreview: '二进制文件（检测到 NUL 字节），无法文本预览（只读）',
+  empty: '空文件',
+  emptyPreview: '（空文件）',
+  readFailed: '读取失败',
+  readFailedPrefix: '读取文件失败：',
+  unknownError: '未知错误',
+  titleRemote: '文件浏览 · 远端（只列不读）',
+  titleRemoteNarrow: '文件 · 远端（只列不读）',
+  titlePreview: '文件预览 · ',
+  titleBrowse: '文件浏览 · ',
+  errorPrefix: '错误: ',
+  loading: '加载中…',
+  filterInline: q => '筛选: ' + q + ' · ',
+  hiddenTag: '含隐藏 · ',
+  linesSuffix: ' 行',
+  countSuffix: ' 项',
+  emptyDir: '（空目录）',
+  remoteLoading: '正在从远端加载文件列表…',
+  remoteLoadFailed: '远端列表加载失败：',
+  noMatch: '无匹配项（Esc 清除筛选）',
+  hintRemote: 'Enter 只读提示 · / 筛选 · i 插入@ · y 复制 · s 分屏 · q 关闭',
+  hintPreview: 'j/k 滚动 · Backspace 返回 · i 插入@ · y 复制 · q 关闭',
+  hintList: 'Enter 打开 · Backspace 上级 · / 筛选 · . 隐藏 · i 插入@ · y 复制',
+})
+
 export const MAX_PREVIEW_LINES = 2000
 export const MAX_PREVIEW_BYTES = 512 * 1024
 const BINARY_PROBE_BYTES = 8192
-const TRUNCATION_NOTICE = '… 超过 2000 行已截断（只读预览）'
-const REMOTE_READ_DENIED_MSG = '远端会话仅支持浏览与插入路径，无法读取文件内容'
 
 const EXT_TO_LANG = {
   '.js': 'js',
@@ -256,7 +293,7 @@ export function createFileBrowser(options = {}) {
       filteredEntries = []
       cursor = 0
       listScroll = 0
-      localError = '工作区目录不存在：' + cleanText(rootDir)
+      localError = LABELS.dirMissing + cleanText(rootDir)
       return
     }
 
@@ -267,7 +304,7 @@ export function createFileBrowser(options = {}) {
       filteredEntries = []
       cursor = 0
       listScroll = 0
-      localError = '路径越界，已阻止访问'
+      localError = LABELS.escapeBlocked
       return
     }
 
@@ -300,14 +337,14 @@ export function createFileBrowser(options = {}) {
       filteredEntries = []
       cursor = 0
       listScroll = 0
-      localError = cleanText(err?.message ?? err) || '读取目录失败'
+      localError = cleanText(err?.message ?? err) || LABELS.dirReadFailed
     }
   }
 
   const openLocalPreview = targetRel => {
     const resolved = resolveSafePath(rootDir, targetRel)
     if (!resolved) {
-      onNotify?.('路径超出工作区根目录，已拦截读取', 'warn')
+      onNotify?.(LABELS.previewBlocked, 'warn')
       return false
     }
 
@@ -324,8 +361,8 @@ export function createFileBrowser(options = {}) {
           name,
           lang,
           isPlaceholder: true,
-          kindLabel: '超大文件',
-          message: `文件过大（${formatByteCount(stat.size)} > 512 KiB），跳过预览（只读）`,
+          kindLabel: LABELS.tooLarge,
+          message: LABELS.fileTooLarge(formatByteCount(stat.size)),
           lines: [],
           truncated: false,
         }
@@ -341,8 +378,8 @@ export function createFileBrowser(options = {}) {
           name,
           lang,
           isPlaceholder: true,
-          kindLabel: '超大文件',
-          message: `文件过大（${formatByteCount(buf.length)} > 512 KiB），跳过预览（只读）`,
+          kindLabel: LABELS.tooLarge,
+          message: LABELS.fileTooLarge(formatByteCount(buf.length)),
           lines: [],
           truncated: false,
         }
@@ -358,8 +395,8 @@ export function createFileBrowser(options = {}) {
           name,
           lang,
           isPlaceholder: true,
-          kindLabel: '二进制',
-          message: '二进制文件（检测到 NUL 字节），无法文本预览（只读）',
+          kindLabel: LABELS.binary,
+          message: LABELS.binaryPreview,
           lines: [],
           truncated: false,
         }
@@ -374,8 +411,8 @@ export function createFileBrowser(options = {}) {
           name,
           lang,
           isPlaceholder: true,
-          kindLabel: '空文件',
-          message: '（空文件）',
+          kindLabel: LABELS.empty,
+          message: LABELS.emptyPreview,
           lines: [],
           truncated: false,
         }
@@ -389,7 +426,7 @@ export function createFileBrowser(options = {}) {
       const truncated = rawLines.length > MAX_PREVIEW_LINES
       const kept = (truncated ? rawLines.slice(0, MAX_PREVIEW_LINES) : rawLines)
         .map(line => cleanText(line))
-      if (truncated) kept.push(TRUNCATION_NOTICE)
+      if (truncated) kept.push(LABELS.truncationNotice)
 
       preview = {
         relPath,
@@ -410,8 +447,8 @@ export function createFileBrowser(options = {}) {
         name,
         lang,
         isPlaceholder: true,
-        kindLabel: '读取失败',
-        message: '读取文件失败：' + (cleanText(err?.message ?? err) || '未知错误'),
+        kindLabel: LABELS.readFailed,
+        message: LABELS.readFailedPrefix + (cleanText(err?.message ?? err) || LABELS.unknownError),
         lines: [],
         truncated: false,
       }
@@ -427,7 +464,7 @@ export function createFileBrowser(options = {}) {
       allEntries = []
       filteredEntries = []
       loadingRemote = false
-      if (!stopped && typeof rpc !== 'function') remoteError = '远端 RPC 不可用'
+      if (!stopped && typeof rpc !== 'function') remoteError = LABELS.rpcUnavailable
       return []
     }
     const reqId = ++remoteReqSeq
@@ -459,7 +496,7 @@ export function createFileBrowser(options = {}) {
     } catch (err) {
       if (stopped || reqId !== remoteReqSeq) return []
       loadingRemote = false
-      remoteError = cleanText(err?.message ?? err) || '远端列表拉取失败'
+      remoteError = cleanText(err?.message ?? err) || LABELS.remoteListFailed
       allEntries = []
       filteredEntries = []
       touch()
@@ -704,7 +741,7 @@ export function createFileBrowser(options = {}) {
     if (norm === '\r' || norm === '\n' || norm === 'Enter' || norm === 'enter' || norm === 'l') {
       const item = selectedItem()
       if (!isLocal) {
-        if (item) onNotify?.(REMOTE_READ_DENIED_MSG, 'warn')
+        if (item) onNotify?.(LABELS.remoteReadDenied, 'warn')
         return true
       }
       if (preview) return true
@@ -712,7 +749,7 @@ export function createFileBrowser(options = {}) {
       if (item.isDir) {
         const nextResolved = resolveSafePath(rootDir, item.relPath)
         if (!nextResolved) {
-          onNotify?.('路径越界，已阻止进入', 'warn')
+          onNotify?.(LABELS.enterBlocked, 'warn')
           return true
         }
         currentRel = nextResolved.rel
@@ -812,25 +849,25 @@ export function createFileBrowser(options = {}) {
   }
 
   const getTitle = () => {
-    if (!isLocal) return '文件浏览 · 远端（只列不读）'
-    if (preview) return '文件预览 · ' + preview.relPath
-    return '文件浏览 · ' + (currentRel ? './' + currentRel : './')
+    if (!isLocal) return LABELS.titleRemote
+    if (preview) return LABELS.titlePreview + preview.relPath
+    return LABELS.titleBrowse + (currentRel ? './' + currentRel : './')
   }
 
   const getSubtitle = () => {
     if (!isLocal) {
-      if (remoteError) return '错误: ' + remoteError
-      if (loadingRemote) return '加载中…'
-      return (filter ? '筛选: ' + filter + ' · ' : '') + filteredEntries.length + ' 项'
+      if (remoteError) return LABELS.errorPrefix + remoteError
+      if (loadingRemote) return LABELS.loading
+      return (filter ? LABELS.filterInline(filter) : '') + filteredEntries.length + LABELS.countSuffix
     }
     if (preview) {
       if (preview.isPlaceholder) return preview.kindLabel
-      return (preview.lang ? preview.lang + ' · ' : '') + preview.lines.length + ' 行'
+      return (preview.lang ? preview.lang + ' · ' : '') + preview.lines.length + LABELS.linesSuffix
     }
     if (localError) return localError
-    return (showHidden ? '含隐藏 · ' : '')
-      + (filter ? '筛选: ' + filter + ' · ' : '')
-      + filteredEntries.length + ' 项'
+    return (showHidden ? LABELS.hiddenTag : '')
+      + (filter ? LABELS.filterInline(filter) : '')
+      + filteredEntries.length + LABELS.countSuffix
   }
 
   const renderLines = (width = 80, palette = null, { height = 24, focused = true } = {}) => {
@@ -858,7 +895,7 @@ export function createFileBrowser(options = {}) {
     // Line 0: Header
     let headerPlain
     if (!isLocal) {
-      headerPlain = safeWidth < 34 ? '文件 · 远端（只列不读）' : title
+      headerPlain = safeWidth < 34 ? LABELS.titleRemoteNarrow : title
     } else if (preview) {
       const posLabel = preview.isPlaceholder
         ? ''
@@ -937,11 +974,11 @@ export function createFileBrowser(options = {}) {
       activeScroll = listScroll
 
       if (filteredEntries.length === 0) {
-        let emptyText = '  （空目录）'
-        if (!isLocal && loadingRemote) emptyText = '  正在从远端加载文件列表…'
-        else if (!isLocal && remoteError) emptyText = '  远端列表加载失败：' + remoteError
+        let emptyText = '  ' + LABELS.emptyDir
+        if (!isLocal && loadingRemote) emptyText = '  ' + LABELS.remoteLoading
+        else if (!isLocal && remoteError) emptyText = '  ' + LABELS.remoteLoadFailed + remoteError
         else if (isLocal && localError) emptyText = '  ' + localError
-        else if (filter) emptyText = '  无匹配项（Esc 清除筛选）'
+        else if (filter) emptyText = '  ' + LABELS.noMatch
         const clippedEmpty = clipTo(cleanText(emptyText), safeWidth, { ellipsis: '…' })
         lines.push(mutedCol ? mutedCol + clippedEmpty + reset : clippedEmpty)
       } else {
@@ -972,10 +1009,10 @@ export function createFileBrowser(options = {}) {
 
     // Footer hint line
     const hintPlain = !isLocal
-      ? 'Enter 只读提示 · / 筛选 · i 插入@ · y 复制 · s 分屏 · q 关闭'
+      ? LABELS.hintRemote
       : preview
-        ? 'j/k 滚动 · Backspace 返回 · i 插入@ · y 复制 · q 关闭'
-        : 'Enter 打开 · Backspace 上级 · / 筛选 · . 隐藏 · i 插入@ · y 复制'
+        ? LABELS.hintPreview
+        : LABELS.hintList
     const clippedHint = clipTo(hintPlain, safeWidth, { ellipsis: '…' })
     lines.push(mutedCol ? mutedCol + clippedHint + reset : clippedHint)
 
