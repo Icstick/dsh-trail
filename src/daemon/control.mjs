@@ -18,6 +18,29 @@ import {
   queryControlServer,
 } from './service.mjs'
 
+// Lines and messages printed by `serve --status` / `serve --stop`.
+const LABELS = Object.freeze({
+  noRunning: '没有在跑的 serve。',
+  runningTag: 'serve 在跑',
+  goneTag: 'serve 已经不在',
+  pidPrefix: '  pid ',
+  startedAtPrefix: '  启动于 ',
+  followingPrefix: '  跟着 ',
+  noControlChannel: '控制通道未响应',
+  processGone: '进程不在了',
+  stalePidHint: '  这是上一轮留下的 pid 文件：dsh-trail serve --stop 会清掉它',
+  recentLogPrefix: '  最近日志 (',
+  recentLogSuffix: ')：',
+  stoppedPrefix: '已让 pid ',
+  stoppedSuffix: ' 停下。',
+  authMismatchSuffix: ' 控制通道鉴权不匹配（拒绝误停）。',
+  stopFailed: '停不下来：',
+  lockNoChannelSuffix: ' 仍持有锁但控制通道不可达，拒绝盲杀；请手动检查。',
+  pidGoneSuffix: ' 已经不在了（或不是当前 serve），已清掉陈旧记录。',
+  childExited: logPath => 'serve 子进程启动后立刻退出；看 ' + logPath + ' 里的原因',
+  noPidFile: logPath => 'serve 子进程 10s 内没有写 pid 文件；看 ' + logPath,
+})
+
 export const MAX_SERVE_LOG_BYTES = 5 * 1024 * 1024
 
 export function tailLogLines(logPath, maxLines = 5) {
@@ -61,7 +84,7 @@ export async function inspectServeStatus(cacheRoot) {
   const logPath = path.join(cacheRoot, 'serve.log')
   const record = readPid(pid)
   if (!record) {
-    return { running: false, hasPidFile: false, pid: null, sessions: [], lines: ['没有在跑的 serve。'] }
+    return { running: false, hasPidFile: false, pid: null, sessions: [], lines: [LABELS.noRunning] }
   }
 
   let controlResult = null
@@ -87,24 +110,24 @@ export async function inspectServeStatus(cacheRoot) {
     sessionsOut = st.sessions ?? record.sessions ?? []
     pidOut = st.pid ?? record.pid
     const startedAt = st.at ?? record.at
-    lines.push('serve 在跑  pid ' + pidOut + '  (' + (st.endpoint ?? record.endpoint) + ')')
-    if (startedAt) lines.push('  启动于 ' + new Date(startedAt).toLocaleString())
-    if (sessionsOut.length) lines.push('  跟着 ' + sessionsOut.join(', '))
+    lines.push('serve 在跑' + LABELS.pidPrefix + pidOut + '  (' + (st.endpoint ?? record.endpoint) + ')')
+    if (startedAt) lines.push(LABELS.startedAtPrefix + new Date(startedAt).toLocaleString())
+    if (sessionsOut.length) lines.push(LABELS.followingPrefix + sessionsOut.join(', '))
   } else {
     const posixAlive = looksLikeServe(record.pid)
     const lockHeld = !posixAlive && isServeLockHeld(lockPath)
     const alive = posixAlive || lockHeld
     running = alive
-    const desc = describeProcess(record.pid) || (alive ? '控制通道未响应' : '进程不在了')
-    lines.push((alive ? 'serve 在跑' : 'serve 已经不在') + '  pid ' + record.pid + '  (' + desc + ')')
-    if (record.at) lines.push('  启动于 ' + new Date(record.at).toLocaleString())
-    if (record.sessions?.length) lines.push('  跟着 ' + record.sessions.join(', '))
-    if (!alive) lines.push('  这是上一轮留下的 pid 文件：dsh-trail serve --stop 会清掉它')
+    const desc = describeProcess(record.pid) || (alive ? LABELS.noControlChannel : LABELS.processGone)
+    lines.push((alive ? LABELS.runningTag : LABELS.goneTag) + LABELS.pidPrefix + record.pid + '  (' + desc + ')')
+    if (record.at) lines.push(LABELS.startedAtPrefix + new Date(record.at).toLocaleString())
+    if (record.sessions?.length) lines.push(LABELS.followingPrefix + record.sessions.join(', '))
+    if (!alive) lines.push(LABELS.stalePidHint)
   }
 
   const recentLogs = tailLogLines(logPath, 5)
   if (recentLogs.length > 0) {
-    lines.push('  最近日志 (' + logPath + ')：')
+    lines.push(LABELS.recentLogPrefix + logPath + LABELS.recentLogSuffix)
     for (const line of recentLogs) lines.push('    ' + line)
   }
 
@@ -116,7 +139,7 @@ export async function stopServeProcess(cacheRoot) {
   const lockPath = lockFile(cacheRoot)
   const record = readPid(pid)
   if (!record) {
-    return { ok: true, message: '没有在跑的 serve。' }
+    return { ok: true, message: LABELS.noRunning }
   }
 
   if (record.endpoint && record.nonce) {
@@ -135,10 +158,10 @@ export async function stopServeProcess(cacheRoot) {
       while (Date.now() < deadline && readPid(pid)?.nonce === record.nonce) {
         await new Promise(resolve => setTimeout(resolve, 40))
       }
-      return { ok: true, message: '已让 pid ' + record.pid + ' 停下。' }
+      return { ok: true, message: LABELS.stoppedPrefix + record.pid + LABELS.stoppedSuffix }
     }
     if (res && res.error === 'unauthorized') {
-      return { ok: false, message: 'pid ' + record.pid + ' 控制通道鉴权不匹配（拒绝误停）。' }
+      return { ok: false, message: 'pid ' + record.pid + LABELS.authMismatchSuffix }
     }
   }
 
@@ -146,18 +169,18 @@ export async function stopServeProcess(cacheRoot) {
     try {
       process.kill(record.pid)
     } catch (error) {
-      return { ok: false, message: '停不下来：' + (error?.message ?? error) }
+      return { ok: false, message: LABELS.stopFailed + (error?.message ?? error) }
     }
     clearPid(pid, { pid: record.pid, ...(record.nonce ? { nonce: record.nonce } : {}) })
-    return { ok: true, message: '已让 pid ' + record.pid + ' 停下。' }
+    return { ok: true, message: LABELS.stoppedPrefix + record.pid + LABELS.stoppedSuffix }
   }
 
   if (isServeLockHeld(lockPath)) {
-    return { ok: false, message: 'pid ' + record.pid + ' 仍持有锁但控制通道不可达，拒绝盲杀；请手动检查。' }
+    return { ok: false, message: 'pid ' + record.pid + LABELS.lockNoChannelSuffix }
   }
 
   clearPid(pid, { pid: record.pid, ...(record.nonce ? { nonce: record.nonce } : {}) })
-  return { ok: true, message: 'pid ' + record.pid + ' 已经不在了（或不是当前 serve），已清掉陈旧记录。' }
+  return { ok: true, message: 'pid ' + record.pid + LABELS.pidGoneSuffix }
 }
 
 export async function spawnDetachedServe({ argv, cacheRoot, extraEnv = {} }) {
@@ -206,8 +229,8 @@ export async function spawnDetachedServe({ argv, cacheRoot, extraEnv = {} }) {
   }
   if (!ready) {
     throw new Error(childExited
-      ? 'serve 子进程启动后立刻退出；看 ' + logPath + ' 里的原因'
-      : 'serve 子进程 10s 内没有写 pid 文件；看 ' + logPath)
+      ? LABELS.childExited(logPath)
+      : LABELS.noPidFile(logPath))
   }
   return child.pid
 }
