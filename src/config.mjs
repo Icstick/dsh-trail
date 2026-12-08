@@ -1,30 +1,23 @@
 // ~/.dsh-trail/config.toml: named Hosts, optional SSH tunnels, UI defaults.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { parse } from 'smol-toml'
-import { DOCUMENTED_PORTS, listenerPorts, probeCandidates } from './connect/probe.mjs'
 import { PRESETS, SEMANTIC_ROLES, normalizeCapability, CONTRAST_LEVELS, normalizeContrast } from './ui/theme.mjs'
 import { ART_PACKS, isValidArtPack } from './ui/art-pack.mjs'
 import { CATEGORIES, LEVELS } from './ui/detail.mjs'
 import { parseKey } from './ui/keymap.mjs'
 
-export const CONFIG_DIR = path.join(os.homedir(), '.dsh-trail')
-/**
- * DSH_TRAIL_CONFIG overrides the file, for tests and for several setups side by
- * side. The old DSH_TUI_CONFIG name is still honoured so existing setups and
- * scripts keep working.
- */
-export const CONFIG_FILE = process.env.DSH_TRAIL_CONFIG
-  ?? process.env.DSH_TUI_CONFIG
-  ?? path.join(CONFIG_DIR, 'config.toml')
+import { configDir, configFile, cacheDir } from './paths.mjs'
 
-/**
- * Where `serve` keeps the frame cache, one file per Session. Overridable so a
- * test (and a second setup) never writes into the reader's own cache.
- */
-export const CACHE_DIR = process.env.DSH_TRAIL_CACHE ?? path.join(CONFIG_DIR, 'cache')
+// Re-derived on every module load, same as before the split: the config tests
+// bust the module cache with a query string and expect the environment to win.
+export const CONFIG_DIR = configDir()
+export const CONFIG_FILE = configFile()
+export const CACHE_DIR = cacheDir()
+// The Host lookups moved to connect/host.mjs (same exports, same behaviour); this
+// re-export keeps every existing `from '../config.mjs'` caller working.
+export { probeHost, resolveHost, cookiePathFor } from './connect/host.mjs'
 
 export const MAX_CONFIG_BYTES = 256 * 1024
 
@@ -349,24 +342,6 @@ export function parseConfigText(text, filePath = CONFIG_FILE) {
   return validateConfig(parsed)
 }
 
-/**
- * Walk the documented ports, then — only when the caller did not name its own
- * candidates — whatever else is listening on loopback. The desktop app picks a
- * random port, so the second half is the only way to find it; a caller that asks
- * about one specific Host (`--boot` waiting for it) must not trigger a scan.
- */
-export async function probeHost(candidates, options = {}) {
-  const bases = candidates ?? DOCUMENTED_PORTS.map(port => 'http://127.0.0.1:' + port)
-  const scan = options.scan ?? candidates === undefined
-  const found = await probeCandidates(bases, options)
-  if (found || !scan) return found
-  const known = new Set(bases)
-  const rest = listenerPorts(options)
-    .map(port => 'http://127.0.0.1:' + port)
-    .filter(base => !known.has(base))
-  return probeCandidates(rest, options)
-}
-
 export function loadConfig(filePath = CONFIG_FILE) {
   if (!fs.existsSync(filePath)) {
     return { hosts: [], ...DEFAULTS, details: {}, keybindings: {} }
@@ -379,33 +354,6 @@ export function loadConfig(filePath = CONFIG_FILE) {
     throw new Error('config: file exceeds ' + MAX_CONFIG_BYTES + ' bytes: ' + filePath)
   }
   return parseConfigText(fs.readFileSync(filePath, 'utf8'), filePath)
-}
-
-/** Resolve one Host entry by name (or the first entry when unnamed). */
-export function resolveHost(config, name) {
-  if (name === undefined) {
-    if (config.hosts.length === 0) {
-      return { name: 'default', base: config.base, allow_insecure: false }
-    }
-    const first = config.hosts[0]
-    return { ...first, base: first.base ?? config.base, allow_insecure: Boolean(first.allow_insecure ?? false) }
-  }
-  const found = config.hosts.find(host => host.name === name)
-  if (!found) {
-    const known = config.hosts.map(host => host.name).join(', ') || '(none)'
-    throw new Error('config: no host named "' + name + '" — known: ' + known)
-  }
-  return { ...found, base: found.base ?? config.base, allow_insecure: Boolean(found.allow_insecure ?? false) }
-}
-
-/** Expand ~ (only ~, ~/..., ~\\...) and resolve relative cookie paths against the config directory. */
-export function cookiePathFor(host) {
-  const raw = typeof host?.cookie_file === 'string' ? host.cookie_file.trim() : ''
-  if (!raw) return undefined
-  let expanded = raw
-  if (raw === '~') expanded = os.homedir()
-  else if (raw.startsWith('~/') || raw.startsWith('~\\')) expanded = path.join(os.homedir(), raw.slice(2))
-  return path.isAbsolute(expanded) ? expanded : path.join(CONFIG_DIR, expanded)
 }
 
 export function sampleConfig() {

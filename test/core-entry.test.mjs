@@ -83,10 +83,12 @@ test('the core entry closure stays inside the library', () => {
   assert.ok(files.length > 10, 'the core entry really does have a closure')
   const leaks = files.filter(file =>
     /^(?:cli|daemon|mcp)\//u.test(file) || (/^ui\//u.test(file) && file !== 'ui/export-md.mjs'))
-  // A ratchet, not a finish line. 7 is what the graph looked like on 2026-12-08
-  // after moving classification, workspaces and the session index out of ui/;
-  // the goal is 0. Lower this whenever it drops, never raise it.
-  const CEILING = 7
+  // A ratchet, not a finish line. 7 was what the graph looked like on 2026-12-08
+  // after moving classification, workspaces and the session index out of ui/.
+  // It is 0 now: the Host lookups left config.mjs for connect/host.mjs (which is
+  // what dragged ui/theme, ui/art-pack, ui/detail and ui/keymap in), and the frame
+  // cache and replay reader left daemon/ for src/. Never raise this.
+  const CEILING = 0
   assert.ok(
     leaks.length <= CEILING,
     'core closure grew to ' + leaks.length + ' out-of-layer files (ceiling ' + CEILING + '): ' + leaks.join(', '),

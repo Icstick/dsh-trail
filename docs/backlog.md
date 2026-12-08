@@ -22,6 +22,8 @@
 | **D2** 五大文件模块化拆分 | `feat/v0.5-phase5-refactor`（`view-*`、`render-*`、`screen-*`、`home-*` 共 9 个同级子模块，0 循环依赖） |
 | **H1** `dsh-trail/core` 库入口与纯函数抽取 | `refactor/core-and-prompt`（`src/core/client.mjs` 承担客户端核心，`event-stream.mjs`、`session/frames`、`session/prompt`、`session/turn-events`、`session/turn-recorder`、`predicates.mjs` 为可单测纯函数；`api.mjs` 退为 71 行门面） |
 
+> **H1 收口（2026-12-08）**：`./core` 子路径的承诺从「看起来成立」变成结构断言。`test/core-entry.test.mjs` 从 `src/core/client.mjs` 算静态 import 传递闭包，越界文件当棘轮锁着，从 7 降到 0。断的只有一条边：`connect/attach.mjs` 为了 Host 查找去 import `config.mjs`，而 `config.mjs` 为了校验 UI 默认值 import 了 `ui/theme`、`ui/art-pack`、`ui/detail`、`ui/keymap`。落点：Host 查找搬进 `src/connect/host.mjs`（`config.mjs` re-export 保持调用方不变）；帧缓存与回放读取从 `daemon/` 搬到 `src/cache.mjs`、`src/replay.mjs`（`daemon/` 留 re-export 垫片）；私有文件权限助手搬进 `src/private-fs.mjs`；路径常量搬进 `src/paths.mjs`，但写成函数——`config.mjs` 仍按模块加载重算 `CONFIG_*`，config 测试靠这个让环境变量生效。`dist/core.mjs` 276 → 264 KB。全量 1206/1206。
+
 > 只读面板边界（C 线已按此实现）：本机回环可执行全量目录/文件/只读 git 预览；远程 Host 自动降级为 browse-only（标题标注「· 远端（只列不读）」，不执行写操作或远端命令）。
 
 ## 待做

@@ -10,6 +10,11 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { ensurePrivateDir, ensurePrivateFile } from '../private-fs.mjs'
+
+// Private-file permissions live in src/private-fs.mjs now; re-exported here so the
+// daemon's own callers do not all have to move.
+export { ensurePrivateDir, ensurePrivateFile }
 
 const MAX_CONTROL_BYTES = 8192
 const MAX_CONTROL_RESPONSE_BYTES = 65536
@@ -24,73 +29,6 @@ export function lockFile(root) {
   return path.join(root, 'serve.lock')
 }
 
-function isProtectedRootDir(resolved) {
-  const roots = new Set([path.parse(resolved).root])
-  for (const candidate of [os.tmpdir(), os.homedir()]) {
-    if (!candidate) continue
-    roots.add(path.resolve(candidate))
-    try { roots.add(fs.realpathSync(candidate)) } catch { /* ignore */ }
-  }
-  if (roots.has(resolved)) return true
-  try {
-    if (roots.has(fs.realpathSync(resolved))) return true
-  } catch { /* ignore */ }
-  return false
-}
-
-/**
- * Ensure `dir` exists with `0o700` on newly created segments and tighten `dir`
- * itself on POSIX only when owned by the current uid and not a shared/root dir.
- */
-export function ensurePrivateDir(dir) {
-  const resolved = path.resolve(dir)
-  const missingSegments = []
-  let probe = resolved
-  while (true) {
-    try {
-      fs.lstatSync(probe)
-      break
-    } catch (error) {
-      if (error?.code !== 'ENOENT') break
-      missingSegments.push(probe)
-      const parent = path.dirname(probe)
-      if (parent === probe) break
-      probe = parent
-    }
-  }
-
-  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 })
-
-  if (process.platform !== 'win32') {
-    for (const seg of missingSegments) {
-      try { fs.chmodSync(seg, 0o700) } catch { /* ignore */ }
-    }
-    if (!isProtectedRootDir(resolved)) {
-      try {
-        const stat = fs.lstatSync(resolved)
-        const uid = process.getuid?.()
-        if (stat.isDirectory() && !stat.isSymbolicLink() && (uid === undefined || stat.uid === uid) && (stat.mode & 0o077) !== 0) {
-          fs.chmodSync(resolved, 0o700)
-        }
-      } catch { /* ignore */ }
-    }
-  }
-  return resolved
-}
-
-/**
- * Tighten `file` to `0o600` on POSIX if it is a regular file owned by the current uid.
- */
-export function ensurePrivateFile(file) {
-  if (process.platform === 'win32') return
-  try {
-    const stat = fs.lstatSync(file)
-    const uid = process.getuid?.()
-    if (stat.isFile() && !stat.isSymbolicLink() && (uid === undefined || stat.uid === uid) && (stat.mode & 0o077) !== 0) {
-      fs.chmodSync(file, 0o600)
-    }
-  } catch { /* ignore */ }
-}
 
 export function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false
