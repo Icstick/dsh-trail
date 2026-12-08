@@ -372,6 +372,7 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
     assert.ok(fs.existsSync(built.esmPath))
     assert.ok(fs.existsSync(built.cjsPath))
     assert.ok(fs.existsSync(built.apiPath))
+  assert.ok(fs.existsSync(built.corePath))
     assert.ok(built.esmBytes > 100_000)
     assert.ok(built.cjsBytes > 100_000)
     assert.ok(built.apiBytes > 100_000)
@@ -503,9 +504,11 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
       fs.copyFileSync(path.join(ROOT, 'README.md'), path.join(stageDir, 'README.md'))
       fs.copyFileSync(path.join(ROOT, 'LICENSE'), path.join(stageDir, 'LICENSE'))
       fs.copyFileSync(path.join(ROOT, 'types', 'index.d.ts'), path.join(stageDir, 'types', 'index.d.ts'))
+      fs.copyFileSync(path.join(ROOT, 'types', 'core.d.ts'), path.join(stageDir, 'types', 'core.d.ts'))
       fs.copyFileSync(path.join(ROOT, 'deploy', 'config.example.toml'), path.join(stageDir, 'deploy', 'config.example.toml'))
       fs.copyFileSync(built.esmPath, path.join(stageDir, 'dist', 'dsh-trail.mjs'))
       fs.copyFileSync(built.apiPath, path.join(stageDir, 'dist', 'api.mjs'))
+      fs.copyFileSync(built.corePath, path.join(stageDir, 'dist', 'core.mjs'))
 
       const packRes = process.platform === 'win32'
         ? spawnSync(
@@ -519,8 +522,11 @@ test('buildBundles produces standalone ESM/CJS bundles with licenses and runs in
             { cwd: stageDir, encoding: 'utf8', timeout: 30000 },
           )
       assert.equal(packRes.status, 0, packRes.stderr)
-      const packJson = JSON.parse(packRes.stdout)
-      assert.ok(Array.isArray(packJson) && packJson.length === 1)
+      const packRaw = JSON.parse(packRes.stdout)
+      // npm 10 answers with an array; npm 12 and later answer with an object
+      // keyed by package name. Both describe exactly one tarball.
+      const packJson = Array.isArray(packRaw) ? packRaw : Object.values(packRaw)
+      assert.equal(packJson.length, 1)
       const packedFiles = new Set((packJson[0].files ?? []).map(f => f.path))
       for (const expected of [
         'dist/dsh-trail.mjs',
