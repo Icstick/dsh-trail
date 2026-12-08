@@ -127,6 +127,48 @@ export function eventText(event, sanitize) {
   return ''
 }
 
+
+/**
+ * The raw prose of an event, whatever shape the harness chose to send it in.
+ *
+ * A spliced inbox entry can carry its text as `entry.text`, as content blocks, or
+ * — for a plain message — under `data.text`. Three modules used to answer this
+ * question with three different readers, so the same event could show one text in
+ * the transcript, another in the side panel, and a third in an export.
+ *
+ * `sanitize` is the usual tier option: display by default, `{ tier: 'archive' }`
+ * from an exporter or a copy path.
+ */
+export function rawTextOf(event, sanitize) {
+  const tier = sanitize ?? { tier: 'display' }
+  // The splice branch runs first, on purpose. renderUserText reads only the
+  // content-block shape, so asking it first would short-circuit on a splice that
+  // mixes `entry.text` and content blocks and silently drop the text entries.
+  if (event?.type === 'agent/inbox/spliced') {
+    const parts = []
+    const inserted = Array.isArray(event.data?.inserted) ? event.data.inserted : []
+    for (const entry of inserted) {
+      if (typeof entry?.text === 'string' && entry.text.trim()) parts.push(entry.text)
+      const content = Array.isArray(entry?.content) ? entry.content : []
+      for (const block of content) {
+        if (block?.type === 'text' && block.text != null) parts.push(String(block.text))
+      }
+    }
+    if (parts.length) return stripTerminalControls(parts.join('\n'), tier).trim()
+  }
+  const fromUser = renderUserText(event, tier)
+  if (fromUser) return fromUser
+  const content = event?.data?.message?.content ?? event?.data?.content
+  if (Array.isArray(content)) {
+    const parts = content.filter(b => b?.type === 'text' && b.text != null).map(b => String(b.text))
+    return stripTerminalControls(parts.join('\n'), tier).trim()
+  }
+  if (typeof event?.data?.text === 'string') {
+    return stripTerminalControls(event.data.text, tier).trim()
+  }
+  return ''
+}
+
 /** Text of a genuine user turn: an inbox splice, or a message whose role is user. */
 export function renderUserText(event, sanitize) {
   const tier = sanitize ?? { tier: 'display' }

@@ -1,7 +1,7 @@
 // What a reader means by "copy this message": the prose, not the drawing.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { eventText, renderEvent, renderUserText, titleOf, shortCwd, shortAge } from '../src/render/text.mjs'
+import { eventText, renderEvent, renderUserText, rawTextOf, titleOf, shortCwd, shortAge } from '../src/render/text.mjs'
 
 test('an assistant message yields its text blocks and nothing else', () => {
   const event = { type: 'assistant/message', data: { message: { content: [
@@ -82,4 +82,30 @@ test('titleOf, shortCwd, and shortAge sanitize controls and handle edge inputs',
   assert.equal(shortAge(Infinity), '')
   assert.equal(shortAge('not-a-timestamp'), '')
   assert.equal(shortAge(Date.now()), '刚刚')
+})
+
+test('rawTextOf reads every shape a spliced entry arrives in', () => {
+  // Two spellings of the same splice: `entry.text` and a content block. The
+  // hand-rolled readers in the side panel and the background classifier each
+  // knew one of them, so the same event could read differently in two panels.
+  assert.equal(rawTextOf({ type: 'agent/inbox/spliced', data: { inserted: [{ text: '同一段话' }] } }), '同一段话')
+  assert.equal(rawTextOf({ type: 'agent/inbox/spliced', data: { inserted: [{ content: [{ type: 'text', text: '同一段话' }] }] } }), '同一段话')
+  assert.equal(rawTextOf({ type: 'agent/inbox/spliced', data: { inserted: [
+    { text: '第一段' },
+    { content: [{ type: 'text', text: '第二段' }] },
+  ] } }), '第一段\n第二段')
+})
+
+test('rawTextOf falls back to data.text for a bare injected message', () => {
+  assert.equal(rawTextOf({ type: 'system/notice', data: { text: '系统一句话' } }), '系统一句话')
+  assert.equal(rawTextOf({ type: 'turn/end', data: {} }), '')
+})
+
+test('renderUserText stays strict where rawTextOf is deliberately wide', () => {
+  // The strict reader answers «is a person speaking?»; the wide one answers
+  // «what does this event say?». Collapsing them would let a system injection
+  // with a text field render as a user bubble.
+  const onlyText = { type: 'agent/inbox/spliced', data: { inserted: [{ text: '只有 text 字段' }] } }
+  assert.equal(renderUserText(onlyText), null)
+  assert.equal(rawTextOf(onlyText), '只有 text 字段')
 })

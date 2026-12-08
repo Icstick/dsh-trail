@@ -3,9 +3,8 @@
 // which model is answering, how big the Session is, and latest work-state.
 import { visibleWidth, clipFlat, clipTo, padTo } from './width.mjs'
 import { breakpoint, sidePanelWidth } from './responsive.mjs'
-import { renderUserText, shortCwd } from '../render/text.mjs'
+import { rawTextOf, shortCwd } from '../render/text.mjs'
 import { formatDuration } from '../render/text-utils.mjs'
-import { stripTerminalControls } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, parseWorkState } from './background.mjs'
 import { resolveContextPressure, resolveTimingStats } from './view.mjs'
 import { countActiveBackground } from './status-bar.mjs'
@@ -63,16 +62,9 @@ const extractLatestWorkState = events => {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const event = events[i]
     if (classifyInboxOrUserEvent(event) !== 'work-state') continue
-    let text = renderUserText(event)
-    if (!text && event?.type === 'agent/inbox/spliced') {
-      const parts = []
-      for (const entry of event.data?.inserted ?? []) {
-        if (typeof entry?.text === 'string') parts.push(entry.text)
-        for (const b of entry?.content ?? []) if (b?.type === 'text' && b.text != null) parts.push(String(b.text))
-      }
-      text = stripTerminalControls(parts.join('\n'), { preserveNewlines: true })
-    }
-    const ws = parseWorkState(text)
+    // rawTextOf reads every shape a spliced entry can arrive in; the hand-rolled
+    // loop that used to live here only knew two of them.
+    const ws = parseWorkState(rawTextOf(event))
     if (ws && (ws.goal || ws.next)) return ws
   }
   return null

@@ -621,6 +621,10 @@ export function buildUnits(state, {
 
     activeLines = []
     let kind = KIND_OF(event?.type)
+    // Not rawTextOf here: this is a decision («is this a genuine user turn?»), and
+    // the strict reader — role === 'user' — is what makes that decision mean
+    // something. rawTextOf is deliberately wider; it is for callers that only
+    // need the prose, not for deciding whether prose is a person speaking.
     const userText = renderUserText(event)
     const isInboxOrUser = event?.type === 'agent/inbox/spliced' || event?.type === 'user/message'
     const msgKind = (isInboxOrUser || userText) ? classifyInboxOrUserEvent(event) : 'user'

@@ -1,7 +1,7 @@
 // Classify and render background system/harness/observation injections so
 // they never masquerade as genuine user turns in the transcript.
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { renderUserText } from '../render/text.mjs'
+import { rawTextOf } from '../render/text.mjs'
 import { clipFlat, clipTo, visibleWidth, wrap } from './width.mjs'
 
 // Labels for the collapsed background-injection cards. The protocol tags this
@@ -30,31 +30,6 @@ const WORK_STATE_META = new Set(['work-state', 'work_state'])
 const OBS_META = new Set(['observation', 'acp:observation'])
 const SYS_META = new Set(['system', 'harness', 'hook', 'context', 'memory', 'auto-inject', 'cron', 'heartbeat'])
 
-const extractRawText = event => {
-  const fromUser = renderUserText(event)
-  if (fromUser) return fromUser
-  if (event?.type === 'agent/inbox/spliced') {
-    const parts = []
-    const inserted = Array.isArray(event.data?.inserted) ? event.data.inserted : []
-    for (const entry of inserted) {
-      if (typeof entry?.text === 'string' && entry.text.trim()) parts.push(entry.text)
-      const content = Array.isArray(entry?.content) ? entry.content : []
-      for (const block of content) {
-        if (block?.type === 'text' && block.text != null) parts.push(String(block.text))
-      }
-    }
-    return stripTerminalControls(parts.join('\n'), { preserveNewlines: true }).trim()
-  }
-  const content = event?.data?.message?.content ?? event?.data?.content
-  if (Array.isArray(content)) {
-    const parts = content.filter(b => b?.type === 'text' && b.text != null).map(b => String(b.text))
-    return stripTerminalControls(parts.join('\n'), { preserveNewlines: true }).trim()
-  }
-  if (typeof event?.data?.text === 'string') {
-    return stripTerminalControls(event.data.text, { preserveNewlines: true }).trim()
-  }
-  return ''
-}
 
 // The harness marks where a "user" message really came from. Reading it is the
 // only reliable way to tell a person from a plugin: the injected ones are shaped
@@ -79,8 +54,9 @@ export const sourceLabelOf = event => {
   return source.kind + form
 }
 
-/** Raw text of an event, whichever shape it arrived in (user message or inbox splice). */
-export const rawTextOf = event => extractRawText(event)
+// Re-exported so `view.mjs` keeps importing it from here; the one implementation
+// lives in render/text.mjs next to renderUserText, which it builds on.
+export { rawTextOf }
 
 const collectMetadataTags = event => {
   const tags = []
@@ -172,7 +148,7 @@ export function classifyInboxOrUserEvent(event) {
     if (WORK_STATE_META.has(tag)) return 'work-state'
     if (OBS_META.has(tag)) return 'observation'
   }
-  const clean = extractRawText(event)
+  const clean = rawTextOf(event)
   const contentKind = classifyByContent(clean)
   if (contentKind !== 'user') return contentKind
   for (const tag of tags) {
@@ -220,7 +196,7 @@ export function renderBackgroundEvent(event, { mode = 'collapsed', width = 80, p
   }
 
   const kind = classifyInboxOrUserEvent(event)
-  const text = extractRawText(event)
+  const text = rawTextOf(event)
 
   if (kind === 'work-state') {
     const ws = parseWorkState(text)

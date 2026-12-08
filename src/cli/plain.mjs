@@ -4,7 +4,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { randomUUID } from 'node:crypto'
 import { createSessionState } from '../session/store.mjs'
-import { renderEvent, renderUserText, eventText } from '../render/text.mjs'
+import { renderEvent, rawTextOf, eventText } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls, createControlStripper } from '../render/sanitize.mjs'
 import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/background.mjs'
@@ -95,7 +95,7 @@ export function createPlain({ rpc, BASE, cookie, followSession, followLiveSessio
     const renderUserOrBg = event => {
       const kind = classifyInboxOrUserEvent(event)
       if (kind === 'user') {
-        const text = renderUserText(event)
+        const text = rawTextOf(event)
         if (text) writeLine('\n❯ ' + text)
         return
       }
@@ -126,7 +126,7 @@ export function createPlain({ rpc, BASE, cookie, followSession, followLiveSessio
               renderUserOrBg(event)
               continue
             }
-            const userText = renderUserText(event)
+            const userText = rawTextOf(event)
             if (userText) writeLine('\n❯ ' + userText)
             for (const line of renderEvent(event, 'summary')) writeLine(line)
           }

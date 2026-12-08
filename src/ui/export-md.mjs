@@ -1,7 +1,7 @@
 // Export a session transcript cleanly to Markdown, plus shared structured extraction.
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
-import { renderUserText, eventText } from '../render/text.mjs'
+import { rawTextOf, eventText } from '../render/text.mjs'
 import { classifyInboxOrUserEvent } from './background.mjs'
 
 // Export text is `archive`: it leaves the terminal and has to read back the way
@@ -45,7 +45,7 @@ export function extractSessionExportData(state, { sessionId, includeTools = fals
 
     if (event.type === 'user/message' || event.type === 'agent/inbox/spliced') {
       if (classifyInboxOrUserEvent(event) !== 'user') continue
-      const text = cleanBlock(renderUserText(event, { tier: 'archive' }))
+      const text = cleanBlock(rawTextOf(event, { tier: 'archive' }))
       if (!text) continue
       counts.user += 1
       entries.push({ kind: 'user', seq, time, text })
