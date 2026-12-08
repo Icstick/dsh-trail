@@ -11,6 +11,33 @@ import { formatDuration, cleanInline } from '../render/text-utils.mjs'
 import { shortCwd, titleOf } from '../render/text.mjs'
 import { visibleWidth, clipTo, clipFlat, padTo } from './width.mjs'
 
+// User-facing strings for the top bar and the bottom divider, grouped by surface.
+// Hoisted so wording can be read (and later translated) without chasing the code.
+const LABELS = Object.freeze({
+  // title row
+  reconnecting: '重连中',
+  sessionPrefix: '会话 ',
+  // layout B telemetry row
+  runningTools: '工具执行中',
+  running: '运行中',
+  idle: '空闲 ',
+  idleAfterTurn: '空闲 \u00b7 上轮 ',
+  idleWithDot: '空闲 \u00b7 ',
+  queueAfter: ' \u00b7 队列 ',
+  queuePrefix: '队列 ',
+  ready: '就绪',
+  // search indicator
+  searchPrefix: '搜索 "',
+  searchHint: ' \u00b7 F3/Alt+G 跳转 \u00b7 Esc 清除',
+  // divider state labels
+  editingQueued: '编辑排队项',
+  steerMode: '插话模式',
+  // shortcut hints
+  hintNewline: ' 换行',
+  hintFold: ' 折叠',
+  hintSplit: ' 分屏',
+})
+
 export const SPARK_FRAMES = Object.freeze([
   '\u28c0\u28e4\u28f6\u28ff\u28f6\u28e4\u28c0\u28c0', // ⣀⣤⣶⣿⣶⣤⣀⣀
   '\u28e4\u28f6\u28ff\u28f6\u28e4\u28c0\u28c0\u28e4', // ⣤⣶⣿⣶⣤⣀⣀⣤
@@ -265,7 +292,7 @@ const resolveSharedTokens = (state, extra = {}, width = 0, opts = {}) => {
   const compact = width > 0 && width < 60
 
   const connected = Boolean(extra?.connected)
-  const dot = connected ? '\u25cf' : '\u25cb 重连中'
+  const dot = connected ? '\u25cf' : '\u25cb ' + LABELS.reconnecting
   const dotColor = connected ? (pal?.success || pal?.accent || '') : (pal?.warning || '')
 
   const rawId = String(state?.header?.id ?? opts?.sessionId ?? '').replace(/^session-/, '')
@@ -276,7 +303,7 @@ const resolveSharedTokens = (state, extra = {}, width = 0, opts = {}) => {
   const headerTitle = cleanInline(state?.header?.title ?? '')
   const title = fromTitleOf !== '(untitled)'
     ? fromTitleOf
-    : (headerTitle || (shortId ? '会话 ' + shortId : 'dsh-trail'))
+    : (headerTitle || (shortId ? LABELS.sessionPrefix + shortId : 'dsh-trail'))
 
   const rawCwd = cleanInline(state?.header?.cwd ?? '')
   const branch = showBranch
@@ -458,7 +485,7 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
   const runGlyph = extra?.spin === undefined || extra?.spin === null ? '\u27f3' : spinGlyph(extra.spin)
   const buildMidRunning = ({ withSpark = true, withRate = true, withElapsed = true } = {}) => {
     const toolActive = hasActiveToolCall(state) || bgCounts.jobs > 0 || bgCounts.agents > 0
-    const stateLabel = toolActive ? '工具执行中' : '运行中'
+    const stateLabel = toolActive ? LABELS.runningTools : LABELS.running
     const parts = [runGlyph + ' ' + stateLabel]
     if (withElapsed && timing.elapsedMs !== null) parts.push(formatDuration(timing.elapsedMs))
     if (withRate && timing.rateCps !== null) parts.push(timing.rateCps + 'c/s')
@@ -468,10 +495,10 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
   }
   const buildMidIdle = () => {
     if (timing.lastTurnDurationMs !== null) {
-      const base = (narrow80 ? '空闲 ' : '空闲 \u00b7 上轮 ') + formatDuration(timing.lastTurnDurationMs)
-      return extra?.queueSize > 0 ? base + ' \u00b7 队列 ' + extra.queueSize : base
+      const base = (narrow80 ? LABELS.idle : LABELS.idleAfterTurn) + formatDuration(timing.lastTurnDurationMs)
+      return extra?.queueSize > 0 ? base + LABELS.queueAfter + extra.queueSize : base
     }
-    return extra?.queueSize > 0 ? '队列 ' + extra.queueSize : '就绪'
+    return extra?.queueSize > 0 ? LABELS.queuePrefix + extra.queueSize : LABELS.ready
   }
 
   let midPlain = extra?.running ? buildMidRunning() : buildMidIdle()
@@ -649,7 +676,7 @@ const formatSearchLabel = ui => {
   const count = ui.search.matches?.length
     ? (ui.search.index + 1) + '/' + ui.search.matches.length
     : '0'
-  return '搜索 "' + clipFlat(ui.search.query, 14) + '" ' + count + ' · F3/Alt+G 跳转 · Esc 清除'
+  return LABELS.searchPrefix + clipFlat(ui.search.query, 14) + '" ' + count + LABELS.searchHint
 }
 
 const DEFAULT_SHORTCUT_SPECS = {
@@ -678,8 +705,8 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
 
   const searchLabel = formatSearchLabel(ui)
   const editLabel = ui?.editing
-    ? '\u270e 编辑排队项'
-    : (ui?.steer ? '\u21e2 插话模式' : searchLabel)
+    ? '\u270e ' + LABELS.editingQueued
+    : (ui?.steer ? '\u21e2 ' + LABELS.steerMode : searchLabel)
 
   if (layout === 'B') {
     return {
@@ -697,12 +724,12 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
   let liveRole = 'systemMuted'
   if (extra?.running) {
     liveRole = 'warning'
-    const labelVerb = (hasActiveToolCall(state) && !timing.activelyStreaming) ? '工具执行中' : '运行中'
+    const labelVerb = (hasActiveToolCall(state) && !timing.activelyStreaming) ? LABELS.runningTools : LABELS.running
     const buildRunning = ({ withSpark = true, withQueue = true, withRate = true, withElapsed = true } = {}) => {
       const parts = [runGlyph + ' ' + labelVerb]
       if (withElapsed && timing.elapsedMs !== null) parts.push(formatDuration(timing.elapsedMs))
       if (withRate && timing.rateCps !== null) parts.push(timing.rateCps + 'c/s')
-      if (withQueue && extra?.queueSize > 0) parts.push('队列 ' + extra.queueSize)
+      if (withQueue && extra?.queueSize > 0) parts.push(LABELS.queuePrefix + extra.queueSize)
       const base = parts.join(' \u00b7 ')
       const spark = withSpark && timing.activelyStreaming ? sparklineGlyph(extra?.spin, showSparkline) : ''
       return spark ? base + ' ' + spark : base
@@ -722,13 +749,13 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
       }
     }
   } else if (timing.lastTurnDurationMs !== null) {
-    liveText = '空闲 \u00b7 ' + formatDuration(timing.lastTurnDurationMs)
-      + (extra?.queueSize > 0 ? ' \u00b7 队列 ' + extra.queueSize : '')
+    liveText = LABELS.idleWithDot + formatDuration(timing.lastTurnDurationMs)
+      + (extra?.queueSize > 0 ? LABELS.queueAfter + extra.queueSize : '')
     if (visibleWidth(liveText) > maxLabelW) {
-      liveText = '空闲 \u00b7 ' + formatDuration(timing.lastTurnDurationMs)
+      liveText = LABELS.idleWithDot + formatDuration(timing.lastTurnDurationMs)
     }
   } else if (extra?.queueSize > 0) {
-    liveText = '队列 ' + extra.queueSize
+    liveText = LABELS.queuePrefix + extra.queueSize
     liveRole = 'warning'
   }
 
@@ -748,11 +775,11 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
   if (opts?.showShortcuts !== false && (width === 0 || width >= 55)) {
     const parts = []
     const nl = formatCompactShortcut(keymap, 'input:newline', '\u21e7\u23ce')
-    if (nl) parts.push(nl + ' 换行')
+    if (nl) parts.push(nl + LABELS.hintNewline)
     const fold = formatCompactShortcut(keymap, 'tools:cycle-level', '^O')
-    if (fold) parts.push(fold + ' 折叠')
+    if (fold) parts.push(fold + LABELS.hintFold)
     const splitKey = formatCompactShortcut(keymap, 'app:prefix', '^B')
-    if (splitKey) parts.push(splitKey + ' 分屏')
+    if (splitKey) parts.push(splitKey + LABELS.hintSplit)
     const hint = parts.join(' \u00b7 ')
     const labelW = ruleLabel ? visibleWidth(ruleLabel) + 4 : 0
     if (hint && (width === 0 || labelW + visibleWidth(hint) + 4 <= width)) {
