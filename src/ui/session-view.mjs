@@ -21,6 +21,14 @@ const LABELS = Object.freeze({
   handedOff: '已转交其他端',
   submitFailed: '提交失败：',
   pickFirst: '请先按数字选择',
+  secondsSuffix: ' 秒',
+  millisSuffix: ' 毫秒',
+  pathCopied: '已复制路径: ',
+  pathCopy: '复制路径: ',
+  localDiscard: ' · 按 x 本地丢弃',
+  submitTimeout: (failures, deadline) => '提交超时（第 ' + failures + ' 次）：Host 在 ' + deadline + '内没有确认 · 可重试',
+  submitFailedNth: failures => '提交失败（第 ' + failures + ' 次）：',
+  discardedLocally: '已本地丢弃（Host 可能仍在等待）',
 })
 import { MASCOT_MODES } from './ascii-art.mjs'
 import { createPending, isApproval, LOCAL_DISCARD_FAILURES } from '../session/pending.mjs'
@@ -73,7 +81,7 @@ const settleTimeoutError = ms => {
 
 // The toast spells the deadline out, so a short injected deadline reads as the
 // milliseconds it is instead of rounding down to '0 秒'.
-const settleDeadlineLabel = ms => (ms >= 1000 ? Math.round(ms / 1000) + ' 秒' : Math.round(ms) + ' 毫秒')
+const settleDeadlineLabel = ms => (ms >= 1000 ? Math.round(ms / 1000) + LABELS.secondsSuffix : Math.round(ms) + LABELS.millisSuffix)
 
 export async function openSession({
   sessionId,
@@ -677,7 +685,7 @@ export async function openSession({
       onCopy: text => {
         const res = copyWithFallback(text, { stream })
         toast.show(
-          res.ok ? ('已复制路径: ' + clipFlat(text, 40)) : ('复制路径: ' + clipFlat(text, 40)),
+          res.ok ? (LABELS.pathCopied + clipFlat(text, 40)) : (LABELS.pathCopy + clipFlat(text, 40)),
           { level: res.ok ? 'info' : 'warn', paneIndex: focus },
         )
       },
@@ -896,17 +904,17 @@ export async function openSession({
       // count reaches the limit it offers a way out that does not need the Host.
       pending.clearInFlight(item.eventId)
       const failures = pending.recordFailure(item.eventId)
-      const tail = failures >= LOCAL_DISCARD_FAILURES ? ' · 按 x 本地丢弃' : ''
+      const tail = failures >= LOCAL_DISCARD_FAILURES ? LABELS.localDiscard : ''
       if (error?.code === 'ERR_SETTLE_TIMEOUT') {
         // 'Unconfirmed', not 'the connection is gone': the card must not be marked
         // stale here, or three slow answers would read as a broken event stream.
         toast.show(
-          '提交超时（第 ' + failures + ' 次）：Host 在 ' + settleDeadlineLabel(settleDeadlineMs) + '内没有确认 · 可重试' + tail,
+          LABELS.submitTimeout(failures, settleDeadlineLabel(settleDeadlineMs)) + tail,
           { level: 'error', paneIndex: focus },
         )
       } else {
         const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 40)
-        toast.show('提交失败（第 ' + failures + ' 次）：' + msg + tail, { level: 'error', paneIndex: focus })
+        toast.show(LABELS.submitFailedNth(failures) + msg + tail, { level: 'error', paneIndex: focus })
       }
     } finally {
       if (timer) {
@@ -926,7 +934,7 @@ export async function openSession({
     if (!item) return
     pending.markAnswered(item.eventId)
     pending.remove(item.eventId)
-    toast.show('已本地丢弃（Host 可能仍在等待）', { level: 'warn', paneIndex: focus })
+    toast.show(LABELS.discardedLocally, { level: 'warn', paneIndex: focus })
     requestUrgentRedraw()
   }
 

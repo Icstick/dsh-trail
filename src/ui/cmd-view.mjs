@@ -234,7 +234,7 @@ const runCopyAndNotify = (ctx, value, { isCode, state, sessionId }) => {
   if (result.ok) {
     message = (isCode ? LABELS.copiedBlockPrefix : LABELS.copiedPrefix) + result.bytes + 'B (' + channelLabel + ')'
   } else if (result.reason === 'too-long') {
-    message = (isCode ? LABELS.blockTooLongPrefix : LABELS.textTooLongPrefix) + result.bytes + 'B），超出剪贴板上限'
+    message = (isCode ? LABELS.blockTooLongPrefix : LABELS.textTooLongPrefix) + result.bytes + LABELS.tooLongMid
   } else if (result.reason === 'unavailable' || result.reason === 'write-failed') {
     message = LABELS.copyUnavailable + shortCopyId(state, sessionId)
   } else {
@@ -613,7 +613,7 @@ export async function runViewCommand(text, ctx) {
       ui.popupOverride = null
       openList(ui, {
         title: LABELS.contrastTitlePrefix + contrastOptions.length + LABELS.countSuffix,
-        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        hint: LABELS.pickHint,
         rows: contrastOptions.map(opt => ({
           label: (opt.value === curContrast ? '● ' : '○ ') + padTo(opt.label, 8) + opt.desc,
           onEnter: () => {
