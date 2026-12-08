@@ -272,7 +272,7 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 | `src/connect/` | 8 | 1,818 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs`、`sleep.mjs` |
 | `src/daemon/` | 7 | 1,962 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs`、`control.mjs` |
 | `src/mcp/` | 4 | 1,639 | `server.mjs`（stdio 服务端）、`tools.mjs`（8 个工具）、`transport.mjs`、`confirm.mjs`（写操作授权） |
-| `src/render/` | 4 | 520 | `sanitize.mjs`（ECMA-48 净化状态机）、`text.mjs`、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
+| `src/render/` | 5 | 686 | `sanitize.mjs`（ECMA-48 净化状态机，三档）、`text.mjs`（`rawTextOf` 唯一的事件文本读者）、`fence.mjs`（围栏解析，渲染/导出/复制共用）、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
 | `src/session/` | 6 | 712 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问）、`frames.mjs`（帧→归一化）、`prompt.mjs`（选项归一化与请求匹配）、`turn-events.mjs`（回合判定）、`turn-recorder.mjs`（回合记录） |
 | `src/ui/` | 63 | 22,084 | 视图与渲染、顶栏（`status-bar`）、会话索引（`session-index`）、文件浏览器（`file-browser`）、git 面板（`git-panel`）、diff、主题、Markdown、浮层与交互 |
 | `src/verify/` | 3 | 404 | `stream2.mjs`、`stream.mjs`、`j1.mjs` |
