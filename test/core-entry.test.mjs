@@ -44,3 +44,51 @@ test('the package exposes both entries and the core one is not the same file', (
   assert.equal(pkg.exports['./core'].import, './dist/core.mjs')
   assert.notEqual(pkg.exports['.'].import, pkg.exports['./core'].import)
 })
+
+// The direct-import check above only sees one hop. This walks the whole graph:
+// whatever src/core/client.mjs imports, and whatever those import, and so on.
+// Without it, a helper one level down can quietly pull the renderer back in.
+const IMPORT_RE = /^\s*(?:import|export)[^'"]*from\s*'([^']+)'/gmu
+const BARE_IMPORT_RE = /^\s*import\s*'([^']+)'/gmu
+
+const resolveLocal = (fromFile, spec) => {
+  if (!spec.startsWith('.')) return null
+  const base = path.resolve(path.dirname(fromFile), spec)
+  for (const candidate of [base, base + '.mjs', path.join(base, 'index.mjs')]) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+  }
+  return null
+}
+
+const closureOf = entry => {
+  const seen = new Set()
+  const walk = file => {
+    if (seen.has(file)) return
+    seen.add(file)
+    const text = fs.readFileSync(file, 'utf8')
+    const specs = []
+    for (const match of text.matchAll(IMPORT_RE)) specs.push(match[1])
+    for (const match of text.matchAll(BARE_IMPORT_RE)) specs.push(match[1])
+    for (const spec of specs) {
+      const target = resolveLocal(file, spec)
+      if (target) walk(target)
+    }
+  }
+  walk(path.join(ROOT, entry))
+  return [...seen].map(file => path.relative(path.join(ROOT, 'src'), file).replace(/\\/g, '/'))
+}
+
+test('the core entry closure stays inside the library', () => {
+  const files = closureOf('src/core/client.mjs')
+  assert.ok(files.length > 10, 'the core entry really does have a closure')
+  const leaks = files.filter(file =>
+    /^(?:cli|daemon|mcp)\//u.test(file) || (/^ui\//u.test(file) && file !== 'ui/export-md.mjs'))
+  // A ratchet, not a finish line. 7 is what the graph looked like on 2026-12-08
+  // after moving classification, workspaces and the session index out of ui/;
+  // the goal is 0. Lower this whenever it drops, never raise it.
+  const CEILING = 7
+  assert.ok(
+    leaks.length <= CEILING,
+    'core closure grew to ' + leaks.length + ' out-of-layer files (ceiling ' + CEILING + '): ' + leaks.join(', '),
+  )
+})
