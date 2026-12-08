@@ -12,6 +12,34 @@ import { readArchivedSet } from '../ui/workspaces.mjs'
 import { createInputProcessor, isPrintable } from './home-input.mjs'
 import { buildSessionIndex, filterSessions, sortSessions, paintMatch } from '../ui/session-index.mjs'
 
+// Chrome of the interactive session picker.
+const LABELS = Object.freeze({
+  partOfTotalPrefix: '第 ',
+  partOfTotalMid: '/',
+  partOfTotalSuffix: ' 项',
+  nothing: '0/0 项',
+  archiveUnknown: '归档未知',
+  hiddenPrefix: '隐藏 ',
+  hiddenArchiveSuffix: ' 条归档',
+  hiddenSubagentsSuffix: ' 条子代理',
+  allSubagents: '子代理:全部',
+  splitFirstPrefix: '  分屏第1格: ',
+  splitFirstSuffix: ' -> Enter 选第2格',
+  filterTypingPrefix: '  过滤: ',
+  filterTypingSuffix: '  (Esc 清空 · Tab 切视图)',
+  filterIdlePrefix: '  过滤: 输入关键词 · Tab ',
+  filterIdleSuffix: ' · Ctrl+S 分屏',
+  noMatching: '  没有匹配的会话',
+  pickSecondHint: '↑↓ 选择第 2 格 · Enter 打开 · Esc 取消',
+  pickHintPrefix: '↑↓ 选 · Tab ',
+  pickHintMid: ' · Ctrl+S 分屏 · Ctrl+A 子代理 · Enter 打开 · Esc ',
+  clearWord: '清空',
+  exitWord: '退出',
+  outerTitle: 'dsh-trail · 会话',
+  splitOpenedPrefix: '分屏打开 ',
+  openedPrefix: '打开 ',
+})
+
 export const picker = async ({
   rpc,
   open,
@@ -132,16 +160,16 @@ export const picker = async ({
     const needle = filter.trim()
 
     const posText = filtered.length > 0
-      ? '第 ' + (index + 1) + '/' + filtered.length + ' 项'
-      : '0/0 项'
+      ? LABELS.partOfTotalPrefix + (index + 1) + LABELS.partOfTotalMid + filtered.length + LABELS.partOfTotalSuffix
+      : LABELS.nothing
     const modeTag = '[' + FILTER_LABELS[filterMode] + ']'
     const headPrefix = '  dsh-trail  ·  '
     const headSep = '  ·  '
     const chips = []
-    if (!archiveKnown) chips.push('归档未知')
-    if (hiddenArchive > 0) chips.push('隐藏 ' + hiddenArchive + ' 条归档')
-    if (hiddenSubagents > 0) chips.push('隐藏 ' + hiddenSubagents + ' 条子代理')
-    if (showSubagents) chips.push('子代理:全部')
+    if (!archiveKnown) chips.push(LABELS.archiveUnknown)
+    if (hiddenArchive > 0) chips.push(LABELS.hiddenPrefix + hiddenArchive + LABELS.hiddenArchiveSuffix)
+    if (hiddenSubagents > 0) chips.push(LABELS.hiddenPrefix + hiddenSubagents + LABELS.hiddenSubagentsSuffix)
+    if (showSubagents) chips.push(LABELS.allSubagents)
     const chipText = chips.length > 0 ? headSep + chips.join(headSep) : ''
     const modePosText = modeTag + ' ' + posText
     const fullHead = headPrefix + safeBase + headSep + modePosText + chipText
@@ -167,13 +195,13 @@ export const picker = async ({
       }
     }
     const splitNotice = splitFirst
-      ? '  分屏第1格: ' + clipFlat(splitFirst.title || splitFirst.id, 20) + ' -> Enter 选第2格'
+      ? LABELS.splitFirstPrefix + clipFlat(splitFirst.title || splitFirst.id, 20) + LABELS.splitFirstSuffix
       : ''
     const filterRaw = splitNotice
       ? splitNotice
       : (filter
-        ? '  过滤: ' + filter + '  (Esc 清空 · Tab 切视图)'
-        : '  过滤: 输入关键词 · Tab ' + FILTER_LABELS[filterMode] + ' · Ctrl+S 分屏')
+        ? LABELS.filterTypingPrefix + filter + LABELS.filterTypingSuffix
+        : LABELS.filterIdlePrefix + FILTER_LABELS[filterMode] + LABELS.filterIdleSuffix)
 
     const lines = [
       '',
@@ -183,7 +211,7 @@ export const picker = async ({
     ]
 
     if (filtered.length === 0) {
-      lines.push(paint(pal.dim || '', clipTo('  没有匹配的会话', columns)))
+      lines.push(paint(pal.dim || '', clipTo(LABELS.noMatching, columns)))
     } else {
       const end = Math.min(filtered.length, scrollOffset + visible)
       const selStyle = (pal.selectionBg ?? '') + (pal.selectionFg ?? '')
@@ -228,14 +256,14 @@ export const picker = async ({
     }
 
     const status = splitFirst
-      ? '\u2191\u2193 选择第 2 格 · Enter 打开 · Esc 取消'
-      : '\u2191\u2193 选 · Tab ' + FILTER_LABELS[filterMode] + ' · Ctrl+S 分屏 · Ctrl+A 子代理 · Enter 打开 · Esc ' + (filter ? '清空' : '退出')
+      ? LABELS.pickSecondHint
+      : LABELS.pickHintPrefix + FILTER_LABELS[filterMode] + LABELS.pickHintMid + (filter ? LABELS.clearWord : LABELS.exitWord)
     screen.draw(lines, {
       input: '',
       prompt: '',
       footer: status,
       outerBorder: useOuterBorder,
-      outerTitle: 'dsh-trail · 会话',
+      outerTitle: LABELS.outerTitle,
       outerBadge: FILTER_LABELS[filterMode] + ' · ' + posText,
       palette: pal,
       capability,
@@ -412,11 +440,11 @@ export const picker = async ({
 
   if (chosen) {
     if (splitFirst) {
-      stdout.write('分屏打开 ' + splitFirst.id + ' + ' + chosen.id + '\n')
+      stdout.write(LABELS.splitOpenedPrefix + splitFirst.id + ' + ' + chosen.id + '\n')
       const openRes = await open(splitFirst.id, chosen.id)
       return { chosen: splitFirst, second: chosen, ...(openRes?.action ? { action: openRes.action } : {}) }
     }
-    stdout.write('打开 ' + chosen.id + '  ' + chosen.title + '\n')
+    stdout.write(LABELS.openedPrefix + chosen.id + '  ' + chosen.title + '\n')
     const openRes = await open(chosen.id)
     return { chosen, ...(openRes?.action ? { action: openRes.action } : {}) }
   }
