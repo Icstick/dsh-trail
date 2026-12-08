@@ -13,6 +13,102 @@ import { PRESETS } from './theme.mjs'
 import { ART_PACK_OPTIONS, ART_PACKS, isValidArtPack, normalizeArtPack } from './art-pack.mjs'
 import { MASCOT_MODES, MASCOT_POSES, resolveMascotPose, renderMascotPreview } from './ascii-art.mjs'
 
+// Notes, titles and hints for the slash commands handled in this module.
+// The key-label map and the style/mascot option tables stay above as they are:
+// they are already tables, and one more indirection would only hide them.
+const LABELS = Object.freeze({
+  helpComplete: '补全命令、参数或 @路径',
+  helpHistory: '翻阅输入历史（或 Ctrl+↑/↓）',
+  helpPrefix: 'o 分屏 · r 最近 · w 焦点 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格',
+  helpSearch: '跳转上/下一处搜索命中（或 Ctrl+G / Alt+G）',
+  helpBlock: '切换选中代码块（配合 /copy 复制）',
+  helpAt: '引用文件或目录',
+  helpTitle: '帮助',
+  helpHint: '↑↓ 翻 · Esc 关闭',
+  modelPrefix: '模型：',
+  globalDefaultPrefix: '全局默认：',
+  modelPopupTitle: '模型',
+  noModels: '  无可选模型',
+  escClose: 'Esc 关闭',
+  modelCountPrefix: '模型 ',
+  modelCountSuffix: ' 个',
+  modelHint: 'Enter 切当前会话 · g 设全局默认 · Esc 关闭',
+  modelOpFailed: '模型操作失败：',
+  usageModelGlobal: '用法：/model global <序号>',
+  noSuchModelPrefix: '没有第 ',
+  noSuchModelSuffix: ' 个模型',
+  expandedAll: '已展开全部',
+  nothingToFold: '这段会话还没有可折叠的内容',
+  folded: '已折叠',
+  expandedState: '已展开',
+  selectedOne: '选中的那条',
+  lastOne: '最后一条',
+  wrapOpen: '（',
+  wrapClose: '）',
+  usageCopyCode: '用法：/copy code [序号]',
+  noCodeBlocks: '没有可复制的代码块',
+  noSuchBlockPrefix: '没有第 ',
+  noSuchBlockMid: ' 个代码块（共 ',
+  noSuchBlockSuffix: ' 个）',
+  sysClipboard: '系统剪贴板',
+  copiedBlockPrefix: '已复制代码块 ',
+  blockTooLongPrefix: '代码块过长（',
+  tooLongMid: 'B），超出剪贴板上限',
+  copyFailed: '复制失败：OSC52 与系统剪贴板均不可用',
+  noCopyableText: '没有可复制的文字',
+  selectedEmpty: '（选中项为空）',
+  copiedPrefix: '已复制 ',
+  textTooLongPrefix: '内容过长（',
+  detailsTitle: '详细程度',
+  detailsHint: '↑↓ 选 · Enter 切下一档 · Esc 关闭',
+  currentPrefix: '  当前 ',
+  optionsPrefix: '  可选 ',
+  unknownCategoryPrefix: '未知类别：',
+  themeTitlePrefix: '主题 (',
+  countSuffix: ')',
+  pickHint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+  themeSwitchedPrefix: '已切换主题：',
+  themeUnsupported: '当前模式不支持切换主题',
+  unknownThemePrefix: '未知主题：',
+  optionalOpen: '（可选 ',
+  optionalClose: '）',
+  artTitlePrefix: '视觉风格 (',
+  artSwitchedPrefix: '已切换视觉风格：',
+  artUnsupported: '当前模式不支持切换视觉风格',
+  unknownArtPrefix: '未知视觉风格：',
+  usageBorder: '用法：/border [on|off]',
+  borderPrefix: '外边框：',
+  onWord: '开',
+  offWord: '关',
+  borderUnsupported: '当前模式不支持切换外边框',
+  layoutTitle: '顶栏布局与附加项',
+  layoutCHint: '上身份 + 下分割线瞬态（默认）',
+  layoutBHint: '双行状态、任务计数与配额条',
+  currentOn: '当前：开',
+  currentOff: '当前：关',
+  layoutSwitchedPrefix: '已切换顶栏布局：',
+  layoutUnsupported: '当前模式不支持切换顶栏布局',
+  topIdPrefix: '顶栏短 ID：',
+  topBranchPrefix: '顶栏目录/分支：',
+  sparkPrefix: '速率微图：',
+  topOptionUnsupported: '当前模式不支持切换顶栏选项',
+  usageLayoutId: '用法：/layout id [on|off]',
+  usageLayoutBranch: '用法：/layout branch [on|off]',
+  usageLayoutSpark: '用法：/layout spark [on|off]',
+  usageLayout: '用法：/layout [B|C|id|branch|spark]',
+  styleTitlePrefix: '过程事件风格 (',
+  styleSwitchedPrefix: '已切换过程风格：',
+  styleUnsupported: '当前模式不支持切换过程风格',
+  usageStyle: '用法：/style [1|2|3]',
+  autoLabel: 'auto (自动联动)',
+  mascotTitlePrefix: '看板娘姿态 (当前: ',
+  mascotHint: '↑↓ 选 · Enter 切换 · p 预览 · Esc 关闭',
+  mascotPrefix: '看板娘：',
+  mascotUnsupported: '当前模式不支持切换看板娘',
+  unknownMascotPrefix: '未知看板娘姿态：',
+  usageMascot: '用法：/mascot [auto|idle|slacking|working|duo|list|preview]',
+})
+
 const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
 
 export function extractCodeBlocks(rawText) {
@@ -112,16 +208,16 @@ export async function runViewCommand(text, ctx) {
     }))
     const commands = COMMANDS.map(command => ({ label: padTo(command.name, 16) + command.description }))
     const extraHints = [
-      { label: padTo('Tab / Shift+Tab', 16) + '补全命令、参数或 @路径' },
-      { label: padTo('Alt+P / Alt+N', 16) + '翻阅输入历史（或 Ctrl+↑/↓）' },
-      { label: padTo('Ctrl+B 子键', 16) + 'o 分屏 · r 最近 · w 焦点 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格' },
-      { label: padTo('F3 / Shift+F3', 16) + '跳转上/下一处搜索命中（或 Ctrl+G / Alt+G）' },
-      { label: padTo('Alt+C', 16) + '切换选中代码块（配合 /copy 复制）' },
-      { label: padTo('@路径', 16) + '引用文件或目录' },
+      { label: padTo('Tab / Shift+Tab', 16) + LABELS.helpComplete },
+      { label: padTo('Alt+P / Alt+N', 16) + LABELS.helpHistory },
+      { label: padTo('Ctrl+B 子键', 16) + LABELS.helpPrefix },
+      { label: padTo('F3 / Shift+F3', 16) + LABELS.helpSearch },
+      { label: padTo('Alt+C', 16) + LABELS.helpBlock },
+      { label: padTo('@路径', 16) + LABELS.helpAt },
     ]
     openList(ui, {
-      title: '帮助',
-      hint: '↑↓ 翻 · Esc 关闭',
+      title: LABELS.helpTitle,
+      hint: LABELS.helpHint,
       rows: [...keys, { label: '' }, ...extraHints, { label: '' }, ...commands],
     })
     if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
@@ -156,7 +252,7 @@ export async function runViewCommand(text, ctx) {
         ui.popupOverride = null
         notifyNote(
           ctx,
-          '模型：' + cleanInline(selected.provider ?? provider) + '/' + cleanInline(selected.model ?? model),
+          LABELS.modelPrefix + cleanInline(selected.provider ?? provider) + '/' + cleanInline(selected.model ?? model),
           { level: 'success' },
         )
         redraw()
@@ -171,25 +267,25 @@ export async function runViewCommand(text, ctx) {
         })
         closeList(ui)
         ui.popupOverride = null
-        notifyNote(ctx, '全局默认：' + cleanInline(provider) + '/' + cleanInline(model), { level: 'success' })
+        notifyNote(ctx, LABELS.globalDefaultPrefix + cleanInline(provider) + '/' + cleanInline(model), { level: 'success' })
         redraw()
       }
       if (!args) {
         if (flat.length === 0) {
-          ui.popupOverride = ['模型', '  无可选模型']
-          notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+          ui.popupOverride = [LABELS.modelPopupTitle, LABELS.noModels]
+          notifyNote(ctx, LABELS.escClose, { level: 'info' })
           redraw(); return true
         }
         openList(ui, {
-          title: '模型 ' + flat.length + ' 个',
-          hint: 'Enter 切当前会话 · g 设全局默认 · Esc 关闭',
+          title: LABELS.modelCountPrefix + flat.length + LABELS.modelCountSuffix,
+          hint: LABELS.modelHint,
           rows: flat.map(entry => ({
             label: (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
             onEnter: async () => {
               try {
                 await selectForSession(entry.provider, entry.model)
               } catch (error) {
-                notifyNote(ctx, formatNoteError('模型操作失败：', error, 60), { level: 'error' })
+                notifyNote(ctx, formatNoteError(LABELS.modelOpFailed, error, 60), { level: 'error' })
                 redraw()
               }
             },
@@ -198,7 +294,7 @@ export async function runViewCommand(text, ctx) {
                 try {
                   await setGlobal(entry.provider, entry.model)
                 } catch (error) {
-                  notifyNote(ctx, formatNoteError('模型操作失败：', error, 60), { level: 'error' })
+                  notifyNote(ctx, formatNoteError(LABELS.modelOpFailed, error, 60), { level: 'error' })
                   redraw()
                 }
               },
@@ -211,14 +307,14 @@ export async function runViewCommand(text, ctx) {
       if (args === 'global' || args.startsWith('global ')) {
         const rest = args.slice(6).trim()
         const choice = /^\d+$/u.test(rest) ? flat[Number(rest) - 1] : null
-        if (!choice) throw new Error('用法：/model global <序号>')
+        if (!choice) throw new Error(LABELS.usageModelGlobal)
         await setGlobal(choice.provider, choice.model)
         return true
       }
       let pick = null
       if (/^\d+$/u.test(args)) {
         pick = flat[Number(args) - 1]
-        if (!pick) throw new Error('没有第 ' + args + ' 个模型')
+        if (!pick) throw new Error(LABELS.noSuchModelPrefix + args + LABELS.noSuchModelSuffix)
       } else {
         const [provider, model, effort] = args.split(/\s+/u)
         pick = {
@@ -230,7 +326,7 @@ export async function runViewCommand(text, ctx) {
       await selectForSession(pick.provider, pick.model, pick.effort)
       return true
     } catch (error) {
-      notifyNote(ctx, formatNoteError('模型操作失败：', error, 60), { level: 'error' })
+      notifyNote(ctx, formatNoteError(LABELS.modelOpFailed, error, 60), { level: 'error' })
     }
     redraw(); return true
   }
@@ -239,13 +335,13 @@ export async function runViewCommand(text, ctx) {
     if (!ui.folded) ui.folded = new Set()
     if (text === '/unfold') {
       ui.folded.clear()
-      notifyNote(ctx, '已展开全部', { level: 'info' })
+      notifyNote(ctx, LABELS.expandedAll, { level: 'info' })
       redraw(); return true
     }
     const processStyle = typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : undefined
     const targetId = ui.anchor ?? lastVisibleUnitId(state, { details: details.values, processStyle, folded: ui.folded })
     if (!targetId) {
-      notifyNote(ctx, '这段会话还没有可折叠的内容', { level: 'info' })
+      notifyNote(ctx, LABELS.nothingToFold, { level: 'info' })
     } else {
       const res = toggleUnitFold(ui.folded, state, targetId, { details: details.values, processStyle })
       const postUnits = buildUnits(state, {
@@ -261,7 +357,7 @@ export async function runViewCommand(text, ctx) {
         : Boolean(res.folded)
       notifyNote(
         ctx,
-        (visuallyFolded ? '已折叠' : '已展开') + (ui.anchor ? '选中的那条' : '最后一条') + '（' + cleanInline(res.id) + '）',
+        (visuallyFolded ? LABELS.folded : LABELS.expandedState) + (ui.anchor ? LABELS.selectedOne : LABELS.lastOne) + LABELS.wrapOpen + cleanInline(res.id) + LABELS.wrapClose,
         { level: 'info' },
       )
     }
@@ -277,7 +373,7 @@ export async function runViewCommand(text, ctx) {
     if (isCodeCmd || isSelectedBlock) {
       const arg = isCodeCmd ? text.slice(10).trim() : ''
       if (arg && (!/^\d+$/u.test(arg) || Number(arg) < 1)) {
-        notifyNote(ctx, '用法：/copy code [序号]', { level: 'warn' })
+        notifyNote(ctx, LABELS.usageCopyCode, { level: 'warn' })
         redraw(); return true
       }
       const wantedIdx = isCodeCmd
@@ -301,11 +397,11 @@ export async function runViewCommand(text, ctx) {
         }
       }
       if (blocks.length === 0) {
-        notifyNote(ctx, '没有可复制的代码块', { level: 'warn' })
+        notifyNote(ctx, LABELS.noCodeBlocks, { level: 'warn' })
         redraw(); return true
       }
       if (wantedIdx < 1 || wantedIdx > blocks.length) {
-        notifyNote(ctx, '没有第 ' + wantedIdx + ' 个代码块（共 ' + blocks.length + ' 个）', { level: 'warn' })
+        notifyNote(ctx, LABELS.noSuchBlockPrefix + wantedIdx + LABELS.noSuchBlockMid + blocks.length + LABELS.noSuchBlockSuffix, { level: 'warn' })
         redraw(); return true
       }
       const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
@@ -315,13 +411,13 @@ export async function runViewCommand(text, ctx) {
         exec: ctx.clipboardExec,
       }
       const result = copyFn(blocks[wantedIdx - 1], copyOpts)
-      const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
+      const channelLabel = result.channel === 'system' ? LABELS.sysClipboard : 'OSC52'
       const message = result.ok
-        ? '已复制代码块 ' + result.bytes + 'B (' + channelLabel + ')'
+        ? LABELS.copiedBlockPrefix + result.bytes + 'B (' + channelLabel + ')'
         : result.reason === 'too-long'
-          ? '代码块过长（' + result.bytes + 'B），超出剪贴板上限'
+          ? LABELS.blockTooLongPrefix + result.bytes + LABELS.tooLongMid
           : (result.reason === 'unavailable' || result.reason === 'write-failed')
-            ? '复制失败：OSC52 与系统剪贴板均不可用'
+            ? LABELS.copyFailed
             : '没有可复制的代码块'
       const level = result.ok
         ? 'success'
@@ -341,7 +437,7 @@ export async function runViewCommand(text, ctx) {
       value = eventText(event)
     }
     if (!value.trim()) {
-      notifyNote(ctx, '没有可复制的文字' + (id ? '（选中项为空）' : ''), { level: 'warn' })
+      notifyNote(ctx, LABELS.noCopyableText + (id ? LABELS.selectedEmpty : ''), { level: 'warn' })
     } else {
       const copyFn = typeof ctx.copy === 'function' ? ctx.copy : copyWithFallback
       const copyOpts = {
@@ -350,14 +446,14 @@ export async function runViewCommand(text, ctx) {
         exec: ctx.clipboardExec,
       }
       const result = copyFn(value, copyOpts)
-      const channelLabel = result.channel === 'system' ? '系统剪贴板' : 'OSC52'
+      const channelLabel = result.channel === 'system' ? LABELS.sysClipboard : 'OSC52'
       const message = result.ok
-        ? '已复制 ' + result.bytes + 'B (' + channelLabel + ')'
+        ? LABELS.copiedPrefix + result.bytes + 'B (' + channelLabel + ')'
         : result.reason === 'too-long'
-          ? '内容过长（' + result.bytes + 'B），超出剪贴板上限'
+          ? LABELS.textTooLongPrefix + result.bytes + LABELS.tooLongMid
           : (result.reason === 'unavailable' || result.reason === 'write-failed')
-            ? '复制失败：OSC52 与系统剪贴板均不可用'
-            : '没有可复制的文字'
+            ? LABELS.copyFailed
+            : LABELS.noCopyableText
       const level = result.ok
         ? 'success'
         : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
@@ -372,8 +468,8 @@ export async function runViewCommand(text, ctx) {
       const prevOffset = ui.list?.scrollOffset ?? 0
       ui.popupOverride = null
       const list = openList(ui, {
-        title: '详细程度',
-        hint: '↑↓ 选 · Enter 切下一档 · Esc 关闭',
+        title: LABELS.detailsTitle,
+        hint: LABELS.detailsHint,
         rows: CATEGORIES.map(category => ({
           label: padTo(category, 12) + padTo(details.get(category), 11) + '(' + LEVELS[category].join(' / ') + ')',
           onEnter: () => {
@@ -395,9 +491,9 @@ export async function runViewCommand(text, ctx) {
     } else if (parts.length === 1) {
       const category = cleanInline(parts[0])
       ui.popupOverride = CATEGORIES.includes(category)
-        ? [category, '  当前 ' + details.get(category), '  可选 ' + LEVELS[category].join(' / ')]
-        : ['未知类别：' + clipFlat(category, 32), '  可选 ' + CATEGORIES.join(' ')]
-      notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+        ? [category, LABELS.currentPrefix + details.get(category), LABELS.optionsPrefix + LEVELS[category].join(' / ')]
+        : [LABELS.unknownCategoryPrefix + clipFlat(category, 32), LABELS.optionsPrefix + CATEGORIES.join(' ')]
+      notifyNote(ctx, LABELS.escClose, { level: 'info' })
     } else {
       const category = cleanInline(parts[0])
       const level = cleanInline(parts[1])
@@ -419,17 +515,17 @@ export async function runViewCommand(text, ctx) {
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '主题 (' + presetNames.length + ')',
-        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        title: LABELS.themeTitlePrefix + presetNames.length + LABELS.countSuffix,
+        hint: LABELS.pickHint,
         rows: presetNames.map(name => ({
           label: (name === currentName ? '● ' : '○ ') + name,
           onEnter: () => {
             closeList(ui)
             if (typeof ctx.setTheme === 'function') {
               ctx.setTheme(name)
-              notifyNote(ctx, '已切换主题：' + name, { level: 'success' })
+              notifyNote(ctx, LABELS.themeSwitchedPrefix + name, { level: 'success' })
             } else {
-              notifyNote(ctx, '当前模式不支持切换主题', { level: 'warn' })
+              notifyNote(ctx, LABELS.themeUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -438,14 +534,14 @@ export async function runViewCommand(text, ctx) {
       redraw(); return true
     }
     if (!Object.hasOwn(PRESETS, arg)) {
-      notifyNote(ctx, '未知主题：' + clipFlat(arg, 24) + '（可选 ' + presetNames.join('/') + '）', { level: 'warn' })
+      notifyNote(ctx, LABELS.unknownThemePrefix + clipFlat(arg, 24) + LABELS.optionalOpen + presetNames.join('/') + LABELS.optionalClose, { level: 'warn' })
       redraw(); return true
     }
     if (typeof ctx.setTheme === 'function') {
       ctx.setTheme(arg)
-      notifyNote(ctx, '已切换主题：' + arg, { level: 'success' })
+      notifyNote(ctx, LABELS.themeSwitchedPrefix + arg, { level: 'success' })
     } else {
-      notifyNote(ctx, '当前模式不支持切换主题', { level: 'warn' })
+      notifyNote(ctx, LABELS.themeUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -457,17 +553,17 @@ export async function runViewCommand(text, ctx) {
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '视觉风格 (' + ART_PACK_OPTIONS.length + ')',
-        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        title: LABELS.artTitlePrefix + ART_PACK_OPTIONS.length + LABELS.countSuffix,
+        hint: LABELS.pickHint,
         rows: ART_PACK_OPTIONS.map(opt => ({
           label: (opt.id === curPack ? '● ' : '○ ') + padTo(opt.label, 14) + opt.desc,
           onEnter: () => {
             closeList(ui)
             if (typeof ctx.setArtPack === 'function') {
               ctx.setArtPack(opt.id)
-              notifyNote(ctx, '已切换视觉风格：' + opt.id, { level: 'success' })
+              notifyNote(ctx, LABELS.artSwitchedPrefix + opt.id, { level: 'success' })
             } else {
-              notifyNote(ctx, '当前模式不支持切换视觉风格', { level: 'warn' })
+              notifyNote(ctx, LABELS.artUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -479,14 +575,14 @@ export async function runViewCommand(text, ctx) {
       ? arg
       : (arg === '1' || arg === '2' || arg === 'engineering-order' || arg === 'whale-cat-atelier' ? normalizeArtPack(arg) : null)
     if (!normalized || !ART_PACKS.includes(normalized)) {
-      notifyNote(ctx, '未知视觉风格：' + clipFlat(arg, 24) + '（可选 ' + ART_PACKS.join('/') + '）', { level: 'warn' })
+      notifyNote(ctx, LABELS.unknownArtPrefix + clipFlat(arg, 24) + LABELS.optionalOpen + ART_PACKS.join('/') + LABELS.optionalClose, { level: 'warn' })
       redraw(); return true
     }
     if (typeof ctx.setArtPack === 'function') {
       ctx.setArtPack(normalized)
-      notifyNote(ctx, '已切换视觉风格：' + normalized, { level: 'success' })
+      notifyNote(ctx, LABELS.artSwitchedPrefix + normalized, { level: 'success' })
     } else {
-      notifyNote(ctx, '当前模式不支持切换视觉风格', { level: 'warn' })
+      notifyNote(ctx, LABELS.artUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -498,14 +594,14 @@ export async function runViewCommand(text, ctx) {
     else if (arg === 'on' || arg === 'true' || arg === '1') nextVal = true
     else if (arg === 'off' || arg === 'false' || arg === '0') nextVal = false
     else {
-      notifyNote(ctx, '用法：/border [on|off]', { level: 'warn' })
+      notifyNote(ctx, LABELS.usageBorder, { level: 'warn' })
       redraw(); return true
     }
     if (typeof ctx.setOuterBorder === 'function') {
       const applied = ctx.setOuterBorder(nextVal)
-      notifyNote(ctx, '外边框：' + (applied ? '开' : '关'), { level: 'info' })
+      notifyNote(ctx, LABELS.borderPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
     } else {
-      notifyNote(ctx, '当前模式不支持切换外边框', { level: 'warn' })
+      notifyNote(ctx, LABELS.borderUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -520,70 +616,70 @@ export async function runViewCommand(text, ctx) {
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '顶栏布局与附加项',
-        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        title: LABELS.layoutTitle,
+        hint: LABELS.pickHint,
         rows: [
           {
-            label: (curLayout === 'C' ? '● ' : '○ ') + padTo('C · 单行静态顶栏', 20) + '上身份 + 下分割线瞬态（默认）',
+            label: (curLayout === 'C' ? '● ' : '○ ') + padTo('C · 单行静态顶栏', 20) + LABELS.layoutCHint,
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setStatusBarLayout === 'function') {
                 const applied = ctx.setStatusBarLayout('C')
-                notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+                notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
               } else {
-                notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+                notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
               }
               redraw()
             },
           },
           {
-            label: (curLayout === 'B' ? '● ' : '○ ') + padTo('B · 双层工作台顶栏', 20) + '双行状态、任务计数与配额条',
+            label: (curLayout === 'B' ? '● ' : '○ ') + padTo('B · 双层工作台顶栏', 20) + LABELS.layoutBHint,
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setStatusBarLayout === 'function') {
                 const applied = ctx.setStatusBarLayout('B')
-                notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+                notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
               } else {
-                notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+                notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
               }
               redraw()
             },
           },
           {
-            label: (curId ? '\u2611\uFE0E ' : '☐ ') + padTo('id · 会话短 #ID', 20) + (curId ? '当前：开' : '当前：关'),
+            label: (curId ? '\u2611\uFE0E ' : '☐ ') + padTo('id · 会话短 #ID', 20) + (curId ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setShowSessionId === 'function') {
                 const applied = ctx.setShowSessionId()
-                notifyNote(ctx, '顶栏短 ID：' + (applied ? '开' : '关'), { level: 'info' })
+                notifyNote(ctx, LABELS.topIdPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
               } else {
-                notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+                notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
               redraw()
             },
           },
           {
-            label: (curBranch ? '\u2611\uFE0E ' : '☐ ') + padTo('branch · 目录/分支', 20) + (curBranch ? '当前：开' : '当前：关'),
+            label: (curBranch ? '\u2611\uFE0E ' : '☐ ') + padTo('branch · 目录/分支', 20) + (curBranch ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setShowBranch === 'function') {
                 const applied = ctx.setShowBranch()
-                notifyNote(ctx, '顶栏目录/分支：' + (applied ? '开' : '关'), { level: 'info' })
+                notifyNote(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
               } else {
-                notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+                notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
               redraw()
             },
           },
           {
-            label: (curSpark ? '\u2611\uFE0E ' : '☐ ') + padTo('spark · 速率微图', 20) + (curSpark ? '当前：开' : '当前：关'),
+            label: (curSpark ? '\u2611\uFE0E ' : '☐ ') + padTo('spark · 速率微图', 20) + (curSpark ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setShowSparkline === 'function') {
                 const applied = ctx.setShowSparkline()
-                notifyNote(ctx, '速率微图：' + (applied ? '开' : '关'), { level: 'info' })
+                notifyNote(ctx, LABELS.sparkPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
               } else {
-                notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+                notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
               redraw()
             },
@@ -598,18 +694,18 @@ export async function runViewCommand(text, ctx) {
     if (toks.length === 1 && (sub === 'b' || sub === 'top-double' || sub === 'double')) {
       if (typeof ctx.setStatusBarLayout === 'function') {
         const applied = ctx.setStatusBarLayout('B')
-        notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+        notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
       } else {
-        notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+        notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
     if (toks.length === 1 && (sub === 'c' || sub === 'split-anchor' || sub === 'split')) {
       if (typeof ctx.setStatusBarLayout === 'function') {
         const applied = ctx.setStatusBarLayout('C')
-        notifyNote(ctx, '已切换顶栏布局：' + applied, { level: 'success' })
+        notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
       } else {
-        notifyNote(ctx, '当前模式不支持切换顶栏布局', { level: 'warn' })
+        notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -624,47 +720,47 @@ export async function runViewCommand(text, ctx) {
     if (toks.length <= 2 && (sub === 'id' || sub === 'sessionid')) {
       const nextVal = parseToggle(toks[1])
       if (nextVal === undefined) {
-        notifyNote(ctx, '用法：/layout id [on|off]', { level: 'warn' })
+        notifyNote(ctx, LABELS.usageLayoutId, { level: 'warn' })
         redraw(); return true
       }
       if (typeof ctx.setShowSessionId === 'function') {
         const applied = ctx.setShowSessionId(nextVal)
-        notifyNote(ctx, '顶栏短 ID：' + (applied ? '开' : '关'), { level: 'info' })
+        notifyNote(ctx, LABELS.topIdPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
       } else {
-        notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+        notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
     if (toks.length <= 2 && sub === 'branch') {
       const nextVal = parseToggle(toks[1])
       if (nextVal === undefined) {
-        notifyNote(ctx, '用法：/layout branch [on|off]', { level: 'warn' })
+        notifyNote(ctx, LABELS.usageLayoutBranch, { level: 'warn' })
         redraw(); return true
       }
       if (typeof ctx.setShowBranch === 'function') {
         const applied = ctx.setShowBranch(nextVal)
-        notifyNote(ctx, '顶栏目录/分支：' + (applied ? '开' : '关'), { level: 'info' })
+        notifyNote(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
       } else {
-        notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+        notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
     if (toks.length <= 2 && (sub === 'spark' || sub === 'sparkline')) {
       const nextVal = parseToggle(toks[1])
       if (nextVal === undefined) {
-        notifyNote(ctx, '用法：/layout spark [on|off]', { level: 'warn' })
+        notifyNote(ctx, LABELS.usageLayoutSpark, { level: 'warn' })
         redraw(); return true
       }
       if (typeof ctx.setShowSparkline === 'function') {
         const applied = ctx.setShowSparkline(nextVal)
-        notifyNote(ctx, '速率微图：' + (applied ? '开' : '关'), { level: 'info' })
+        notifyNote(ctx, LABELS.sparkPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
       } else {
-        notifyNote(ctx, '当前模式不支持切换顶栏选项', { level: 'warn' })
+        notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
 
-    notifyNote(ctx, '用法：/layout [B|C|id|branch|spark]', { level: 'warn' })
+    notifyNote(ctx, LABELS.usageLayout, { level: 'warn' })
     redraw(); return true
   }
 
@@ -682,17 +778,17 @@ export async function runViewCommand(text, ctx) {
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '过程事件风格 (' + styleOptions.length + ')',
-        hint: '↑↓ 选 · Enter 切换 · Esc 关闭',
+        title: LABELS.styleTitlePrefix + styleOptions.length + LABELS.countSuffix,
+        hint: LABELS.pickHint,
         rows: styleOptions.map(opt => ({
           label: (opt.id === curStyle ? '● ' : '○ ') + padTo(opt.label, 22) + opt.desc,
           onEnter: () => {
             closeList(ui)
             if (typeof ctx.setProcessStyle === 'function') {
               const applied = ctx.setProcessStyle(opt.id)
-              notifyNote(ctx, '已切换过程风格：' + applied, { level: 'success' })
+              notifyNote(ctx, LABELS.styleSwitchedPrefix + applied, { level: 'success' })
             } else {
-              notifyNote(ctx, '当前模式不支持切换过程风格', { level: 'warn' })
+              notifyNote(ctx, LABELS.styleUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -706,14 +802,14 @@ export async function runViewCommand(text, ctx) {
     else if (rawArg === '2' || rawArg === 'tree') styleNum = 2
     else if (rawArg === '3' || rawArg === 'pill') styleNum = 3
     if (styleNum === null) {
-      notifyNote(ctx, '用法：/style [1|2|3]', { level: 'warn' })
+      notifyNote(ctx, LABELS.usageStyle, { level: 'warn' })
       redraw(); return true
     }
     if (typeof ctx.setProcessStyle === 'function') {
       const applied = ctx.setProcessStyle(styleNum)
-      notifyNote(ctx, '已切换过程风格：' + applied, { level: 'success' })
+      notifyNote(ctx, LABELS.styleSwitchedPrefix + applied, { level: 'success' })
     } else {
-      notifyNote(ctx, '当前模式不支持切换过程风格', { level: 'warn' })
+      notifyNote(ctx, LABELS.styleUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -730,28 +826,28 @@ export async function runViewCommand(text, ctx) {
       ui.completions = []
       closeList(ui)
       ui.popupOverride = renderMascotPreview(resolved, previewWidth, previewPalette, { capability: previewCapability })
-      notifyNote(ctx, 'Esc 关闭', { level: 'info' })
+      notifyNote(ctx, LABELS.escClose, { level: 'info' })
     }
 
     if (!raw || raw === 'list') {
       const items = [
-        { id: 'auto', label: 'auto (自动联动)', description: '运行时认真干活，深夜/午休摸鱼，傍晚双人贴贴' },
+        { id: 'auto', label: LABELS.autoLabel, description: '运行时认真干活，深夜/午休摸鱼，傍晚双人贴贴' },
         ...Object.values(MASCOT_POSES).map(p => ({ id: p.id, label: p.id + ' · ' + p.label, description: p.description })),
       ]
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: '看板娘姿态 (当前: ' + currentMode + ')',
-        hint: '↑↓ 选 · Enter 切换 · p 预览 · Esc 关闭',
+        title: LABELS.mascotTitlePrefix + currentMode + LABELS.countSuffix,
+        hint: LABELS.mascotHint,
         rows: items.map(item => ({
           label: (item.id === currentMode ? '● ' : '○ ') + padTo(item.label, 22) + ' ' + item.description,
           onEnter: () => {
             closeList(ui)
             if (typeof ctx.setMascotMode === 'function') {
               ctx.setMascotMode(item.id)
-              notifyNote(ctx, '看板娘：' + item.label, { level: 'success' })
+              notifyNote(ctx, LABELS.mascotPrefix + item.label, { level: 'success' })
             } else {
-              notifyNote(ctx, '当前模式不支持切换看板娘', { level: 'warn' })
+              notifyNote(ctx, LABELS.mascotUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -769,7 +865,7 @@ export async function runViewCommand(text, ctx) {
     if (raw === 'preview' || raw.startsWith('preview ')) {
       const arg = raw.slice(7).trim()
       if (arg && !MASCOT_MODES.includes(arg)) {
-        notifyNote(ctx, '未知看板娘姿态：' + clipFlat(arg, 20) + '（可选 ' + MASCOT_MODES.join('/') + '）', { level: 'warn' })
+        notifyNote(ctx, LABELS.unknownMascotPrefix + clipFlat(arg, 20) + LABELS.optionalOpen + MASCOT_MODES.join('/') + LABELS.optionalClose, { level: 'warn' })
         redraw(); return true
       }
       previewPose(arg || currentMode)
@@ -777,16 +873,16 @@ export async function runViewCommand(text, ctx) {
     }
 
     if (!MASCOT_MODES.includes(raw)) {
-      notifyNote(ctx, '用法：/mascot [auto|idle|slacking|working|duo|list|preview]', { level: 'warn' })
+      notifyNote(ctx, LABELS.usageMascot, { level: 'warn' })
       redraw(); return true
     }
 
     if (typeof ctx.setMascotMode === 'function') {
       ctx.setMascotMode(raw)
-      const label = raw === 'auto' ? 'auto (自动联动)' : MASCOT_POSES[raw].label
-      notifyNote(ctx, '看板娘：' + label, { level: 'success' })
+      const label = raw === 'auto' ? LABELS.autoLabel : MASCOT_POSES[raw].label
+      notifyNote(ctx, LABELS.mascotPrefix + label, { level: 'success' })
     } else {
-      notifyNote(ctx, '当前模式不支持切换看板娘', { level: 'warn' })
+      notifyNote(ctx, LABELS.mascotUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
