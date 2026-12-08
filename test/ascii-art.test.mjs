@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   WORDMARK_LINES,
+  COMPACT_WORDMARK_LINES,
   WHALE_GIRL_SPRITE,
   GEMINI_CAT_SPRITE,
   HOME_CHIBI_SPRITE,
@@ -50,11 +51,19 @@ test('pixel sprites and wordmark use strictly 1-cell safe glyphs with uniform di
   }
 
   const wmWidth = visibleWidth(WORDMARK_LINES[0])
-  assert.equal(wmWidth, 32)
+  assert.equal(wmWidth, 48)
   for (const line of WORDMARK_LINES) {
     assert.equal(stripAnsi(line), line)
     assert.equal(visibleWidth(line), line.length)
     assert.equal(visibleWidth(line), wmWidth)
+  }
+
+  const cwmWidth = visibleWidth(COMPACT_WORDMARK_LINES[0])
+  assert.equal(cwmWidth, 33)
+  for (const line of COMPACT_WORDMARK_LINES) {
+    assert.equal(stripAnsi(line), line)
+    assert.equal(visibleWidth(line), line.length)
+    assert.equal(visibleWidth(line), cwmWidth)
   }
 })
 
@@ -97,7 +106,7 @@ test('renderHomeBanner adapts across widths, capabilities, and disables cleanly'
   const palNone = paletteOf(createTheme('midnight', { capability: 'none' }), 'none')
   const wideNone = renderHomeBanner(90, palNone, { capability: 'none' })
   assert.equal(wideNone.length, HOME_CHIBI_SPRITE.height / 2)
-  assert.ok(wideNone.some(l => l.includes('█▀▄')))
+  assert.ok(wideNone.some(l => l.includes('███▙')))
   assert.ok(wideNone.some(l => l.includes('DeepSeek Harness')))
   for (const line of wideNone) {
     assert.equal(stripAnsi(line), line)
@@ -106,7 +115,7 @@ test('renderHomeBanner adapts across widths, capabilities, and disables cleanly'
 
   const mediumNone = renderHomeBanner(48, palNone, { capability: 'none' })
   assert.equal(mediumNone.length, COMPACT_CHIBI_SPRITE.height / 2)
-  assert.ok(mediumNone.some(l => l.includes('█▀▄')))
+  assert.ok(mediumNone.some(l => l.includes('█▀▙')))
   for (const line of mediumNone) {
     assert.equal(stripAnsi(line), line)
     assert.ok(visibleWidth(line) <= 48)
@@ -125,12 +134,18 @@ test('renderHomeBanner adapts across widths, capabilities, and disables cleanly'
     const styled = renderHomeBanner(90, palColor, { capability: cap })
     assert.equal(styled.length, HOME_CHIBI_SPRITE.height / 2)
     assert.ok(styled.some(l => l.includes('\x1b[')))
-    for (const line of styled) assert.ok(visibleWidth(stripAnsi(line)) <= 90)
+    for (const line of styled) {
+      assert.equal(hasUnclosedSgr(line), false)
+      assert.ok(visibleWidth(stripAnsi(line)) <= 90)
+    }
 
     const styledCompact = renderHomeBanner(40, palColor, { compact: true, capability: cap })
     assert.equal(styledCompact.length, COMPACT_CHIBI_SPRITE.height / 2)
     assert.ok(styledCompact.some(l => l.includes('\x1b[')))
-    for (const line of styledCompact) assert.ok(visibleWidth(stripAnsi(line)) <= 40)
+    for (const line of styledCompact) {
+      assert.equal(hasUnclosedSgr(line), false)
+      assert.ok(visibleWidth(stripAnsi(line)) <= 40)
+    }
   }
 })
 
@@ -138,8 +153,9 @@ test('renderEmptySessionArt renders Whale-Girl + Gemini Cat on wide panes, Whale
   const palNone = paletteOf(createTheme('midnight', { capability: 'none' }), 'none')
   const palTc = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
 
+  const expectedWideRows = (WHALE_GIRL_SPRITE.height / 2) + 5
   const wideNone = renderEmptySessionArt(80, palNone, { asciiArt: true, capability: 'none' })
-  assert.equal(wideNone.length, 19)
+  assert.equal(wideNone.length, expectedWideRows)
   const welcome = wideNone.find(l => l.includes('直接输入开始新会话'))
   assert.ok(welcome)
   assert.equal(welcome.match(/^ */)[0].length, 31)
@@ -149,21 +165,28 @@ test('renderEmptySessionArt renders Whale-Girl + Gemini Cat on wide panes, Whale
     assert.ok(visibleWidth(line) <= 80)
   }
 
-  // On wide panes (>=52), sprite rows include Whale-Girl (23) + gap (4) + Gemini Cat (18) = 45 cells + left pad
+  // On wide panes (>=62), sprite rows include Whale-Girl (28) + gap (4) + Gemini Cat (26) = 58 cells + left pad
+  const expectedDuoWidth = WHALE_GIRL_SPRITE.width + 4 + GEMINI_CAT_SPRITE.width
   const lastSpritePlain = wideNone[WHALE_GIRL_SPRITE.height / 2 - 1]
-  const widePad = Math.floor((80 - 45) / 2)
-  assert.equal(visibleWidth(lastSpritePlain.slice(widePad)), 45)
+  const widePad = Math.floor((80 - expectedDuoWidth) / 2)
+  assert.equal(visibleWidth(lastSpritePlain.slice(widePad)), expectedDuoWidth)
 
   const wideStyled = renderEmptySessionArt(80, palTc, { asciiArt: true, capability: 'truecolor' })
-  assert.equal(wideStyled.length, 19)
+  assert.equal(wideStyled.length, expectedWideRows)
   assert.ok(wideStyled.some(l => l.includes('38;2;')))
   for (const line of wideStyled) assert.ok(visibleWidth(stripAnsi(line)) <= 80)
 
-  // Medium width (30..51): Whale-Girl alone (23 cells), no Gemini Cat
+  // Medium width (30..61): Whale-Girl alone (28 cells), no Gemini Cat
   const medium = renderEmptySessionArt(50, palNone, { asciiArt: true, capability: 'none' })
   const medLastSprite = medium[WHALE_GIRL_SPRITE.height / 2 - 1]
-  assert.ok(visibleWidth(medLastSprite.trimStart()) <= 23)
+  assert.ok(visibleWidth(medLastSprite.trimStart()) <= WHALE_GIRL_SPRITE.width)
   for (const line of medium) assert.ok(visibleWidth(line) <= 50)
+
+  // Short terminal height (e.g., 80x24 outerBorder -> 19 inner rows): drops cleanly to compact 8-row bust + cat (13 lines)
+  const shortRows = renderEmptySessionArt(78, palNone, { asciiArt: true, capability: 'none', maxRows: 19 })
+  assert.equal(shortRows.length, (HOME_CHIBI_SPRITE.height / 2) + 5)
+  assert.ok(shortRows.some(l => l.includes('直接输入开始新会话')))
+  for (const line of shortRows) assert.ok(visibleWidth(line) <= 78)
 
   // Disabled or narrow (<30): minimal centered text without sprites, still palette-styled when colored
   const minimal = renderEmptySessionArt(80, palNone, { asciiArt: false })

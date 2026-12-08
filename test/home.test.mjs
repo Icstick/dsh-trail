@@ -665,7 +665,7 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
   // Tall terminal renders Chibi Whale-Girl half-block banner and outerBorder
   const f0 = frames[0]
   assert.equal(f0.frame.outerBorder, true)
-  assert.match(frameText(f0), /█▀▄.*DeepSeek Harness/s)
+  assert.match(frameText(f0), /███▙.*DeepSeek Harness/s)
 
   // Enter prefs (6) -> switch artPack via 视觉风格 submenu (2) -> atelier (3) -> Esc back -> outerBorder toggle -> save-prefs
   stdin.emit('data', '6')

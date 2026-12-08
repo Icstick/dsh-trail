@@ -4,6 +4,7 @@ import { visibleWidth, clipTo, padTo } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
 import {
   WORDMARK_LINES,
+  COMPACT_WORDMARK_LINES,
   WHALE_GIRL_SPRITE,
   GEMINI_CAT_SPRITE,
   HOME_CHIBI_SPRITE,
@@ -32,6 +33,7 @@ const LABELS = Object.freeze({
 
 export {
   WORDMARK_LINES,
+  COMPACT_WORDMARK_LINES,
   WHALE_GIRL_SPRITE,
   GEMINI_CAT_SPRITE,
   HOME_CHIBI_SPRITE,
@@ -167,6 +169,42 @@ const bgCode = (rgb, cap) => {
 
 const paint = (text, color, reset) => (text && color && reset ? color + text + reset : text)
 
+const WORDMARK_LEFT_RGB = [56, 156, 248]
+const WORDMARK_RIGHT_RGB = [192, 108, 246]
+
+function paintGradientLine(line, rowIdx, totalRows, cap, fallbackCol, reset) {
+  if (!line || cap === 'none') return line
+  if (cap !== 'truecolor' && cap !== 'ansi256') return paint(line, fallbackCol, reset)
+  const chars = [...line]
+  const cols = chars.length
+  const vf = totalRows <= 1 ? 1 : 1 - 0.14 * (rowIdx / (totalRows - 1))
+  let out = ''
+  let curFg = null
+  for (let cx = 0; cx < cols; cx += 1) {
+    const ch = chars[cx]
+    if (ch === ' ') {
+      if (curFg !== null) {
+        out += RESET
+        curFg = null
+      }
+      out += ' '
+      continue
+    }
+    const t = cols <= 1 ? 0 : cx / (cols - 1)
+    const r = Math.max(0, Math.min(255, Math.round((WORDMARK_LEFT_RGB[0] + (WORDMARK_RIGHT_RGB[0] - WORDMARK_LEFT_RGB[0]) * t) * vf)))
+    const g = Math.max(0, Math.min(255, Math.round((WORDMARK_LEFT_RGB[1] + (WORDMARK_RIGHT_RGB[1] - WORDMARK_LEFT_RGB[1]) * t) * vf)))
+    const b = Math.max(0, Math.min(255, Math.round((WORDMARK_LEFT_RGB[2] + (WORDMARK_RIGHT_RGB[2] - WORDMARK_LEFT_RGB[2]) * t) * vf)))
+    const nextFg = fgCode([r, g, b], cap)
+    if (nextFg !== curFg) {
+      out += `\x1b[${nextFg}m`
+      curFg = nextFg
+    }
+    out += ch
+  }
+  if (curFg !== null) out += RESET
+  return out
+}
+
 const centerLine = (line, width, color = '', reset = '') => {
   const safe = clipTo(line, width)
   const pad = Math.max(0, Math.floor((width - visibleWidth(safe)) / 2))
@@ -254,7 +292,7 @@ export function renderPixelSprite(sprite, capability = 'truecolor') {
 }
 
 /**
- * Centered Chibi Whale-Girl pixel banner + half-block wordmark for the Home menu.
+ * Centered Chibi Whale-Girl pixel banner + Quadrant wordmark for the Home menu.
  * Returns [] if width is too small or asciiArt is disabled.
  */
 export function renderHomeBanner(width, pal = null, { asciiArt = true, compact = false, capability = null, artPack = null } = {}) {
@@ -266,10 +304,13 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
   const dimCol = cap === 'none' ? '' : (pal?.dim || '')
   const borderCol = cap === 'none' ? '' : (pal?.border || pal?.dim || '')
   const wmWidth = visibleWidth(WORDMARK_LINES[0])
+  const wmRows = WORDMARK_LINES.length
+  const compactWmWidth = visibleWidth(COMPACT_WORDMARK_LINES[0])
+  const compactWmRows = COMPACT_WORDMARK_LINES.length
   const gap = pack === 'engineering' ? paint(' \u2502 ', borderCol, reset) : (pack === 'atelier' ? '  ' : '   ')
   const gapW = pack === 'atelier' ? 2 : 3
 
-  if (pack === 'atelier' && !compact && width >= 74) {
+  if (pack === 'atelier' && !compact && width >= 84) {
     const spriteRows = renderPixelSprite(HOME_CHIBI_SPRITE, cap)
     const catRows = renderPixelSprite(COMPACT_CAT_SPRITE, cap)
     const catOffset = spriteRows.length - catRows.length
@@ -279,9 +320,9 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
     const blankMid = ' '.repeat(wmWidth)
     return spriteRows.map((spriteCell, idx) => {
       let mid = blankMid
-      if (idx >= 2 && idx <= 4) {
-        mid = paint(WORDMARK_LINES[idx - 2], titleCol, reset)
-      } else if (idx === 6) {
+      if (idx >= 1 && idx <= wmRows) {
+        mid = paintGradientLine(WORDMARK_LINES[idx - 1], idx - 1, wmRows, cap, titleCol, reset)
+      } else if (idx === 7) {
         mid = paint(padTo('\u2726\uFE0E DeepSeek Atelier · Whale & Cat', wmWidth), dimCol, reset)
       }
       const cIdx = idx - catOffset
@@ -295,16 +336,16 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
     ? 'DeepSeek Harness [TUI]'
     : (pack === 'atelier' ? '\u2726\uFE0E DeepSeek Atelier' : 'DeepSeek Harness')
 
-  if (!compact && width >= 56) {
+  if (!compact && width >= 70) {
     const spriteRows = renderPixelSprite(HOME_CHIBI_SPRITE, cap)
     const totalW = HOME_CHIBI_SPRITE.width + gapW + wmWidth
     const pad = ' '.repeat(Math.max(0, Math.floor((width - totalW) / 2)))
     const blankRight = ' '.repeat(wmWidth)
     return spriteRows.map((spriteCell, idx) => {
       let right = blankRight
-      if (idx >= 2 && idx <= 4) {
-        right = paint(WORDMARK_LINES[idx - 2], titleCol, reset)
-      } else if (idx === 6) {
+      if (idx >= 1 && idx <= wmRows) {
+        right = paintGradientLine(WORDMARK_LINES[idx - 1], idx - 1, wmRows, cap, titleCol, reset)
+      } else if (idx === 7) {
         right = paint(padTo(wideSub, wmWidth), dimCol, reset)
       }
       const combined = pad + spriteCell + gap + right
@@ -315,13 +356,13 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
   const spriteRows = renderPixelSprite(COMPACT_CHIBI_SPRITE, cap)
   const compactGap = pack === 'engineering' ? gap : '  '
   const compactGapW = pack === 'engineering' ? 3 : 2
-  if (width >= 46) {
-    const totalW = COMPACT_CHIBI_SPRITE.width + compactGapW + wmWidth
+  if (width >= 48) {
+    const totalW = COMPACT_CHIBI_SPRITE.width + compactGapW + compactWmWidth
     const pad = ' '.repeat(Math.max(0, Math.floor((width - totalW) / 2)))
     return spriteRows.map((spriteCell, idx) => {
-      const right = idx < 3
-        ? paint(WORDMARK_LINES[idx], titleCol, reset)
-        : paint(padTo(wideSub, wmWidth), dimCol, reset)
+      const right = idx < compactWmRows
+        ? paintGradientLine(COMPACT_WORDMARK_LINES[idx], idx, compactWmRows, cap, titleCol, reset)
+        : paint(padTo(wideSub, compactWmWidth), dimCol, reset)
       const combined = pad + spriteCell + compactGap + right
       return visibleWidth(combined) > width ? clipTo(combined, width) : combined
     })
@@ -347,7 +388,7 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
  * DeepSeek Whale-Girl pixel centerpiece + Gemini Cat easter egg on wide panes.
  * Preserves centered '直接输入开始新会话' across all widths.
  */
-export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capability = null, pose = 'idle', artPack = null } = {}) {
+export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capability = null, pose = 'idle', artPack = null, maxRows = null } = {}) {
   const pack = artPackOf(artPack ?? pal)
   const cap = inferCapability(pal, capability)
   const reset = cap === 'none' ? '' : (pal?.reset ?? RESET)
@@ -365,39 +406,69 @@ export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capa
     return visibleWidth(full) <= width ? full : LABELS.startPrompt
   }
 
-  if (asciiArt !== false && width >= 30) {
-    const withEasterEgg = width >= 52
+  const fullHeight = (spec.whale.height / 2) + 5
+  const compactHeight = (HOME_CHIBI_SPRITE.height / 2) + 5
+  const rowCap = (typeof maxRows === 'number' && Number.isFinite(maxRows) && maxRows > 0) ? maxRows : Infinity
+  const useCompactHeight = rowCap < fullHeight && rowCap >= compactHeight
+  const allowSprite = asciiArt !== false && width >= 30 && rowCap >= compactHeight
+
+  if (allowSprite) {
     let artRows
-
-    if (!withEasterEgg) {
-      const whaleRows = renderPixelSprite(spec.whale, cap)
-      const pad = ' '.repeat(Math.max(0, Math.floor((width - spec.whale.width) / 2)))
-      artRows = whaleRows.map(row => {
-        const line = pad + row
-        return visibleWidth(line) > width ? clipTo(line, width) : line
-      })
-    } else if (spec.combined) {
-      const combinedRows = renderPixelSprite(spec.combined, cap)
-      const pad = ' '.repeat(Math.max(0, Math.floor((width - spec.combined.width) / 2)))
-      artRows = combinedRows.map(row => {
-        const line = pad + row
-        return visibleWidth(line) > width ? clipTo(line, width) : line
-      })
+    if (useCompactHeight) {
+      const whaleRows = renderPixelSprite(HOME_CHIBI_SPRITE, cap)
+      const withCat = width >= 38
+      if (!withCat) {
+        const pad = ' '.repeat(Math.max(0, Math.floor((width - HOME_CHIBI_SPRITE.width) / 2)))
+        artRows = whaleRows.map(row => {
+          const line = pad + row
+          return visibleWidth(line) > width ? clipTo(line, width) : line
+        })
+      } else {
+        const catRows = renderPixelSprite(COMPACT_CAT_SPRITE, cap)
+        const catRowOffset = whaleRows.length - catRows.length
+        const gap = '   '
+        const totalW = HOME_CHIBI_SPRITE.width + gap.length + COMPACT_CAT_SPRITE.width
+        const pad = ' '.repeat(Math.max(0, Math.floor((width - totalW) / 2)))
+        const blankCat = ' '.repeat(COMPACT_CAT_SPRITE.width)
+        artRows = whaleRows.map((whaleLine, idx) => {
+          const catIdx = idx - catRowOffset
+          const catPart = catIdx >= 0 && catIdx < catRows.length ? catRows[catIdx] : blankCat
+          const line = pad + whaleLine + gap + catPart
+          return visibleWidth(line) > width ? clipTo(line, width) : line
+        })
+      }
     } else {
-      const whaleRows = renderPixelSprite(spec.whale, cap)
-      const catRows = renderPixelSprite(spec.cat, cap)
-      const catRowOffset = whaleRows.length - catRows.length
-      const gap = '    '
-      const totalW = spec.whale.width + gap.length + spec.cat.width
-      const pad = ' '.repeat(Math.max(0, Math.floor((width - totalW) / 2)))
-      const blankCat = ' '.repeat(spec.cat.width)
+      const withEasterEgg = width >= 62
+      if (!withEasterEgg) {
+        const whaleRows = renderPixelSprite(spec.whale, cap)
+        const pad = ' '.repeat(Math.max(0, Math.floor((width - spec.whale.width) / 2)))
+        artRows = whaleRows.map(row => {
+          const line = pad + row
+          return visibleWidth(line) > width ? clipTo(line, width) : line
+        })
+      } else if (spec.combined) {
+        const combinedRows = renderPixelSprite(spec.combined, cap)
+        const pad = ' '.repeat(Math.max(0, Math.floor((width - spec.combined.width) / 2)))
+        artRows = combinedRows.map(row => {
+          const line = pad + row
+          return visibleWidth(line) > width ? clipTo(line, width) : line
+        })
+      } else {
+        const whaleRows = renderPixelSprite(spec.whale, cap)
+        const catRows = renderPixelSprite(spec.cat, cap)
+        const catRowOffset = whaleRows.length - catRows.length
+        const gap = '    '
+        const totalW = spec.whale.width + gap.length + spec.cat.width
+        const pad = ' '.repeat(Math.max(0, Math.floor((width - totalW) / 2)))
+        const blankCat = ' '.repeat(spec.cat.width)
 
-      artRows = whaleRows.map((whaleLine, idx) => {
-        const catIdx = idx - catRowOffset
-        const catPart = catIdx >= 0 && catIdx < catRows.length ? catRows[catIdx] : blankCat
-        const line = pad + whaleLine + gap + catPart
-        return visibleWidth(line) > width ? clipTo(line, width) : line
-      })
+        artRows = whaleRows.map((whaleLine, idx) => {
+          const catIdx = idx - catRowOffset
+          const catPart = catIdx >= 0 && catIdx < catRows.length ? catRows[catIdx] : blankCat
+          const line = pad + whaleLine + gap + catPart
+          return visibleWidth(line) > width ? clipTo(line, width) : line
+        })
+      }
     }
 
     const titleLabel = pack === 'engineering'
@@ -455,7 +526,7 @@ export function renderMascotPreview(pose = 'idle', width = 60, pal = null, { cap
   const safeW = Math.max(24, Number.isFinite(width) && width > 0 ? width : 60)
 
   let spriteLines
-  if (safeW >= 48) {
+  if (safeW >= 60) {
     if (spec.combined) {
       spriteLines = renderPixelSprite(spec.combined, cap).map(r => '  ' + clipTo(r, safeW - 2))
     } else {
@@ -466,7 +537,7 @@ export function renderMascotPreview(pose = 'idle', width = 60, pal = null, { cap
       spriteLines = wRows.map((wLine, idx) => {
         const cIdx = idx - offset
         const cPart = cIdx >= 0 && cIdx < cRows.length ? cRows[cIdx] : blankC
-        return '  ' + clipTo(wLine + '   ' + cPart, safeW - 2)
+        return '  ' + clipTo(wLine + '  ' + cPart, safeW - 2)
       })
     }
   } else {

@@ -361,23 +361,25 @@ export function createScreenView(ctx) {
       return
     }
 
+    const effectiveOuterBorder = Boolean(borderOn) && columns >= 30 && rows >= 8
+    const innerBodyRows = Math.max(1, totalBodyRows - (effectiveOuterBorder ? 2 : 0))
     const horizHeights = (visible.length > 1 && ctx.orientation() === 'horizontal')
-      ? computeHorizontalPaneHeights(totalBodyRows, visible.length, ratio)
+      ? computeHorizontalPaneHeights(innerBodyRows, visible.length, ratio)
       : null
 
     const rendered = visible.map((pane, idx) => {
       const paneWidth = wrapWidthFor(idx, widths, visible, each)
       const isFocused = pane === panes[focus]
-      if (isToolPane(pane)) {
-        let paneBodyRows = totalBodyRows
-        if (visible.length > 1) {
-          if (horizHeights) {
-            const h = horizHeights[idx] ?? totalBodyRows
-            paneBodyRows = h >= 2 ? h - 1 : h
-          } else {
-            paneBodyRows = totalBodyRows >= 2 ? totalBodyRows - 1 : totalBodyRows
-          }
+      let paneBodyRows = innerBodyRows
+      if (visible.length > 1) {
+        if (horizHeights) {
+          const h = horizHeights[idx] ?? innerBodyRows
+          paneBodyRows = h >= 2 ? h - 1 : h
+        } else {
+          paneBodyRows = innerBodyRows >= 2 ? innerBodyRows - 1 : innerBodyRows
         }
+      }
+      if (isToolPane(pane)) {
         const res = typeof pane.renderLines === 'function'
           ? pane.renderLines(paneWidth, bodyPal ?? pal, { height: paneBodyRows, focused: isFocused })
           : { lines: [], scroll: 0 }
@@ -441,7 +443,7 @@ export function createScreenView(ctx) {
         transientTail = 0
         turnLines.length = 0
         const pose = resolveMascotPose({ mode: rawMascot, running: Boolean(pane.extra?.running) })
-        lines = renderEmptySessionArt(paneWidth, bodyPal ?? pal, { asciiArt: isAsciiArtOn(), capability: currentCap(), pose })
+        lines = renderEmptySessionArt(paneWidth, bodyPal ?? pal, { asciiArt: isAsciiArtOn(), capability: currentCap(), pose, maxRows: paneBodyRows })
       }
       const paneTiming = resolveTimingStats(pane.state, pane.extra, now)
       return {
