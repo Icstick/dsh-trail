@@ -101,6 +101,11 @@ const LABELS = Object.freeze({
   styleUnsupported: '当前模式不支持切换过程风格',
   usageStyle: '用法：/style [1|2|3]',
   autoLabel: 'auto (自动联动)',
+  optLayoutC: 'C · 单行静态顶栏',
+  optLayoutB: 'B · 双层工作台顶栏',
+  optTopId: 'id · 会话短 #ID',
+  optTopBranch: 'branch · 目录/分支',
+  optTopSpark: 'spark · 速率微图',
   mascotTitlePrefix: '看板娘姿态 (当前: ',
   mascotHint: '↑↓ 选 · Enter 切换 · p 预览 · Esc 关闭',
   mascotPrefix: '看板娘：',
@@ -418,7 +423,7 @@ export async function runViewCommand(text, ctx) {
           ? LABELS.blockTooLongPrefix + result.bytes + LABELS.tooLongMid
           : (result.reason === 'unavailable' || result.reason === 'write-failed')
             ? LABELS.copyFailed
-            : '没有可复制的代码块'
+            : LABELS.noCodeBlocks
       const level = result.ok
         ? 'success'
         : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
@@ -620,7 +625,7 @@ export async function runViewCommand(text, ctx) {
         hint: LABELS.pickHint,
         rows: [
           {
-            label: (curLayout === 'C' ? '● ' : '○ ') + padTo('C · 单行静态顶栏', 20) + LABELS.layoutCHint,
+            label: (curLayout === 'C' ? '● ' : '○ ') + padTo(LABELS.optLayoutC, 20) + LABELS.layoutCHint,
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setStatusBarLayout === 'function') {
@@ -633,7 +638,7 @@ export async function runViewCommand(text, ctx) {
             },
           },
           {
-            label: (curLayout === 'B' ? '● ' : '○ ') + padTo('B · 双层工作台顶栏', 20) + LABELS.layoutBHint,
+            label: (curLayout === 'B' ? '● ' : '○ ') + padTo(LABELS.optLayoutB, 20) + LABELS.layoutBHint,
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setStatusBarLayout === 'function') {
@@ -646,7 +651,7 @@ export async function runViewCommand(text, ctx) {
             },
           },
           {
-            label: (curId ? '\u2611\uFE0E ' : '☐ ') + padTo('id · 会话短 #ID', 20) + (curId ? LABELS.currentOn : LABELS.currentOff),
+            label: (curId ? '\u2611\uFE0E ' : '☐ ') + padTo(LABELS.optTopId, 20) + (curId ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setShowSessionId === 'function') {
@@ -659,7 +664,7 @@ export async function runViewCommand(text, ctx) {
             },
           },
           {
-            label: (curBranch ? '\u2611\uFE0E ' : '☐ ') + padTo('branch · 目录/分支', 20) + (curBranch ? LABELS.currentOn : LABELS.currentOff),
+            label: (curBranch ? '\u2611\uFE0E ' : '☐ ') + padTo(LABELS.optTopBranch, 20) + (curBranch ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setShowBranch === 'function') {
@@ -672,7 +677,7 @@ export async function runViewCommand(text, ctx) {
             },
           },
           {
-            label: (curSpark ? '\u2611\uFE0E ' : '☐ ') + padTo('spark · 速率微图', 20) + (curSpark ? LABELS.currentOn : LABELS.currentOff),
+            label: (curSpark ? '\u2611\uFE0E ' : '☐ ') + padTo(LABELS.optTopSpark, 20) + (curSpark ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
               if (typeof ctx.setShowSparkline === 'function') {
