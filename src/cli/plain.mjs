@@ -11,7 +11,7 @@ import { classifyInboxOrUserEvent, renderBackgroundEvent } from '../ui/backgroun
 import { clipFlat, padTo } from '../ui/width.mjs'
 import { resolveExportFormat, formatSession } from '../ui/export-format.mjs'
 import { buildSessionIndex } from '../ui/session-index.mjs'
-import { readArchivedSet } from '../ui/workspaces.mjs'
+import { readArchivedSet } from '../session/workspaces.mjs'
 
 // Trailers printed under the plain session list.
 const LABELS = Object.freeze({

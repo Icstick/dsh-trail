@@ -13,10 +13,10 @@ import { createTunnel as defaultCreateTunnel } from './tunnel.mjs'
 import { looksLikeHost as defaultLooksLikeHost } from './probe.mjs'
 import { probeHost as defaultProbeHost, resolveHost as defaultResolveHost, cookiePathFor as defaultCookiePathFor } from '../config.mjs'
 import { withReplay as defaultWithReplay } from '../daemon/replay.mjs'
-import { readWorkspaces as defaultReadWorkspaces } from '../ui/workspaces.mjs'
+import { readWorkspaces as defaultReadWorkspaces } from '../session/workspaces.mjs'
 import { shortCwd } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { buildSessionIndex, cleanInline } from '../ui/session-index.mjs'
+import { buildSessionIndex, cleanInline } from '../session/session-index.mjs'
 
 // Source labels and connect failure copy shown by the home status line.
 const LABELS = Object.freeze({

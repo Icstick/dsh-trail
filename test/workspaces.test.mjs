@@ -2,7 +2,7 @@
 // archived set rides on the same frames, which is the only place it exists.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createWorkspaceState, startWorkspaces, readWorkspaces } from '../src/ui/workspaces.mjs'
+import { createWorkspaceState, startWorkspaces, readWorkspaces } from '../src/session/workspaces.mjs'
 
 const baseline = (archived = []) => ({
   type: 'baseline',

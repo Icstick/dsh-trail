@@ -8,7 +8,7 @@ import { normalizeKey } from '../ui/keymap.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
 import { detectTerminalBackground } from '../ui/terminal-query.mjs'
 import { paletteOf } from '../ui/palette.mjs'
-import { readArchivedSet } from '../ui/workspaces.mjs'
+import { readArchivedSet } from '../session/workspaces.mjs'
 import { createInputProcessor, isPrintable } from './home-input.mjs'
 import { buildSessionIndex, filterSessions, sortSessions, paintMatch } from '../ui/session-index.mjs'
 

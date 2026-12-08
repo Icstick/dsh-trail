@@ -42,7 +42,7 @@ import {
 } from './daemon/control.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { buildSessionIndex } from './ui/session-index.mjs'
-import { readArchivedSet } from './ui/workspaces.mjs'
+import { readArchivedSet } from './session/workspaces.mjs'
 import { cacheDigest, digestLine } from './daemon/digest.mjs'
 import { cachePath } from './daemon/cache.mjs'
 import { serve } from './daemon/serve.mjs'
