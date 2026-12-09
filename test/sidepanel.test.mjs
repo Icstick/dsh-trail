@@ -188,3 +188,52 @@ test('sidePanel renders active background jobs/agents in 会话 and projections 
   const hidden = sidePanel(st, {}, 160, { sidepanelWorkState: false }).body.map(stripAnsi).join('\n')
   assert.equal(hidden.includes('当前进展'), false)
 })
+
+test('sidePanel remains byte-identical when drawer is absent or inactive, and draws tab header when active', () => {
+  const st = state({ header: { agentPreset: 'yuki', cwd: 'D:\\repo\\dsh-trail' } })
+  const pal = paletteOf(createTheme('catppuccin-mocha', { capability: 'truecolor' }), 'truecolor')
+  const baseline = sidePanel(st, {}, 160, { palette: pal, now: 1000 })
+  const inactive = sidePanel(st, {}, 160, {
+    palette: pal,
+    now: 1000,
+    drawer: { tab: 'status', active: false, focused: false, isActive: () => false },
+  })
+  assert.deepEqual(inactive, baseline)
+
+  const statusActive = sidePanel(st, {}, 160, {
+    palette: pal,
+    now: 1000,
+    maxRows: 12,
+    drawer: { tab: 'status', active: true, focused: true, isActive: () => true },
+  })
+  assert.ok(statusActive.body.length <= 12)
+  assert.match(stripAnsi(statusActive.body[0]), /\[◎进展\].*📁文件.*⎇Git/)
+  assert.ok(statusActive.body.some(row => stripAnsi(row).includes('上下文')))
+  for (const row of statusActive.body) {
+    assert.ok(visibleWidth(row) <= statusActive.width - 2, 'status drawer row fits width - 2')
+  }
+
+  const filesActive = sidePanel(st, {}, 160, {
+    palette: pal,
+    maxRows: 10,
+    drawer: {
+      tab: 'files',
+      active: true,
+      focused: true,
+      isActive: () => true,
+      renderPanelBody: (w, _p, { height }) => {
+        assert.equal(w, filesActiveWidthExpected(160))
+        assert.ok(height <= 8)
+        return ['文件浏览 · ./', '  a/', '▸ hello.js']
+      },
+    },
+  })
+  function filesActiveWidthExpected(cols) {
+    return sidePanel(st, {}, cols).width - 2
+  }
+  assert.match(stripAnsi(filesActive.body[0]), /◎进展.*\[📁文件\].*⎇Git/)
+  assert.ok(filesActive.body.some(row => stripAnsi(row).includes('hello.js')))
+  for (const row of filesActive.body) {
+    assert.ok(visibleWidth(row) <= filesActive.width - 2, 'files drawer row fits width - 2')
+  }
+})

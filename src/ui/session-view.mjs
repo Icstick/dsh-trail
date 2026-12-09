@@ -55,6 +55,8 @@ import { createSplitController } from './session-split.mjs'
 import { createFrameScheduler } from './frame-scheduler.mjs'
 import { createFileBrowser } from './file-browser.mjs'
 import { createGitPanel } from './git-panel.mjs'
+import { createSidepanelDrawer } from './sidepanel-drawer.mjs'
+import { isWide } from './responsive.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 
 // The transport puts a 15s deadline on every Host call (src/connect/rpc.mjs). A
@@ -178,6 +180,7 @@ export async function openSession({
   let notify = () => {}
   let screenView = null
   let panes = null
+  let drawer = null
 
   const createPaneFor = id => {
     const cache = createUnitCache()
@@ -302,11 +305,15 @@ export async function openSession({
       ) {
         ui.search = null
       }
+      drawer?.syncCwd?.(panes.activeSessionPane()?.state?.header?.cwd || process.cwd())
     },
     onChange: ({ reason }) => {
       if (reason === 'split-ratio') {
         screen.memo.clear()
         for (const p of panes.panes) paneCaches.get(p)?.clear()
+      }
+      if (drawer?.focused && (panes.activePanel || panes.split || !isSessionPane(panes.focusedPane))) {
+        drawer.unfocus()
       }
       requestUrgentRedraw()
     },
@@ -486,24 +493,65 @@ export async function openSession({
   }
 
   const openFilesView = (subpath = '') => {
+    drawer?.unfocus?.()
     panes.openPanel(makeFilePane(subpath))
     requestUrgentRedraw()
   }
 
   const openGitView = () => {
+    drawer?.unfocus?.()
     panes.openPanel(makeGitPane())
     requestUrgentRedraw()
   }
 
   const openFilesSplit = (subpath = '') => {
+    drawer?.unfocus?.()
     panes.closePanel()
     openToolSplit(makeFilePane(subpath))
   }
 
   const openGitSplit = () => {
+    drawer?.unfocus?.()
     panes.closePanel()
     openToolSplit(makeGitPane())
   }
+
+  const getDrawerAvailability = () => {
+    if (panes.activePanel) return { ok: false, reason: 'panel' }
+    if (panes.split) return { ok: false, reason: 'split' }
+    if (!panes.focusedPane || !isSessionPane(panes.focusedPane)) return { ok: false, reason: 'split' }
+    const { columns, rows } = screen.size()
+    const borderOn = appearance.outerBorder && columns >= 30 && rows >= 8
+    const effectiveWidth = borderOn ? columns - 2 : columns
+    if (!isWide(effectiveWidth)) return { ok: false, reason: 'narrow', columns: effectiveWidth }
+    return { ok: true, columns: effectiveWidth }
+  }
+
+  drawer = createSidepanelDrawer({
+    cwd: panelCwd(),
+    getCwd: panelCwd,
+    isLocal: resolvedIsLocalHost,
+    rpc,
+    sessionId: panes.activeSessionPane()?.sessionId ?? sessionId,
+    canShow: getDrawerAvailability,
+    onUpdate: () => requestUrgentRedraw(),
+    onInsertMention: mention => insertMentionIntoComposer(mention),
+    onCopyFile: text => {
+      const res = copyWithFallback(text, { stream })
+      toast.show(
+        res.ok ? (LABELS.pathCopied + clipFlat(text, 40)) : (LABELS.pathCopy + clipFlat(text, 40)),
+        { level: res.ok ? 'info' : 'warn', paneIndex: panes.focus },
+      )
+    },
+    onCopyGit: text => copyWithFallback(text, { stream }),
+    onPromoteSplit: (kind, inst) => {
+      drawer.close()
+      if (kind === 'files') openFilesSplit(inst?.currentRel ?? '')
+      else if (kind === 'git') openGitSplit()
+    },
+    onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: panes.focus }),
+  })
+  ui.drawer = drawer
 
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: requestUrgentRedraw })
 
@@ -670,6 +718,7 @@ export async function openSession({
     finished = true
     stopAnimation()
     scheduler.dispose()
+    try { drawer?.stop?.() } catch {}
     panes.closePanel()
     if (restored) return
     restored = true
@@ -728,6 +777,21 @@ export async function openSession({
     return Array.isArray(popup) ? popup.length > 0 : Boolean(popup)
   }
   layers.push({
+    id: 'drawer-focus',
+    priority: 5,
+    modal: false,
+    isOpen: () => Boolean(drawer?.focused) && getDrawerAvailability().ok,
+    lines: layerCtx => {
+      if (!drawer?.focused || !getDrawerAvailability().ok) return []
+      const line = drawer.renderFocusHint(layerCtx?.width, layerCtx?.palette)
+      return line ? [line] : []
+    },
+    handleKey: rawKey => {
+      if (!drawer?.focused || !getDrawerAvailability().ok) return false
+      return drawer.handleKey(rawKey)
+    },
+  })
+  layers.push({
     id: 'trajectory',
     priority: 10,
     modal: true,
@@ -776,7 +840,10 @@ export async function openSession({
   }
 
   screen.enter()
-  screen.onResize = requestUrgentRedraw
+  screen.onResize = () => {
+    if (drawer?.focused && !getDrawerAvailability().ok) drawer.unfocus()
+    requestUrgentRedraw()
+  }
   // Entering the alternate screen clears it; draw once immediately or the first
   // frame stays blank until something else happens to request a redraw.
   redraw()
@@ -896,6 +963,7 @@ export async function openSession({
     try { eventsHandle?.abort?.() } catch {}
     try { workspaces?.stop?.() } catch {}
     panes.stopAll()
+    try { drawer?.stop?.() } catch {}
     toast.dispose()
     scheduler.dispose()
     restore()

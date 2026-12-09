@@ -10,6 +10,7 @@ import { selectSessionMetrics } from './session-metrics.mjs'
 import { isChromaticPalette } from './ansi.mjs'
 import { renderPixelSprite, MASCOT_POSES } from './ascii-art.mjs'
 import { artPackOf } from './art-pack.mjs'
+import { normalizeDrawerTab, renderDrawerTabBar } from './sidepanel-drawer.mjs'
 
 // Section marks. Geometric shapes rather than pictographs: they stay one cell
 // wide in a monospace font and read as part of the same family as ● ◇ ▓.
@@ -73,11 +74,45 @@ export function sidePanel(state, extra = {}, columns = 0, {
   now = Date.now(),
   mascotPose = null,
   capability = null,
+  drawer = null,
 } = {}) {
   if (breakpoint(columns) !== 'wide') return null
   const width = sidePanelWidth(columns)
   const inner = Math.max(8, width - 3)
   const C = palette && palette.reset ? palette : null
+  const drawerTab = drawer ? normalizeDrawerTab(drawer.tab) : 'status'
+  const drawerFocused = Boolean(drawer?.focused)
+  const drawerActive = Boolean(drawer && (drawer.active || drawerFocused || drawerTab !== 'status' || drawer.isActive?.()))
+
+  if (drawerActive) {
+    const tabHeader = renderDrawerTabBar(width - 2, C, {
+      tab: drawerTab,
+      focused: drawerFocused,
+      includeDivider: maxRows === 0 || maxRows >= 6,
+    })
+    if (drawerTab === 'files' || drawerTab === 'git') {
+      const panelHeight = maxRows > 0 ? Math.max(4, maxRows - tabHeader.length) : 20
+      const panelLines = typeof drawer.renderPanelBody === 'function'
+        ? drawer.renderPanelBody(width - 2, C, { height: panelHeight, focused: drawerFocused })
+        : []
+      const combined = [...tabHeader, ...panelLines.map(line => clipTo(line, width - 2))]
+      const body = maxRows > 0 && combined.length > maxRows ? combined.slice(0, maxRows) : combined
+      return { body, width }
+    }
+    const statusBudget = maxRows > 0 ? Math.max(1, maxRows - tabHeader.length) : 0
+    const statusRes = sidePanel(state, extra, columns, {
+      palette,
+      sidepanelWorkState,
+      maxRows: statusBudget,
+      now,
+      mascotPose,
+      capability,
+    })
+    const combined = [...tabHeader, ...(statusRes?.body ?? [])]
+    const body = maxRows > 0 && combined.length > maxRows ? combined.slice(0, maxRows) : combined
+    return { body, width }
+  }
+
   const pack = artPackOf(palette)
   const rows = []
 

@@ -115,7 +115,7 @@ export function createScreenView(ctx) {
    * (the dimmed one while a modal is open); the side panel sits on that same
    * surface, so it is measured and coloured with it too.
    */
-  const bodyWidth = (bodyPalette = null) => {
+  const bodyWidth = (bodyPalette = null, drawerMaxRows = null) => {
     const { columns: rawWidth, rows: rawRows } = screen.size()
     const borderOn = isOuterBorderOn()
     const width = borderOn ? rawWidth - 2 : rawWidth
@@ -137,14 +137,26 @@ export function createScreenView(ctx) {
     // terminal; splitting already spends the width on a second transcript.
     const topBarRows = curStatusBarLayout() === 'B' ? 2 : 1
     const singleSession = visible.length === 1 && isPromptPane(visible[0])
+    const drawer = ui?.drawer && ui.drawer.isActive?.() ? ui.drawer : null
+    if (drawer && statusState?.header?.cwd) {
+      drawer.syncCwd?.(statusState.header.cwd)
+    }
+    const defaultMaxRows = Math.max(4, rows - topBarRows - 2)
+    const panelMaxRows = (drawer && Number.isFinite(drawerMaxRows) && drawerMaxRows > 0)
+      ? Math.max(4, Math.floor(drawerMaxRows))
+      : defaultMaxRows
     const panel = singleSession && statusState
       ? sidePanel(statusState, statusExtra, width, {
         palette: pal,
         sidepanelWorkState: appearance.sidepanelWorkState !== false,
-        maxRows: Math.max(4, rows - topBarRows - 2),
+        maxRows: panelMaxRows,
         ...(mascotPose ? { mascotPose, capability: currentCap() } : {}),
+        ...(drawer ? { drawer } : {}),
       })
       : null
+    if (!panel && ui?.drawer?.focused) {
+      ui.drawer.unfocus?.()
+    }
     let each
     let widths
     if (visible.length <= 1) {
@@ -251,14 +263,14 @@ export function createScreenView(ctx) {
       ? layers.entries({ width: columns, maxRows, palette: pal, panes: paneList, split: panes.split })
       : undefined
     const bodyPal = (layerEntries ?? []).some(entry => entry.modal) ? dimPalette(pal) : null
-    // Measured after the layers: a modal card takes rows off the body, and the
-    // side panel has to be rendered with the palette the body is drawn with.
-    const { each, widths, panel, visible } = bodyWidth(bodyPal)
     const layerInput = layerEntries ?? layers.lines()
     const layerRowsCount = typeof screen.layerRows === 'function'
       ? screen.layerRows(layerInput, columns, contentRows, baseChrome, inputExtra).length
       : (Array.isArray(layerInput) ? layerInput.length : 0)
     const totalBodyRows = Math.max(1, contentRows - baseChrome - layerRowsCount - inputExtra)
+    // Measured after the layers: a modal card takes rows off the body, and the
+    // side panel has to be rendered with the palette the body is drawn with.
+    const { each, widths, panel, visible } = bodyWidth(bodyPal, totalBodyRows)
 
     const statusPane = curSessionPane()
     const emptyFallbackState = { header: {}, projections: {}, events: [], streaming: new Map() }

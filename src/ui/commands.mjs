@@ -12,6 +12,7 @@ export const COMMANDS = [
   { name: '/recent', description: '最近会话快捷切换' },
   { name: '/files', description: '只读文件浏览 [子路径]' },
   { name: '/git', description: '只读 Git 状态与提交面板' },
+  { name: '/sidebar', description: '侧边栏抽屉 [status|files|git|next|focus|close]（/drawer）' },
   { name: '/find', description: '搜索消息 <关键词>（无参清除高亮）' },
   { name: '/theme', description: '切换主题 [名称]' },
   { name: '/artpack', description: '视觉风格 [default|engineering|atelier]' },
@@ -69,6 +70,15 @@ const SPLIT_SUBS = [
   ['new', '新建会话并分屏'],
   ['vertical', '左右分屏'],
   ['horizontal', '上下分屏'],
+]
+
+const SIDEBAR_SUBS = [
+  ['status', '切到进展/看板娘页'],
+  ['files', '切到只读文件浏览页并聚焦'],
+  ['git', '切到只读 Git 面板页并聚焦'],
+  ['next', '切换到下一页并聚焦'],
+  ['focus', '聚焦侧边栏抽屉'],
+  ['close', '关闭抽屉回到默认侧栏'],
 ]
 
 const CATEGORY_HINTS = {
@@ -207,6 +217,17 @@ export function completionFor(input, opts = {}) {
         text: name,
         description,
         replace: name === 'files' ? '/split files ' : '/split ' + name,
+      }))
+  }
+
+  if ((head === '/sidebar' || head === '/drawer') && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    return SIDEBAR_SUBS
+      .filter(([name]) => name.startsWith(q))
+      .map(([name, description]) => ({
+        text: name,
+        description,
+        replace: head + ' ' + name,
       }))
   }
 

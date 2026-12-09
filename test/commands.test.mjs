@@ -35,7 +35,7 @@ test('a bare slash lists every command', () => {
 
 test('a prefix narrows the command list', () => {
   assert.deepEqual(texts(completionFor('/det')), ['/details'])
-  assert.deepEqual(texts(completionFor('/s')), ['/steer', '/sessions', '/split', '/style'])
+  assert.deepEqual(texts(completionFor('/s')), ['/steer', '/sessions', '/split', '/sidebar', '/style'])
   assert.deepEqual(texts(completionFor('/lay')), ['/layout'])
 })
 
@@ -196,4 +196,10 @@ test('subcommand and argument completions work for /theme, /border, /split, /wor
   assert.deepEqual(texts(completionFor('/contrast 1')), ['1.0', '1.15'])
   assert.deepEqual(texts(completionFor('/contrast 0')), ['0.9'])
   assert.equal(applyCompletion('/contrast ', completionFor('/contrast ')[2]), '/contrast 1.15')
+
+  assert.deepEqual(texts(completionFor('/sidebar ')), ['status', 'files', 'git', 'next', 'focus', 'close'])
+  assert.deepEqual(texts(completionFor('/sidebar f')), ['files', 'focus'])
+  assert.equal(applyCompletion('/sidebar ', completionFor('/sidebar ')[1]), '/sidebar files')
+  assert.deepEqual(texts(completionFor('/drawer ')), ['status', 'files', 'git', 'next', 'focus', 'close'])
+  assert.equal(applyCompletion('/drawer ', completionFor('/drawer ')[2]), '/drawer git')
 })
