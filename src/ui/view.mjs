@@ -18,8 +18,12 @@ import { classifyInboxOrUserEvent, renderBackgroundEvent, rawTextOf } from './ba
 import { visibleWidth, clipTo, clipFlat, padTo, highlightAnsi, stripAnsi, tokenizeAnsi } from './width.mjs'
 import { renderBreathCursor } from './spin.mjs'
 import {
+  isFiniteNumber,
+  safeElapsedMs,
   resolveContextPressure,
   resolveTimingStats,
+} from './session-metrics.mjs'
+import {
   createUnitCache,
   evictUnitCacheBefore,
   evictUnitCacheSeqs,
@@ -37,20 +41,23 @@ import {
   buildProcessSteps,
 } from './view-grouping.mjs'
 import {
+  createFoldState,
+  isFoldState,
   hasVisibleText,
   streamEntryScope,
-  getFoldOverrideSets,
   resolveProcessCollapseState,
   resolveCommittedThinkOpen,
   resolveStreamThinkOpen,
   applyUnitFolds,
-  lastVisibleUnitId as lastVisibleUnitIdWith,
-  findToggleTarget as findToggleTargetWith,
-  toggleUnitFold as toggleUnitFoldWith,
+  pickLastVisibleUnitId,
+  pickToggleTarget,
+  applyUnitFoldToggle,
   toggleThinkingFold,
 } from './view-folding.mjs'
 
 export {
+  createFoldState,
+  isFoldState,
   resolveContextPressure,
   resolveTimingStats,
   createUnitCache,
@@ -58,8 +65,6 @@ export {
   evictUnitCacheSeqs,
   toggleThinkingFold,
 }
-
-const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 
 /** Kinds that deserve a blank line when the neighbour is a different kind. */
 const SPACED_KINDS = new Set(['assistant', 'process', 'tool', 'result', 'job', 'subagent', 'error', 'other'])
@@ -179,12 +184,7 @@ const prependAnchorMarker = (rawLine, marker, safeWidth) => {
   return marker + fitted
 }
 
-function buildStreamingUnit(state, ctx, {
-  folded,
-  expanded,
-  streamThinkSet,
-  streamThinkExpandSet,
-}) {
+function buildStreamingUnit(state, ctx, { folded, expanded }) {
   const { C, processStyle: style, capability: cap, level, width, spin, now, syntaxHighlight, codeBlockPrefix, codeBlockNumbers, osc8 } = ctx
   // Live streaming text uses the exact same Markdown & thinking pipeline as committed messages.
   const streamLines = []
@@ -213,14 +213,10 @@ function buildStreamingUnit(state, ctx, {
         defaultStreamOpen,
         folded,
         expanded,
-        streamThinkSet,
-        streamThinkExpandSet,
       })
       const rStart = entry.reasoningStartedAt ?? entry.startedAt
       const rEnd = entry.reasoningEndedAt ?? (activelyThinking ? now : null)
-      const rDur = isFiniteNumber(rStart) && isFiniteNumber(rEnd) && !(rEnd >= 1_000_000_000_000 && rStart < 1_000_000_000_000)
-        ? Math.max(0, rEnd - rStart)
-        : null
+      const rDur = safeElapsedMs(rStart, rEnd, null)
       const tLines = renderThinkingBlock({
         text: entry.reasoning,
         streaming: activelyThinking,
@@ -388,7 +384,7 @@ export function buildUnits(state, {
     capability: cap,
     spin,
     now,
-    state: { collapsedHintShown: false, toolStarted: new Map(), toolCalls: new Map() },
+    state: { toolStarted: new Map() },
     approvalTools: new Map(),
     lastKind: null,
     syntaxHighlight,
@@ -400,13 +396,6 @@ export function buildUnits(state, {
   const events = state?.events ?? []
   const isHumanEcho = createHumanEchoChecker(events)
   const correlation = buildCorrelationMap(events)
-  const {
-    runningSet,
-    processExpandSet,
-    processFoldSet,
-    streamThinkSet,
-    streamThinkExpandSet,
-  } = getFoldOverrideSets(folded)
 
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]
@@ -430,32 +419,18 @@ export function buildUnits(state, {
         crossPairSig,
       } = buildProcessGroupMeta(groupEvents, index, correlation, ctx, cache)
 
-      // Snapshot prior cross-event state in case we hit cache or need to inspect pending status.
-      const prevCollapsedHint = ctx.state.collapsedHintShown
-      const { steps, toolStartsOut, approvalToolsOut } = buildProcessSteps(groupEvents, ctx, {
-        baseIndex: index,
-        pairedByIndex: correlation.pairedByIndex,
-        pairedStartByIndex: correlation.pairedStartByIndex,
-        absorbedIndices: correlation.absorbedIndices,
-      })
-      const hasPending = steps.some(s => s.status === 'running' || s.status === 'approval')
-      const defaultCollapsed = !hasPending && level('toolCall') === 'line' && level('toolResult') === 'collapsed'
-      const isCollapsed = resolveProcessCollapseState({
+      const defaultSettledCollapsed = level('toolCall') === 'line' && level('toolResult') === 'collapsed'
+      const settledCollapsed = resolveProcessCollapseState({
         groupId,
         memberIds,
-        hasPending,
-        defaultCollapsed,
+        defaultCollapsed: defaultSettledCollapsed,
         folded,
         expanded,
-        runningSet,
-        processExpandSet,
-        processFoldSet,
       })
-
-      const cached = (!hasPending && cacheKey) ? cache.entries.get(cacheKey) : null
+      const cached = cacheKey ? cache.entries.get(cacheKey) : null
       const hit = isProcessCacheHit(cached, renderSig, {
         groupSig,
-        isCollapsed,
+        isCollapsed: settledCollapsed,
         toolStartSig,
         approvalSig,
         crossPairSig,
@@ -463,7 +438,6 @@ export function buildUnits(state, {
       })
 
       if (hit) {
-        ctx.state.collapsedHintShown = prevCollapsedHint
         for (const ts of cached.toolStartsOut ?? []) ctx.state.toolStarted.set(ts.callId, ts.time)
         for (const at of cached.approvalToolsOut ?? []) ctx.approvalTools.set(at.id, at.tool)
         if (cached.baseLines.length > 0) ctx.lastKind = 'process'
@@ -474,13 +448,31 @@ export function buildUnits(state, {
           memberIds,
           seqs,
           hasPending: false,
-          collapsed: isCollapsed,
-          autoCollapsed: defaultCollapsed && isCollapsed,
+          collapsed: settledCollapsed,
+          autoCollapsed: defaultSettledCollapsed && settledCollapsed,
           lines: cached.baseLines.slice(),
         })
         index = endIndex
         continue
       }
+
+      const { steps, toolStartsOut, approvalToolsOut } = buildProcessSteps(groupEvents, ctx, {
+        baseIndex: index,
+        pairedByIndex: correlation.pairedByIndex,
+        pairedStartByIndex: correlation.pairedStartByIndex,
+        absorbedIndices: correlation.absorbedIndices,
+      })
+      const hasPending = steps.some(s => s.status === 'running' || s.status === 'approval')
+      const defaultCollapsed = !hasPending && defaultSettledCollapsed
+      const isCollapsed = hasPending
+        ? resolveProcessCollapseState({
+            groupId,
+            memberIds,
+            defaultCollapsed: false,
+            folded,
+            expanded,
+          })
+        : settledCollapsed
 
       const groupLines = renderProcessGroup(
         { steps, firstSeq, lastSeq, hasPending, collapsed: isCollapsed },
@@ -574,15 +566,12 @@ export function buildUnits(state, {
       defaultThinkOpen,
       folded,
       expanded,
-      streamThinkSet,
-      streamThinkExpandSet,
     })
 
     const isResult = event?.type === 'tool/result'
     const isDecided = event?.type === 'approval/decided'
     const resultToolId = isResult ? event?.data?.message?.toolCallId : undefined
     const startedAt = isResult && resultToolId ? ctx.state.toolStarted.get(resultToolId) : undefined
-    const collapsedHintIn = isResult ? ctx.state.collapsedHintShown : undefined
     const matchedTool = isDecided && event?.data?.id ? (ctx.approvalTools.get(event.data.id) ?? null) : undefined
 
     const lastKindIn = ctx.lastKind ?? null
@@ -597,7 +586,6 @@ export function buildUnits(state, {
       pairedStartSeq,
       pairedStartTime,
       isResult,
-      collapsedHintIn,
       startedAt,
       isDecided,
       matchedTool,
@@ -607,7 +595,6 @@ export function buildUnits(state, {
     if (hit) {
       if (cached.toolStart) ctx.state.toolStarted.set(cached.toolStart.callId, cached.toolStart.time)
       if (cached.approvalTool) ctx.approvalTools.set(cached.approvalTool.id, cached.approvalTool.tool)
-      if (typeof cached.collapsedHintOut === 'boolean') ctx.state.collapsedHintShown = cached.collapsedHintOut
       if (cached.baseLines.length > 0 || !cached.isAbsorbed) ctx.lastKind = cached.kind
       units.push({
         id,
@@ -653,8 +640,7 @@ export function buildUnits(state, {
       }
       push('', null)
     } else if (!isAbsorbed) {
-      renderEvent(event, {
-        ...ctx,
+      renderEvent(event, ctx, {
         pairedResult,
         pairedStart,
         pairedEnd,
@@ -674,7 +660,6 @@ export function buildUnits(state, {
       const approvalTool = event?.type === 'approval/asked' && event?.data?.id
         ? { id: event.data.id, tool: ctx.approvalTools.get(event.data.id) }
         : null
-      const collapsedHintOut = isResult ? ctx.state.collapsedHintShown : undefined
       storeInCache(cache, cacheKey, {
         ...renderSig,
         seq,
@@ -689,8 +674,6 @@ export function buildUnits(state, {
         pairedTime,
         pairedStartSeq,
         pairedStartTime,
-        collapsedHintIn,
-        collapsedHintOut,
         startedAt,
         matchedTool,
         toolStart,
@@ -709,15 +692,10 @@ export function buildUnits(state, {
     })
   }
 
-  const streamUnit = buildStreamingUnit(state, ctx, {
-    folded,
-    expanded,
-    streamThinkSet,
-    streamThinkExpandSet,
-  })
+  const streamUnit = buildStreamingUnit(state, ctx, { folded, expanded })
   if (streamUnit) units.push(streamUnit)
 
-  applyUnitFolds(units, { folded, processExpandSet, processFoldSet, palette: C })
+  applyUnitFolds(units, { folded, palette: C })
   applySearchHighlight(units, searchQuery, C)
   applySelectedCodeBlockBadge(units, selectedCodeBlock, codeBlockNumbers, C)
   applyUnitAnchor(units, anchor, width, C)
@@ -730,74 +708,32 @@ export function buildLines(state, options) {
 
 /** Id of the newest unit that actually drew something. */
 export function lastVisibleUnitId(state, options = {}) {
-  return lastVisibleUnitIdWith(state, options, buildUnits)
+  const units = buildUnits(state, { ...options, width: options.width ?? 120 })
+  return pickLastVisibleUnitId(units)
 }
 
 /** Find the best collapsible process group or thinking block target for Ctrl+O. */
-export function findToggleTarget(state, options = {}) {
-  return findToggleTargetWith(state, options, buildUnits)
+export function findToggleTarget(state, { anchor = null, details = null, processStyle = 2 } = {}) {
+  const units = buildUnits(state, {
+    width: 120,
+    details,
+    theme: null,
+    processStyle: normalizeProcessStyle(processStyle),
+  })
+  return pickToggleTarget(units, anchor)
 }
 
 /**
  * Toggle fold state for a unit ID or Style 2 member ID, normalizing to canonical unit.id
  * and clearing any member IDs on unfold so /fold and Ctrl+O stay consistent across styles.
  */
-export function toggleUnitFold(folded, state, idOrAnchor, options = {}) {
-  return toggleUnitFoldWith(folded, state, idOrAnchor, options, buildUnits)
-}
-
-/** Compact completion menu (top thin divider + selection highlight, no rounded box). */
-export function completionLines(ui, colorOrOpts = {}) {
-  const list = ui?.completions ?? []
-  if (list.length === 0) return []
-  const opts = typeof colorOrOpts === 'object' && colorOrOpts !== null ? colorOrOpts : {}
-  const width = Number.isFinite(opts.width) && opts.width > 0 ? opts.width : 80
-  const C = opts.palette ?? null
-
-  const total = list.length
-  const activeIdx = Math.max(0, Math.min(total - 1, ui?.completionIndex ?? 0))
-  const winSize = Math.min(8, total)
-  const start = activeIdx >= winSize ? Math.min(total - winSize, activeIdx - winSize + 1) : 0
-  const slice = list.slice(start, start + winSize)
-
-  const out = []
-  const isAtList = list.some(item => item?.source === 'at')
-  const label = (isAtList ? ' @引用 ' : ' 补全 ') + (start + 1) + '-' + (start + slice.length) + '/' + total + ' '
-  const hint = width >= 40
-    ? (isAtList ? ' Tab/Enter 展开或插入 · Esc 关 ' : ' Tab/Enter ')
-    : ''
-  const leftDiv = '\u2500\u2500' + label
-  const rightDiv = hint ? hint + '\u2500\u2500' : ''
-  const fillLen = Math.max(2, width - visibleWidth(leftDiv) - visibleWidth(rightDiv))
-  const divPlain = clipTo(leftDiv + '\u2500'.repeat(fillLen) + rightDiv, width)
-  const divCol = C?.reset ? (C.border || C.dim || '') : ''
-  out.push(divCol ? divCol + divPlain + C.reset : divPlain)
-
-  let colWidth = width < 60 ? Math.max(10, Math.floor(width * 0.35)) : 22
-  if (isAtList && width >= 60) {
-    const longest = slice.reduce((m, item) => Math.max(m, visibleWidth(clipFlat(item?.text ?? '', 48))), 22)
-    colWidth = Math.min(Math.floor(width * 0.62), Math.max(22, longest + 2))
-  }
-  for (let i = 0; i < slice.length; i += 1) {
-    const item = slice[i]
-    const active = start + i === activeIdx
-    const prefix = '  ' + (active ? '\u25b8 ' : '  ')
-    const name = padTo(clipFlat(item?.text ?? '', colWidth), colWidth)
-    const descBudget = Math.max(0, width - visibleWidth(prefix) - colWidth - 1)
-    const desc = descBudget > 0 && item?.description ? ' ' + clipFlat(item.description, descBudget) : ''
-    const rowPlain = clipTo(prefix + name + desc, width)
-    if (C?.reset) {
-      if (active) {
-        const bg = C.selectionBg || C.status || ''
-        const fg = C.selectionFg || C.bold || ''
-        out.push(bg + fg + padTo(rowPlain, width) + C.reset)
-      } else {
-        const bg = C.surfacePopup || ''
-        out.push(bg ? bg + rowPlain + C.reset : rowPlain)
-      }
-    } else {
-      out.push(rowPlain)
-    }
-  }
-  return out
+export function toggleUnitFold(folded, state, idOrAnchor, { details = null, processStyle = 2 } = {}) {
+  const units = buildUnits(state, {
+    width: 120,
+    details,
+    theme: null,
+    processStyle: normalizeProcessStyle(processStyle),
+    folded,
+  })
+  return applyUnitFoldToggle(folded, units, idOrAnchor, { details })
 }

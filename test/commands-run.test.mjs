@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runCommand, formatNoteError, notifyNote, extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks } from '../src/ui/commands-run.mjs'
-import { buildUnits } from '../src/ui/view.mjs'
+import { buildUnits, createFoldState } from '../src/ui/view.mjs'
 import { CATEGORIES } from '../src/ui/detail.mjs'
 import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
@@ -708,7 +708,8 @@ test('/fold folds the newest message and toggles back', async () => {
     { seq: 8, type: 'turn/end', data: {} },                        // draws nothing
   ]
   await runCommand('/fold', ctx)
-  assert.deepEqual([...ctx.ui.folded], ['e7'], 'the newest unit that drew lines, not the newest event')
+  assert.deepEqual([...ctx.ui.folded.keys()], ['e7'], 'the newest unit that drew lines, not the newest event')
+  assert.equal(ctx.ui.folded.get('e7'), 'collapse')
   assert.match(ctx.extra.note, /已折叠最后一条（e7）/)
   await runCommand('/fold', ctx)
   assert.equal(ctx.ui.folded.size, 0)
@@ -718,7 +719,7 @@ test('/fold folds the newest message and toggles back', async () => {
 test('/unfold clears every folded unit at once', async () => {
   const { ctx } = setup()
   ctx.state.events = [{ seq: 1, type: 'user/message', data: {} }]
-  ctx.ui.folded = new Set(['e1', 'e2'])
+  ctx.ui.folded = createFoldState({ e1: 'collapse', e2: 'collapse' })
   await runCommand('/unfold', ctx)
   assert.equal(ctx.ui.folded.size, 0)
   assert.match(ctx.extra.note, /已展开全部/)
@@ -763,7 +764,8 @@ test('/fold folds the selected unit, not the last one', async () => {
   ]
   ctx.ui.anchor = 'e5'
   await runCommand('/fold', ctx)
-  assert.deepEqual([...ctx.ui.folded], ['e5'])
+  assert.deepEqual([...ctx.ui.folded.keys()], ['e5'])
+  assert.equal(ctx.ui.folded.get('e5'), 'collapse')
   assert.match(ctx.extra.note, /选中的那条（e5）/)
 })
 
@@ -1461,7 +1463,7 @@ test('/layout, /style, /events, and /help live appearance commands validate args
 test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles Style 2 member IDs', async () => {
   const { ctx } = setup()
   ctx.appearance.setProcessStyle(1)
-  ctx.ui.folded = new Set()
+  ctx.ui.folded = createFoldState()
   ctx.state.events = [
     { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
     { seq: 2, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },
@@ -1496,7 +1498,7 @@ test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles 
 test('/fold toast polarity matches visual collapsed/expanded state on settled Style 2 process groups', async () => {
   const { ctx } = setup()
   ctx.appearance.setProcessStyle(2)
-  ctx.ui.folded = new Set()
+  ctx.ui.folded = createFoldState()
   ctx.state.events = [
     { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
     { seq: 2, type: 'tool/result', time: 1100, data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] } } },

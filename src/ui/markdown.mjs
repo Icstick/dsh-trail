@@ -7,6 +7,7 @@ import { highlightCodeLine } from './syntax.mjs'
 import { isDiffLanguage, renderDiffBlock } from './diff.mjs'
 import { clipTo, padTo, visibleWidth, wrap } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
+import { isChromaticPalette, stripSgrBold } from './ansi.mjs'
 
 const HEADING = /^(#{1,6})\s+(.*)$/
 const BULLET = /^(\s*)([-*+])\s+(.*)$/
@@ -52,34 +53,6 @@ const findClosingParen = (str, from) => {
   return -1
 }
 
-const CHROMATIC_SGR_RE = /\x1b\[[0-9;]*(?:3[0-7]|9[0-7]|38;[25];)[0-9;]*m/
-
-const isChromaticPalette = palette =>
-  Boolean(palette?.reset) && CHROMATIC_SGR_RE.test(palette?.accent || palette?.heading || '')
-
-const extractHeadingFg = heading => {
-  if (typeof heading !== 'string' || !heading) return ''
-  return heading.replace(/\x1b\[([0-9;]*)m/g, (_, params) => {
-    const parts = params.split(';')
-    const kept = []
-    for (let i = 0; i < parts.length; i += 1) {
-      const p = parts[i]
-      if ((p === '38' || p === '48') && parts[i + 1] === '2' && i + 4 < parts.length) {
-        kept.push(parts[i], parts[i + 1], parts[i + 2], parts[i + 3], parts[i + 4])
-        i += 4
-        continue
-      }
-      if ((p === '38' || p === '48') && parts[i + 1] === '5' && i + 2 < parts.length) {
-        kept.push(parts[i], parts[i + 1], parts[i + 2])
-        i += 2
-        continue
-      }
-      if (p !== '' && p !== '1') kept.push(p)
-    }
-    return kept.length > 0 ? '\x1b[' + kept.join(';') + 'm' : ''
-  })
-}
-
 function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} } = {}) {
   const str = String(text ?? '')
   const noColor = Boolean(palette && !palette.reset)
@@ -89,7 +62,7 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
   const isChromatic = isChromaticPalette(palette)
   const inlineCodeCol = allowSgr ? (palette?.inlineCode || '') : ''
   const linkCol = allowSgr ? (palette?.link || '') : ''
-  const boldFg = allowSgr && isChromatic ? extractHeadingFg(palette?.heading) : ''
+  const boldFg = allowSgr && isChromatic ? stripSgrBold(palette?.heading) : ''
   const italicFg = allowSgr && isChromatic ? (palette?.quoteText || '') : ''
   const activeAttrs = allowSgr
     ? (attrs.bold ? '\x1b[1m' : '') + (attrs.italic ? '\x1b[3m' : '') + (attrs.strike ? '\x1b[9m' : '')

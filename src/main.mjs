@@ -29,6 +29,7 @@ import { createDaemonActions, runServe, runServeStatus, runServeStop } from './c
 import { ensurePrivateDir, ensurePrivateFile } from './private-fs.mjs'
 import { createAppearanceStore } from './ui/appearance-store.mjs'
 import { openSession } from './ui/session-view.mjs'
+import { refreshGitBranch } from './ui/session-metrics.mjs'
 import { buildSessionIndex } from './ui/session-index.mjs'
 import { cacheDigest, digestLine } from './daemon/digest.mjs'
 import { cachePath } from './cache.mjs'
@@ -463,6 +464,7 @@ async function main() {
       })()
       const prevTui = tuiActive
       tuiActive = true
+      if (isLocalHost) await refreshGitBranch(process.cwd())
       try {
         return await openSession({
           sessionId: id,

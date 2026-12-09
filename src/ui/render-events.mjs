@@ -121,20 +121,12 @@ export function renderAssistantMarkdownLines(text, {
   }
 }
 
-const renderAssistantMessageEvent = (event, {
-  push,
-  pal,
-  cap,
-  style,
-  safeWidth,
-  level,
-  syntaxHighlight,
-  codeBlockPrefix,
-  codeBlockNumbers,
-  osc8,
-  spin,
-  thinkingExpanded,
-}) => {
+const renderAssistantMessageEvent = (event, rc, meta) => {
+  const {
+    push, pal, cap, style, safeWidth, level,
+    syntaxHighlight, codeBlockPrefix, codeBlockNumbers, osc8, spin,
+  } = rc
+  const thinkingExpanded = meta?.thinkingExpanded
   const data = event.data ?? {}
   const codeBlockCounter = { value: 0 }
   let lastBlockKind = null
@@ -207,7 +199,9 @@ const approvalOutcomeLabel = outcome => (
       : outcome ? LABELS.handledAs(outcome) : LABELS.handled
 )
 
-const renderApprovalAskedEvent = (event, { push, pal, cap, style, safeWidth, level, approvalTools, now, pairedDecided }) => {
+const renderApprovalAskedEvent = (event, rc, meta) => {
+  const { push, pal, cap, style, safeWidth, level, approvalTools, now } = rc
+  const pairedDecided = meta?.pairedDecided ?? null
   const data = event.data ?? {}
   const tool = cleanInline(data.toolName ?? data.tool, LABELS.toolFallback)
   if (data.id && approvalTools) approvalTools.set(data.id, tool)
@@ -278,52 +272,49 @@ const renderErrorEvent = (event, { push, pal, cap, style, safeWidth, level }) =>
   }
 }
 
+function normalizeRenderContext(rawCtx) {
+  const ctx = rawCtx ?? {}
+  const pal = ctx.palette ?? ctx.C ?? {}
+  const safeWidth = Number.isFinite(ctx.width) && ctx.width > 0 ? ctx.width : 80
+  const style = normalizeProcessStyle(ctx.processStyle ?? 2)
+  const cap = capabilityOf(pal, ctx.capability ?? null)
+  const spin = ctx.spin ?? null
+  return {
+    push: ctx.push,
+    pal,
+    cap,
+    style,
+    safeWidth,
+    level: ctx.level ?? (() => 'summary'),
+    state: ctx.state,
+    approvalTools: ctx.approvalTools,
+    syntaxHighlight: ctx.syntaxHighlight ?? true,
+    codeBlockPrefix: ctx.codeBlockPrefix ?? true,
+    codeBlockNumbers: ctx.codeBlockNumbers ?? false,
+    osc8: ctx.osc8 ?? true,
+    spin,
+    spinChar: spinGlyph(spin ?? 0),
+    now: ctx.now ?? null,
+  }
+}
+
 /**
  * Render one journal event (supports processStyle 1=rail, 2=tree, 3=pill).
  */
-export function renderEvent(event, ctx) {
-  const {
-    push,
-    C,
-    palette,
-    level = () => 'summary',
-    width = 80,
-    state,
-    approvalTools,
-    syntaxHighlight = true,
-    codeBlockPrefix = true,
-    codeBlockNumbers = false,
-    osc8 = true,
-    processStyle = 2,
-    capability = null,
-    spin = null,
-    now = null,
-    pairedResult = null,
-    pairedStart = null,
-    pairedEnd = null,
-    pairedDecided = null,
-    isPending = undefined,
-    thinkingExpanded = undefined,
-  } = ctx ?? {}
-
-  const pal = palette ?? C ?? {}
-  const safeWidth = Number.isFinite(width) && width > 0 ? width : 80
-  const style = normalizeProcessStyle(processStyle)
-  const cap = capabilityOf(pal, capability)
-  const spinChar = spinGlyph(spin ?? 0)
+export function renderEvent(event, rawCtx, rawMeta = null) {
+  const rc = normalizeRenderContext(rawCtx)
+  const meta = rawMeta ?? rawCtx ?? {}
+  const { push, pal, cap, style, safeWidth, level, approvalTools, spinChar, now } = rc
+  const { pairedStart = null, pairedEnd = null } = meta
 
   switch (event?.type) {
     case 'assistant/message': {
-      renderAssistantMessageEvent(event, {
-        push, pal, cap, style, safeWidth, level,
-        syntaxHighlight, codeBlockPrefix, codeBlockNumbers, osc8,
-        spin, thinkingExpanded,
-      })
+      renderAssistantMessageEvent(event, rc, meta)
       break
     }
 
     case 'approval/asked': {
-      renderApprovalAskedEvent(event, { push, pal, cap, style, safeWidth, level, approvalTools, now, pairedDecided })
+      renderApprovalAskedEvent(event, rc, meta)
       break
     }
 
@@ -366,17 +357,17 @@ export function renderEvent(event, ctx) {
     }
 
     case 'tool/call': {
-      renderToolCallEvent(event, { push, pal, cap, style, safeWidth, level, state, spin, now, pairedResult, isPending })
+      renderToolCallEvent(event, rc, meta)
       break
     }
 
     case 'tool/result': {
-      renderToolResultEvent(event, { push, pal, cap, style, safeWidth, level, state })
+      renderToolResultEvent(event, rc)
       break
     }
 
     case 'tool/ptc-dispatch': {
-      renderPtcDispatchEvent(event, { push, pal, cap, style, safeWidth, level })
+      renderPtcDispatchEvent(event, rc)
       break
     }
 
@@ -427,7 +418,7 @@ export function renderEvent(event, ctx) {
 
     case 'turn/error':
     case 'agent/error': {
-      renderErrorEvent(event, { push, pal, cap, style, safeWidth, level })
+      renderErrorEvent(event, rc)
       break
     }
 

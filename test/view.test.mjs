@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events'
 import {
   buildLines,
   buildUnits,
-  completionLines,
+  createFoldState,
+  isFoldState,
   createUnitCache,
   evictUnitCacheBefore,
   evictUnitCacheSeqs,
@@ -14,6 +15,7 @@ import {
   toggleThinkingFold,
   toggleUnitFold,
 } from '../src/ui/view.mjs'
+import { completionLines } from '../src/ui/completion-layer.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -160,7 +162,7 @@ test('manual folding on Style 2 process group toggles collapsed/expanded without
     width: 110,
     details,
     theme: null,
-    folded: new Set(['e2', 'think:e1']),
+    folded: createFoldState({ e2: 'expand', 'think:e1': 'expand' }),
   })
   const msgPlain = toggled[0].lines.map(stripAnsi)
   assert.ok(msgPlain.some(l => l.includes(CARET_OPEN) && l.includes('step1')))
@@ -223,7 +225,7 @@ test('incremental unit cache invalidates on processStyle, capability, width, spi
     ],
   })
   const details = createDetails({ toolResult: 'summary' }).values
-  const u1 = buildUnits(store, { width: 80, details, theme: null, cache, anchor: 'e10', folded: new Set(['e10']) })
+  const u1 = buildUnits(store, { width: 80, details, theme: null, cache, anchor: 'e10', folded: createFoldState({ e10: 'collapse' }) })
   // e10 (assistant) + e11..e12 (settled Style 2 process group cached under 'e11')
   assert.equal(cache.size, 2)
   assert.match(stripAnsi(u1[0].lines[0]), /^▸ /)
@@ -287,7 +289,7 @@ test('Ctrl+O toggles Style 2 process groups and thinking blocks via findToggleTa
   input.pause = () => {}
   const ui = {
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
-    popupOverride: null, folded: new Set(), anchor: null,
+    popupOverride: null, folded: createFoldState(), anchor: null,
   }
   const pane = {
     sessionId: 's0',
@@ -320,7 +322,7 @@ test('Ctrl+O toggles Style 2 process groups and thinking blocks via findToggleTa
   // Latest unit is process group e2
   assert.deepEqual(findToggleTarget(pane.state, { details: details.values }), { kind: 'process', id: 'e2' })
   input.emit('data', '\x0f')
-  assert.equal(ui.folded.has('e2'), true)
+  assert.equal(ui.folded.get('e2'), 'expand')
   input.emit('data', '\x0f')
   assert.equal(ui.folded.has('e2'), false)
 
@@ -328,7 +330,7 @@ test('Ctrl+O toggles Style 2 process groups and thinking blocks via findToggleTa
   ui.anchor = 'e1'
   assert.deepEqual(findToggleTarget(pane.state, { anchor: 'e1', details: details.values }), { kind: 'thinking', id: 'e1' })
   input.emit('data', '\x0f')
-  assert.equal(ui.folded.has('think:e1'), true)
+  assert.equal(ui.folded.get('think:e1'), 'expand')
 
   // Empty state falls back to cycling details.toolCall
   ui.anchor = null
@@ -373,7 +375,7 @@ test('buildUnits classifies agent/inbox/spliced with inserted[].text only as sys
     details: createDetails().values,
     theme: null,
     anchor: 'e2',
-    folded: new Set(['e2']),
+    folded: createFoldState({ e2: 'collapse' }),
   })
   assert.equal(units[0].kind, 'system')
   assert.ok(stripAnsi(units[0].lines[0]).includes('状态快照'))
@@ -586,7 +588,7 @@ test('toggleUnitFold and Ctrl+O cleanly reconcile member IDs and canonical group
 
   // Folding a member ID ('e3' from Style 1 /fold or anchored) then toggling via Ctrl+O in Style 2 unfolds cleanly
   const input = new EventEmitter()
-  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(['e3']), anchor: null }
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: createFoldState({ e3: 'collapse' }), anchor: null }
   const pane = { state: st, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
   const panes = createPaneManager({ initialPanes: [pane] })
   const keymap = createKeymap()
@@ -601,15 +603,17 @@ test('toggleUnitFold and Ctrl+O cleanly reconcile member IDs and canonical group
     submit: async () => {}, cancel: async () => {}, scrollBy: () => {}, moveAnchor: () => null,
   }, input)
 
-  input.emit('data', '\x0f') // Ctrl+O in Style 2 clears 'e3' and unfolds 'e1' instead of adding 'e1'
-  assert.equal(ui.folded.size, 0)
+  input.emit('data', '\x0f') // Ctrl+O in Style 2 clears 'e3' and unfolds canonical 'e1'
+  assert.equal(ui.folded.has('e3'), false)
+  assert.equal(ui.folded.get('e1'), 'expand')
+  assert.equal(buildUnits(st, { width: 80, details, processStyle: 2, folded: ui.folded })[0].collapsed, false)
 
-  // Anchored member ID 'e3' in Style 2 folds canonical group 'e1', and Ctrl+O unfolds it
+  // Anchored member ID 'e3' in Style 2 collapses canonical group 'e1', and Ctrl+O unfolds it again
   const foldedRes = toggleUnitFold(ui.folded, st, 'e3', { details, processStyle: 2 })
   assert.deepEqual(foldedRes, { id: 'e1', folded: true })
-  assert.equal(ui.folded.has('e1'), true)
-  input.emit('data', '\x0f')
   assert.equal(ui.folded.size, 0)
+  input.emit('data', '\x0f')
+  assert.equal(ui.folded.get('e1'), 'expand')
   detach()
 })
 
@@ -744,7 +748,7 @@ test('regression BUG-T3-3: manually folding a running Style 2 process group keep
       { event: { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'bash', arguments: { command: 'sleep 1' } } } },
     ],
   })
-  const folded = new Set()
+  const folded = createFoldState()
 
   // Running group starts expanded
   const runningBefore = buildUnits(st, { width: 80, details, theme: null, processStyle: 2, folded })
@@ -776,7 +780,7 @@ test('regression BUG-T3-3: manually folding a running Style 2 process group keep
   toggleUnitFold(folded, st, 'e2', { details, processStyle: 2 })
   assert.equal(buildUnits(st, { width: 80, details, theme: null, processStyle: 2, folded }).find(u => u.id === 'e2').collapsed, true)
 
-  // Direct folded=new Set(['e2']) passed to buildUnits while running also stays collapsed upon settle
+  // Direct FoldState({ e2: 'collapse' }) passed to buildUnits while running also stays collapsed upon settle
   const directStore = createSessionState()
   directStore.ingest({
     type: 'snapshot',
@@ -786,7 +790,7 @@ test('regression BUG-T3-3: manually folding a running Style 2 process group keep
       { event: { seq: 2, type: 'tool/call', time: 1000, data: { callId: 'c2', name: 'bash', arguments: { command: 'pwd' } } } },
     ],
   })
-  const directFolded = new Set(['e2'])
+  const directFolded = createFoldState({ e2: 'collapse' })
   assert.equal(buildUnits(directStore, { width: 80, details, theme: null, processStyle: 2, folded: directFolded })[0].collapsed, true)
   directStore.ingest({
     type: 'event',
@@ -817,7 +821,7 @@ test('Style 2 correlates job, subagent, approval, and tool pairs across interven
   assert.doesNotMatch(firstGroupText, /进行中|待审批|等待工具授权/, 'Settled lifecycle items must not remain pending in earlier Style 2 group')
 
   // Expanding the earlier group shows settled durations for all three items
-  const expanded = buildUnits({ events, streaming: new Map() }, { width: 80, details, theme, processStyle: 2, cache, folded: new Set(['e1']) })
+  const expanded = buildUnits({ events, streaming: new Map() }, { width: 80, details, theme, processStyle: 2, cache, folded: createFoldState({ e1: 'expand' }) })
   const expandedText = expanded[0].lines.map(stripAnsi).join('\n')
   assert.match(expandedText, /4\.0s/)
   assert.match(expandedText, /5\.0s/)
@@ -897,7 +901,7 @@ test('toggleThinkingFold targets active or latest streaming entry when earlier a
 
   // Mode A: attempt 1 collapsed while active -> text arrived -> attempt 2 starts active thinking -> Ctrl+O must collapse attempt 2
   const stA = createSessionState()
-  const foldedA = new Set()
+  const foldedA = createFoldState()
   stA.ingest({
     type: 'assistant-stream',
     frame: { type: 'chunk', attemptId: 'a1', turn: 1, chunk: { type: 'reasoning-delta', text: 'first summary\nfirst body' } },
@@ -920,7 +924,7 @@ test('toggleThinkingFold targets active or latest streaming entry when earlier a
 
   // Mode B: attempt 1 expanded post-thinking -> attempt 2 starts active thinking -> Ctrl+O collapses attempt 2 without collapsing attempt 1
   const stB = createSessionState()
-  const foldedB = new Set()
+  const foldedB = createFoldState()
   stB.ingest({
     type: 'assistant-stream',
     frame: { type: 'chunk', attemptId: 'a1', turn: 1, chunk: { type: 'reasoning-delta', text: 'first summary\nfirst body' } },
@@ -947,7 +951,7 @@ test('collapsing active streaming thinking in Style 2 stays collapsed across Sty
   st.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, startedAt: 1000 } })
   st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought summary\nsecret body line' } } })
 
-  const folded = new Set()
+  const folded = createFoldState()
   toggleThinkingFold(folded, st, 'stream', { processStyle: 2, details })
 
   const s2Active = stripAnsi(buildUnits(st, { width: 80, details, processStyle: 2, folded })[0].lines.join('\n'))
@@ -990,7 +994,7 @@ test('expanding active streaming thinking in Style 1 or Style 3 stays expanded w
   st1.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, startedAt: 1000 } })
   st1.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought summary\nbody line' } } })
 
-  const ui1 = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
+  const ui1 = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: createFoldState(), anchor: null }
   const input1 = new EventEmitter()
   const pane1 = { state: st1, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
   const panes1 = createPaneManager({ initialPanes: [pane1] })
@@ -1028,7 +1032,7 @@ test('expanding active streaming thinking in Style 1 or Style 3 stays expanded w
   st3.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3', turn: 1, startedAt: 2000 } })
   st3.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3', chunk: { type: 'reasoning-delta', text: 's3 summary\ns3 body line' } } })
 
-  const folded3 = new Set()
+  const folded3 = createFoldState()
   toggleThinkingFold(folded3, st3, 'stream', { processStyle: 3, details })
   assert.match(stripAnsi(buildUnits(st3, { width: 80, details, processStyle: 3, folded: folded3 })[0].lines.join('\n')), /s3 body line/)
   assert.match(
@@ -1046,7 +1050,7 @@ test('expanding active streaming thinking in Style 1 or Style 3 stays expanded w
   const stUnfold = createSessionState({ now: () => 3000 })
   stUnfold.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'au', turn: 1, startedAt: 3000 } })
   stUnfold.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'au', chunk: { type: 'reasoning-delta', text: 'u summary\nu body' } } })
-  const foldedUnfold = new Set()
+  const foldedUnfold = createFoldState()
   toggleThinkingFold(foldedUnfold, stUnfold, 'stream', { processStyle: 2, details })
   assert.doesNotMatch(stripAnsi(buildUnits(stUnfold, { width: 80, details, processStyle: 2, folded: foldedUnfold })[0].lines.join('\n')), /u body/)
   foldedUnfold.clear()
@@ -1070,7 +1074,7 @@ test('expanding active streaming thinking in Style 1 or Style 3 summary stays ex
   const st1 = createSessionState({ now: () => 1000 })
   st1.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, startedAt: 1000 } })
   st1.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought summary\nsecret body line' } } })
-  const folded1 = new Set()
+  const folded1 = createFoldState()
 
   assert.equal(renderStream(st1, { processStyle: 1, reasoning: 'summary', folded: folded1 }).includes('secret body line'), false)
   toggleThinkingFold(folded1, st1, 'stream', { processStyle: 1, details: { reasoning: 'summary' } })
@@ -1099,7 +1103,7 @@ test('expanding active streaming thinking in Style 1 or Style 3 summary stays ex
   const st3 = createSessionState({ now: () => 2000 })
   st3.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3', turn: 1, startedAt: 2000 } })
   st3.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3', chunk: { type: 'reasoning-delta', text: 's3 summary\ns3 secret body' } } })
-  const folded3 = new Set()
+  const folded3 = createFoldState()
 
   assert.equal(renderStream(st3, { processStyle: 3, reasoning: 'summary', folded: folded3 }).includes('s3 secret body'), false)
   toggleThinkingFold(folded3, st3, 'stream', { processStyle: 3, details: { reasoning: 'summary' } })
@@ -1141,7 +1145,7 @@ test('collapsing active or post-thinking streaming reasoning in full mode stays 
   const st1 = createSessionState({ now: () => 1000 })
   st1.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, startedAt: 1000 } })
   st1.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought summary\nsecret body line' } } })
-  const folded1 = new Set()
+  const folded1 = createFoldState()
 
   assert.equal(renderStream(st1, { processStyle: 1, reasoning: 'full', folded: folded1 }).includes('secret body line'), true)
   toggleThinkingFold(folded1, st1, 'stream', { processStyle: 1, details: { reasoning: 'full' } })
@@ -1166,7 +1170,7 @@ test('collapsing active or post-thinking streaming reasoning in full mode stays 
   const st3 = createSessionState({ now: () => 2000 })
   st3.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a3', turn: 1, startedAt: 2000 } })
   st3.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a3', chunk: { type: 'reasoning-delta', text: 's3 summary\ns3 secret body' } } })
-  const folded3 = new Set()
+  const folded3 = createFoldState()
 
   toggleThinkingFold(folded3, st3, 'stream', { processStyle: 3, details: { reasoning: 'full' } })
   assert.equal(renderStream(st3, { processStyle: 3, reasoning: 'summary', folded: folded3 }).includes('s3 secret body'), false)
@@ -1185,7 +1189,7 @@ test('collapsing active or post-thinking streaming reasoning in full mode stays 
   stPost.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'ap', turn: 1, startedAt: 3000 } })
   stPost.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'ap', chunk: { type: 'reasoning-delta', text: 'post summary\npost body' } } })
   stPost.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'ap', chunk: { type: 'text-delta', text: 'Done' } } })
-  const foldedPost = new Set()
+  const foldedPost = createFoldState()
 
   assert.equal(renderStream(stPost, { processStyle: 2, reasoning: 'full', folded: foldedPost }).includes('post body'), true)
   toggleThinkingFold(foldedPost, stPost, 'stream', { processStyle: 2, details: { reasoning: 'full' } })
@@ -1215,7 +1219,7 @@ test('post-thinking and post-text-delta expanded streaming reasoning stays expan
     st.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'c1-' + startStyle, turn: 1, startedAt: 1000 } })
     st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'c1-' + startStyle, chunk: { type: 'reasoning-delta', text: 'sum\nc1 body' } } })
     st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'c1-' + startStyle, chunk: { type: 'text-delta', text: 'Answer' } } })
-    const folded = new Set()
+    const folded = createFoldState()
 
     assert.equal(renderStream(st, { processStyle: startStyle, reasoning: 'summary', folded }).includes('c1 body'), false)
     toggleThinkingFold(folded, st, 'stream', { processStyle: startStyle, details: { reasoning: 'summary' } })
@@ -1241,7 +1245,7 @@ test('post-thinking and post-text-delta expanded streaming reasoning stays expan
     const st = createSessionState({ now: () => 2000 })
     st.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'c2-' + startStyle, turn: 1, startedAt: 2000 } })
     st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'c2-' + startStyle, chunk: { type: 'reasoning-delta', text: 'sum\nc2 body' } } })
-    const folded = new Set()
+    const folded = createFoldState()
 
     toggleThinkingFold(folded, st, 'stream', { processStyle: startStyle, details: { reasoning: 'summary' } })
     assert.equal(renderStream(st, { processStyle: startStyle, reasoning: 'summary', folded }).includes('c2 body'), true)
@@ -1266,7 +1270,7 @@ test('post-thinking and post-text-delta expanded streaming reasoning stays expan
     const st = createSessionState({ now: () => 3000 })
     st.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'c3-' + startStyle, turn: 1, startedAt: 3000 } })
     st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'c3-' + startStyle, chunk: { type: 'reasoning-delta', text: 'sum\nc3 body' } } })
-    const folded = new Set()
+    const folded = createFoldState()
 
     toggleThinkingFold(folded, st, 'stream', { processStyle: startStyle, details: { reasoning: 'full' } })
     assert.equal(renderStream(st, { processStyle: startStyle, reasoning: 'summary', folded }).includes('c3 body'), false)
@@ -1288,7 +1292,7 @@ test('post-thinking and post-text-delta expanded streaming reasoning stays expan
 })
 
 test('expanding a settled Style 2 process group does not collapse the tool unit in Style 1 or Style 3, and toggling again folds across all styles', () => {
-  const folded = new Set()
+  const folded = createFoldState()
   const st = {
     events: [
       { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'edit_file', arguments: { file_path: 'a.js', old_string: 'old', new_string: 'new' } } },
@@ -1325,7 +1329,7 @@ test('expanding a settled Style 2 process group does not collapse the tool unit 
 
 test('folding a tool unit in Style 1 or Style 3 keeps it collapsed in Style 2 and supports post-switch re-toggle across multi-event groups', () => {
   for (const startStyle of [1, 3]) {
-    const folded = new Set()
+    const folded = createFoldState()
     const st = {
       events: [
         { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { file_path: 'README.md' } } },
@@ -1358,7 +1362,7 @@ test('folding a tool unit in Style 1 or Style 3 keeps it collapsed in Style 2 an
     streaming: new Map(),
   }
   const details = { toolCall: 'line', toolResult: 'collapsed' }
-  const multiFolded = new Set()
+  const multiFolded = createFoldState()
 
   toggleUnitFold(multiFolded, multi, 'e3', { details, processStyle: 1 })
   assert.equal(buildUnits(multi, { width: 120, details, processStyle: 2, folded: multiFolded })[0].collapsed, true)
@@ -1377,7 +1381,7 @@ test('Style 2 collapsed/expanded process group state persists across /details to
     streaming: new Map(),
   }
 
-  const folded1 = new Set()
+  const folded1 = createFoldState()
   toggleUnitFold(folded1, st, 'e1', { details: { toolCall: 'line', toolResult: 'summary' }, processStyle: 2 })
   assert.equal(buildUnits(st, { width: 120, details: { toolCall: 'line', toolResult: 'summary' }, processStyle: 2, folded: folded1 })[0].collapsed, true)
   assert.equal(
@@ -1389,7 +1393,7 @@ test('Style 2 collapsed/expanded process group state persists across /details to
   assert.equal(buildUnits(st, { width: 120, details: { toolCall: 'line', toolResult: 'collapsed' }, processStyle: 2, folded: folded1 })[0].collapsed, false)
   assert.equal(buildUnits(st, { width: 120, details: { toolCall: 'line', toolResult: 'summary' }, processStyle: 2, folded: folded1 })[0].collapsed, false)
 
-  const folded2 = new Set()
+  const folded2 = createFoldState()
   toggleUnitFold(folded2, st, 'e1', { details: { toolCall: 'line', toolResult: 'collapsed' }, processStyle: 2 })
   assert.equal(buildUnits(st, { width: 120, details: { toolCall: 'line', toolResult: 'collapsed' }, processStyle: 2, folded: folded2 })[0].collapsed, false)
   assert.equal(
@@ -1415,7 +1419,7 @@ test('committed assistant reasoning expand/collapse persists across /details rea
     streaming: new Map(),
   }
 
-  const foldedA = new Set()
+  const foldedA = createFoldState()
   toggleThinkingFold(foldedA, st, 'e1', { details: { reasoning: 'summary' }, processStyle: 2 })
   assert.match(stripAnsi(buildUnits(st, { width: 100, details: { reasoning: 'summary' }, processStyle: 2, folded: foldedA })[0].lines.join('\n')), /body secret/)
   assert.match(
@@ -1427,7 +1431,7 @@ test('committed assistant reasoning expand/collapse persists across /details rea
   assert.doesNotMatch(stripAnsi(buildUnits(st, { width: 100, details: { reasoning: 'full' }, processStyle: 2, folded: foldedA })[0].lines.join('\n')), /body secret/)
   assert.doesNotMatch(stripAnsi(buildUnits(st, { width: 100, details: { reasoning: 'summary' }, processStyle: 2, folded: foldedA })[0].lines.join('\n')), /body secret/)
 
-  const foldedB = new Set()
+  const foldedB = createFoldState()
   toggleThinkingFold(foldedB, st, 'e1', { details: { reasoning: 'full' }, processStyle: 2 })
   assert.doesNotMatch(stripAnsi(buildUnits(st, { width: 100, details: { reasoning: 'full' }, processStyle: 2, folded: foldedB })[0].lines.join('\n')), /body secret/)
   assert.doesNotMatch(
@@ -1512,7 +1516,7 @@ test('regression 6906a126: Style 2 bridges housekeeping events, correlates PTC +
   assert.ok(collapsedPlain.includes('工具链已完成 (1 步)'), collapsedPlain)
 
   // Expanded view: run_code has both PTC children nested (neither detached by interleaved jobs), detached child shows ↳ ... · 转后台
-  const unitsExpanded = buildUnits(st, { width: 100, details, theme: null, processStyle: 2, folded: new Set(['e1']) })
+  const unitsExpanded = buildUnits(st, { width: 100, details, theme: null, processStyle: 2, folded: createFoldState({ e1: 'expand' }) })
   const expProcPlain = unitsExpanded.find(u => u.id === 'e1').lines.map(stripAnsi).join('\n')
   assert.ok(expProcPlain.includes('ptc 检查远端节点'), expProcPlain)
   assert.ok(expProcPlain.includes('read README.md'), expProcPlain)
@@ -1532,4 +1536,32 @@ test('regression 6906a126: Style 2 bridges housekeeping events, correlates PTC +
 
   assert.deepEqual(unitsCollapsed.find(u => u.id === 'e19').lines, [])
   assert.ok(stripAnsi(unitsCollapsed.find(u => u.id === 'e20').lines.join('\n')).includes('\u276f /status \u00b7 全部服务正常'))
+})
+
+test('createFoldState and isFoldState preserve explicit collapse/expand tags without mutating during buildUnits', () => {
+  assert.equal(isFoldState(new Set()), false)
+  assert.equal(isFoldState(null), false)
+  const folded = createFoldState({ e1: 'collapse', 'think:stream:a1': 'expand' })
+  assert.equal(isFoldState(folded), true)
+  assert.equal(folded.get('e1'), 'collapse')
+  assert.equal(folded.get('think:stream:a1'), 'expand')
+
+  const st = createSessionState()
+  st.ingest({
+    type: 'snapshot',
+    cursor: 2,
+    hasMore: false,
+    records: [
+      { event: { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'bash', arguments: { command: 'ls' } } } },
+    ],
+  })
+  st.ingest({
+    type: 'assistant-stream',
+    frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'r1\nr2' } },
+  })
+  const beforeEntries = [...folded.entries()]
+  const units = buildUnits(st, { width: 80, details: createDetails().values, processStyle: 2, folded })
+  assert.equal(units[0].collapsed, true)
+  assert.match(stripAnsi(units[1].lines.join('\n')), /r2/)
+  assert.deepEqual([...folded.entries()], beforeEntries, 'rendering must never mutate FoldState')
 })

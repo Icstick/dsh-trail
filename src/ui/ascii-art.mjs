@@ -2,6 +2,7 @@
 // Uses strictly 1-cell safe block elements (▀ ▄ █) and ASCII spaces only.
 import { visibleWidth, clipTo, padTo } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
+import { detectPaletteCapability, rgbToAnsi256, rgbToBasic16 } from './ansi.mjs'
 import {
   WORDMARK_LINES,
   COMPACT_WORDMARK_LINES,
@@ -32,6 +33,8 @@ const LABELS = Object.freeze({
 })
 
 export {
+  rgbToAnsi256,
+  rgbToBasic16,
   WORDMARK_LINES,
   COMPACT_WORDMARK_LINES,
   WHALE_GIRL_SPRITE,
@@ -65,93 +68,6 @@ export function resolveMascotPose({ mode = 'idle', running = false, now = new Da
 }
 
 const RESET = '\x1b[0m'
-const CUBE_LEVELS = [0, 95, 135, 175, 215, 255]
-const BASIC16_TABLE = [
-  { fg: '30', bg: '40', rgb: [0, 0, 0] },
-  { fg: '31', bg: '41', rgb: [170, 0, 0] },
-  { fg: '32', bg: '42', rgb: [0, 170, 0] },
-  { fg: '33', bg: '43', rgb: [170, 85, 0] },
-  { fg: '34', bg: '44', rgb: [0, 0, 170] },
-  { fg: '35', bg: '45', rgb: [170, 0, 170] },
-  { fg: '36', bg: '46', rgb: [0, 170, 170] },
-  { fg: '37', bg: '47', rgb: [170, 170, 170] },
-  { fg: '90', bg: '100', rgb: [85, 85, 85] },
-  { fg: '91', bg: '101', rgb: [255, 85, 85] },
-  { fg: '92', bg: '102', rgb: [85, 255, 85] },
-  { fg: '93', bg: '103', rgb: [255, 255, 85] },
-  { fg: '94', bg: '104', rgb: [85, 85, 255] },
-  { fg: '95', bg: '105', rgb: [255, 85, 255] },
-  { fg: '96', bg: '106', rgb: [85, 255, 255] },
-  { fg: '97', bg: '107', rgb: [255, 255, 255] },
-]
-
-const CHROMATIC_SGR_RE = /(?:^|\[|;)(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;|m|$)/
-function isMonoPalette(pal) {
-  if (!pal || typeof pal !== 'object' || !pal.reset) return false
-  const keys = ['user', 'assistant', 'tool', 'job', 'error', 'accent', 'heading', 'border']
-  const hasAny = keys.some(k => typeof pal[k] === 'string' && pal[k].length > 0)
-  if (!hasAny) return false
-  return !keys.some(k => CHROMATIC_SGR_RE.test(pal[k]))
-}
-
-function inferCapability(pal, explicitCap) {
-  if (!pal?.reset || explicitCap === 'none' || isMonoPalette(pal)) return 'none'
-  if (explicitCap === 'truecolor' || explicitCap === 'ansi256' || explicitCap === 'basic16') {
-    return explicitCap
-  }
-  const samples = [pal.accent, pal.heading, pal.user, pal.border].filter(v => typeof v === 'string')
-  for (const s of samples) {
-    if (s.includes('38;2;')) return 'truecolor'
-  }
-  for (const s of samples) {
-    if (s.includes('38;5;')) return 'ansi256'
-  }
-  return 'basic16'
-}
-
-function rgbDistSq(r1, g1, b1, r2, g2, b2) {
-  const dr = r1 - r2
-  const dg = g1 - g2
-  const db = b1 - b2
-  return dr * dr + dg * dg + db * db
-}
-
-export function rgbToAnsi256(r, g, b) {
-  const nearestCubeIdx = v => {
-    let best = 0
-    let bestD = Infinity
-    for (let i = 0; i < CUBE_LEVELS.length; i += 1) {
-      const d = Math.abs(v - CUBE_LEVELS[i])
-      if (d < bestD) { bestD = d; best = i }
-    }
-    return best
-  }
-  const ri = nearestCubeIdx(r)
-  const gi = nearestCubeIdx(g)
-  const bi = nearestCubeIdx(b)
-  const cubeCode = 16 + 36 * ri + 6 * gi + bi
-  const cubeDist = rgbDistSq(r, g, b, CUBE_LEVELS[ri], CUBE_LEVELS[gi], CUBE_LEVELS[bi])
-
-  const grayApprox = Math.round(((r * 0.299 + g * 0.587 + b * 0.114) - 8) / 10)
-  const grayIdx = Math.max(0, Math.min(23, grayApprox))
-  const grayVal = 8 + grayIdx * 10
-  const grayDist = rgbDistSq(r, g, b, grayVal, grayVal, grayVal)
-
-  return grayDist < cubeDist ? 232 + grayIdx : cubeCode
-}
-
-export function rgbToBasic16(r, g, b) {
-  let best = BASIC16_TABLE[0]
-  let bestD = Infinity
-  for (const entry of BASIC16_TABLE) {
-    const d = rgbDistSq(r, g, b, entry.rgb[0], entry.rgb[1], entry.rgb[2])
-    if (d < bestD) {
-      bestD = d
-      best = entry
-    }
-  }
-  return { fg: best.fg, bg: best.bg }
-}
 
 const fgCode = (rgb, cap) => {
   const [r, g, b] = rgb
@@ -298,7 +214,7 @@ export function renderPixelSprite(sprite, capability = 'truecolor') {
 export function renderHomeBanner(width, pal = null, { asciiArt = true, compact = false, capability = null, artPack = null } = {}) {
   if (asciiArt === false || width < 26) return []
   const pack = artPackOf(artPack ?? pal)
-  const cap = inferCapability(pal, capability)
+  const cap = detectPaletteCapability(pal, capability)
   const reset = cap === 'none' ? '' : (pal?.reset ?? RESET)
   const titleCol = cap === 'none' ? '' : (pal?.heading || pal?.accent || pal?.bold || '')
   const dimCol = cap === 'none' ? '' : (pal?.dim || '')
@@ -390,7 +306,7 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
  */
 export function renderEmptySessionArt(width, pal = null, { asciiArt = true, capability = null, pose = 'idle', artPack = null, maxRows = null } = {}) {
   const pack = artPackOf(artPack ?? pal)
-  const cap = inferCapability(pal, capability)
+  const cap = detectPaletteCapability(pal, capability)
   const reset = cap === 'none' ? '' : (pal?.reset ?? RESET)
   const whaleCol = cap === 'none' ? '' : (pal?.accent || pal?.heading || pal?.bold || '')
   const titleCol = cap === 'none' ? '' : (pal?.heading || pal?.accent || pal?.bold || '')
@@ -518,7 +434,7 @@ export function renderMascotPreview(pose = 'idle', width = 60, pal = null, { cap
   const pack = artPackOf(artPack ?? pal)
   const poseKey = Object.hasOwn(MASCOT_POSES, pose) ? pose : 'idle'
   const spec = MASCOT_POSES[poseKey]
-  const cap = inferCapability(pal, capability)
+  const cap = detectPaletteCapability(pal, capability)
   const reset = cap === 'none' ? '' : (pal?.reset ?? RESET)
   const titleCol = cap === 'none' ? '' : (pal?.heading || pal?.accent || pal?.bold || '')
   const dimCol = cap === 'none' ? '' : (pal?.dim || '')

@@ -1,5 +1,5 @@
 // Painting the session view: split panes, status bars and the layer stack.
-import { buildUnits, createUnitCache, resolveTimingStats } from './view.mjs'
+import { buildUnits, createUnitCache, resolveTimingStats, createFoldState, isFoldState } from './view.mjs'
 import { visibleWidth, clipFlat, clipTo } from './width.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
@@ -74,15 +74,15 @@ export function createScreenView(ctx) {
   let lastTitle = null
 
   const foldedFor = (pane, isFocused = false) => {
-    if (pane?.folded instanceof Set) return pane.folded
+    if (isFoldState(pane?.folded)) return pane.folded
     if (isFocused) return ui?.folded ?? null
     if (!pane || typeof pane !== 'object') return null
-    let set = fallbackFolded.get(pane)
-    if (!set) {
-      set = new Set()
-      fallbackFolded.set(pane, set)
+    let foldState = fallbackFolded.get(pane)
+    if (!foldState) {
+      foldState = createFoldState()
+      fallbackFolded.set(pane, foldState)
     }
-    return set
+    return foldState
   }
 
   const cacheFor = pane => {

@@ -1,85 +1,8 @@
-// Unit cache management, signature/hit helpers, and context/timing stats for view.mjs.
+// Unit cache management and signature/hit helpers for view.mjs.
 import { CATEGORIES } from './detail.mjs'
+import { isFiniteNumber, resolveContextPressure, resolveTimingStats } from './session-metrics.mjs'
 
-const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
-
-/** Resolve projected context window usage and watermark level from session state. */
-export function resolveContextPressure(state) {
-  const pressure = state?.projections?.contextPressure
-  if (!pressure || typeof pressure !== 'object') return null
-  const contextWindow = pressure.contextWindow
-  const projectedTokens = pressure.projectedTokens
-  if (
-    !isFiniteNumber(contextWindow) || contextWindow <= 0
-    || !isFiniteNumber(projectedTokens) || projectedTokens < 0
-  ) {
-    return null
-  }
-  const percent = Math.max(0, Math.round((projectedTokens / contextWindow) * 100))
-  const highWatermark = percent >= 90 ? 'critical' : percent >= 85 ? 'warn' : 'normal'
-  return { projectedTokens, contextWindow, percent, highWatermark }
-}
-
-/** Resolve active/completed turn timing and streaming character rate statistics. */
-export function resolveTimingStats(state, extra = {}, now = Date.now()) {
-  const clockNow = isFiniteNumber(now) ? now : Date.now()
-  if (extra?.running) {
-    let minActiveStart = null
-    let activeChars = 0
-    let activeUpdatedAt = null
-    let hasOpenStreamEntry = false
-    for (const [, entry] of state?.streaming ?? []) {
-      if (!entry || entry.done) continue
-      hasOpenStreamEntry = true
-      if (isFiniteNumber(entry.startedAt)) {
-        minActiveStart = minActiveStart === null ? entry.startedAt : Math.min(minActiveStart, entry.startedAt)
-      }
-      if (isFiniteNumber(entry.updatedAt)) {
-        activeUpdatedAt = activeUpdatedAt === null ? entry.updatedAt : Math.max(activeUpdatedAt, entry.updatedAt)
-      }
-      if (isFiniteNumber(entry.streamChars) && entry.streamChars > 0) {
-        activeChars += entry.streamChars
-      } else {
-        const txtLen = typeof entry.text === 'string' ? entry.text.length : 0
-        const rLen = typeof entry.reasoning === 'string' ? entry.reasoning.length : 0
-        activeChars += txtLen + rLen
-      }
-    }
-    const turnStart = isFiniteNumber(extra?.turnStartedAt) ? extra.turnStartedAt : minActiveStart
-    const turnEpochSkew = turnStart !== null && clockNow >= 1_000_000_000_000 && turnStart < 1_000_000_000_000
-    const elapsedMs = turnStart !== null && !turnEpochSkew ? Math.max(0, clockNow - turnStart) : null
-    const streamChars = isFiniteNumber(extra?.streamChars) && extra.streamChars > 0 ? extra.streamChars : activeChars
-    const streamStart = isFiniteNumber(extra?.streamStartedAt) ? extra.streamStartedAt : minActiveStart
-    const streamEpochSkew = streamStart !== null && clockNow >= 1_000_000_000_000 && streamStart < 1_000_000_000_000
-    const extraUpdatedAt = isFiniteNumber(extra?.streamUpdatedAt) ? extra.streamUpdatedAt : null
-    let lastDeltaAt = null
-    if (extraUpdatedAt !== null && activeUpdatedAt !== null) lastDeltaAt = Math.max(extraUpdatedAt, activeUpdatedAt)
-    else if (extraUpdatedAt !== null) lastDeltaAt = extraUpdatedAt
-    else if (activeUpdatedAt !== null) lastDeltaAt = activeUpdatedAt
-    const deltaEpochSkew = lastDeltaAt !== null && clockNow >= 1_000_000_000_000 && lastDeltaAt < 1_000_000_000_000
-    const deltaFresh = lastDeltaAt !== null && !deltaEpochSkew && (clockNow - lastDeltaAt <= 1500)
-    const activelyStreaming = Boolean(
-      (hasOpenStreamEntry && (lastDeltaAt === null || deltaFresh))
-      || (streamChars > 0 && deltaFresh),
-    )
-    const latestUpdate = Math.max(
-      clockNow,
-      extraUpdatedAt ?? clockNow,
-      activeUpdatedAt ?? clockNow,
-    )
-    const rateCps = activelyStreaming && streamChars > 0 && streamStart !== null && !streamEpochSkew
-      ? Math.round((streamChars * 1000) / Math.max(250, latestUpdate - streamStart))
-      : null
-    return { running: true, elapsedMs, rateCps, activelyStreaming, lastTurnDurationMs: null }
-  }
-  return {
-    running: false,
-    elapsedMs: null,
-    rateCps: isFiniteNumber(extra?.lastStreamRateCps) ? extra.lastStreamRateCps : null,
-    activelyStreaming: false,
-    lastTurnDurationMs: isFiniteNumber(extra?.lastTurnDurationMs) ? extra.lastTurnDurationMs : null,
-  }
-}
+export { resolveContextPressure, resolveTimingStats }
 
 /** Create a bounded LRU-by-insertion incremental unit cache. */
 export function createUnitCache({ maxEntries = 4000 } = {}) {
@@ -195,7 +118,6 @@ export function isEventCacheHit(cached, renderSig, {
   pairedStartSeq,
   pairedStartTime,
   isResult,
-  collapsedHintIn,
   startedAt,
   isDecided,
   matchedTool,
@@ -208,7 +130,7 @@ export function isEventCacheHit(cached, renderSig, {
     && (cached.isAbsorbed === isAbsorbed)
     && (cached.pairedSeq === pairedSeq && cached.pairedTime === pairedTime)
     && (cached.pairedStartSeq === pairedStartSeq && cached.pairedStartTime === pairedStartTime)
-    && (!isResult || (cached.collapsedHintIn === collapsedHintIn && cached.startedAt === startedAt))
+    && (!isResult || cached.startedAt === startedAt)
     && (!isDecided || cached.matchedTool === matchedTool)
     && cached.lastKindIn === lastKindIn,
   )

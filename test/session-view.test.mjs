@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openSession } from '../src/ui/session-view.mjs'
-import { clearGitBranchCache } from '../src/ui/status-bar.mjs'
+import { clearGitBranchCache, refreshGitBranch } from '../src/ui/status-bar.mjs'
 import { SPIN_FRAMES } from '../src/ui/spin.mjs'
 import { stripAnsi } from '../src/ui/width.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
@@ -1086,7 +1086,10 @@ test('openSession initializes safeConfig.processStyle from runtime override for 
       rpc: async () => ({}),
     })
 
-    // Remote BASE -> suppresses local .git branch lookup
+    // Pre-populate git branch cache asynchronously (render hot path is zero sync disk I/O)
+    await refreshGitBranch(root)
+
+    // Remote BASE -> suppresses local .git branch lookup even when cached
     {
       const { stream, input } = createFakeTty(120, 24)
       const mocks = makeCwdMocks()

@@ -1,6 +1,7 @@
 // Display width, grapheme segmentation, ANSI/OSC-8 tokenization, and CJK kinsoku
 // wrapping without external dependencies.
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { STRIP_ANSI_RE, ANSI_TOKEN_RE, isPureSgrReset, applySgrToState } from './ansi.mjs'
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('und', { granularity: 'grapheme' })
 
@@ -32,10 +33,6 @@ const ZERO = [
 const NO_START = new Set([...'，。、；：？！…—·’”》」』】）〕〉〗｝］.,;:?!)]}'])
 const NO_END = new Set([...'‘“《「『【（〔〈〖｛［([{'])
 const SOFT_DELIMS = new Set(['-', '/', '|', '='])
-
-const ANSI_SEQ_PATTERN = '\\x1b\\[[0-?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)'
-const STRIP_ANSI_RE = new RegExp(ANSI_SEQ_PATTERN, 'g')
-const ANSI_TOKEN_RE = new RegExp('(' + ANSI_SEQ_PATTERN + ')', 'g')
 
 export function charWidth(code) {
   if (typeof code !== 'number' || !Number.isFinite(code) || code <= 0) return 0
@@ -101,16 +98,6 @@ export function graphemeWidth(segment, columnOffset = 0, tabWidth = 8) {
   return charWidth(firstNonZero)
 }
 
-function isPureSgrReset(raw) {
-  const params = raw.slice(2, -1)
-  if (params === '') return true
-  const parts = params.split(';')
-  for (const part of parts) {
-    if (!/^0*$/.test(part)) return false
-  }
-  return true
-}
-
 function parseOsc8Uri(raw) {
   const body = raw.endsWith('\x07') ? raw.slice(4, -1) : raw.slice(4, -2)
   const sep = body.indexOf(';')
@@ -151,24 +138,6 @@ export function visibleWidth(text) {
   let width = 0
   for (const item of GRAPHEME_SEGMENTER.segment(plain)) width += graphemeWidth(item.segment, width)
   return width
-}
-
-function applySgrToState(sgrState, raw) {
-  const params = raw.slice(2, -1)
-  if (params === '') return ''
-  const parts = params.split(';')
-  let lastReset = -1
-  for (let i = 0; i < parts.length; i += 1) {
-    const p = parts[i]
-    if (p === '38' || p === '48' || p === '58') {
-      if (parts[i + 1] === '5') { i += 2; continue }
-      if (parts[i + 1] === '2') { i += 4; continue }
-    }
-    if (/^0*$/.test(p)) lastReset = i
-  }
-  if (lastReset === -1) return sgrState + raw
-  const tail = parts.slice(lastReset + 1).filter(Boolean)
-  return tail.length > 0 ? '\x1b[' + tail.join(';') + 'm' : ''
 }
 
 function updateStyleState(state, token) {

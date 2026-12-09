@@ -1,7 +1,8 @@
 // Colour roles. A theme only lights up the roles it names; anything else keeps
 // the default, so an incomplete theme cannot render half the screen invisible.
-import { PRESET_TOKENS, SEMANTIC_ROLES, normalizeCapability } from './theme.mjs'
+import { PRESET_TOKENS, SEMANTIC_ROLES } from './theme.mjs'
 import { normalizeArtPack } from './art-pack.mjs'
+import { sgr, normalizeCapability } from './ansi.mjs'
 
 export const DEFAULT_C = {
   reset: '\x1b[0m', dim: '\x1b[2m', bold: '\x1b[1m',
@@ -9,14 +10,12 @@ export const DEFAULT_C = {
   job: '\x1b[35m', error: '\x1b[31m', reasoning: '\x1b[90m', status: '\x1b[7m',
 }
 
-const ansi = value => (value ? '\x1b[' + value + 'm' : '')
-
 const DEFAULT_BASIC16_TOKENS = PRESET_TOKENS.default.basic16
 
 const DEFAULT_PALETTE = Object.fromEntries(
   SEMANTIC_ROLES.map(role => [
     role,
-    Object.hasOwn(DEFAULT_C, role) ? DEFAULT_C[role] : ansi(DEFAULT_BASIC16_TOKENS[role] ?? ''),
+    Object.hasOwn(DEFAULT_C, role) ? DEFAULT_C[role] : sgr(DEFAULT_BASIC16_TOKENS[role] ?? ''),
   ]),
 )
 
@@ -43,11 +42,11 @@ export function paletteOf(theme, capability) {
   const out = {}
   for (const role of SEMANTIC_ROLES) {
     if (overrides && Object.hasOwn(overrides, role)) {
-      out[role] = ansi(overrides[role])
+      out[role] = sgr(overrides[role])
       continue
     }
     if (!hasTokens && typeof theme.values[role] === 'string') {
-      out[role] = theme.values[role] === '' ? '' : ansi(theme.values[role])
+      out[role] = theme.values[role] === '' ? '' : sgr(theme.values[role])
       continue
     }
     if (
@@ -57,12 +56,12 @@ export function paletteOf(theme, capability) {
       theme.capability === cap &&
       theme.values[role] !== baseTokens[role]
     ) {
-      out[role] = theme.values[role] === '' ? '' : ansi(theme.values[role])
+      out[role] = theme.values[role] === '' ? '' : sgr(theme.values[role])
       continue
     }
     out[role] = Object.hasOwn(DEFAULT_C, role) && !hasTokens && !hasPreset
       ? DEFAULT_C[role]
-      : ansi(baseTokens[role] ?? '')
+      : sgr(baseTokens[role] ?? '')
   }
   return attachArtPack(out, artPack)
 }

@@ -2,6 +2,15 @@
 // Values are SGR parameters (without the ESC [ ... m wrapper) so configs can
 // override them with plain "36", "1;33", "38;5;208", or "38;2;R;G;B" strings.
 import { normalizeArtPack, applyArtPackTokens } from './art-pack.mjs'
+import {
+  normalizeCapability,
+  detectColorCapability,
+  ansi256ToRgb,
+  rgbToAnsi256,
+  rewriteSgrParams,
+} from './ansi.mjs'
+
+export { normalizeCapability, detectColorCapability }
 
 export const DEFAULT_THEME = {
   user: '36',
@@ -759,88 +768,6 @@ export const PRESET_TOKENS = {
   },
 }
 
-const TRUECOLOR_PROGRAMS = new Set([
-  'iterm.app',
-  'wezterm',
-  'ghostty',
-  'vscode',
-  'alacritty',
-  'hyper',
-  'warpterminal',
-  'rio',
-  'tabby',
-  'mintty',
-])
-
-export function normalizeCapability(value) {
-  if (typeof value !== 'string') return null
-  const normalized = value.trim().toLowerCase()
-  if (normalized === 'none' || normalized === 'off' || normalized === 'false') return 'none'
-  if (normalized === 'basic16' || normalized === '16') return 'basic16'
-  if (normalized === 'ansi256' || normalized === '256') return 'ansi256'
-  if (normalized === 'truecolor' || normalized === '24bit') return 'truecolor'
-  return null
-}
-
-export function detectColorCapability(env = process.env, stream = process.stdout, colorMode = 'auto') {
-  const e = env ?? {}
-
-  // 1. Explicit FORCE_COLOR overrides !stream?.isTTY, colorMode, and NO_COLOR.
-  if (e.FORCE_COLOR !== undefined && String(e.FORCE_COLOR).trim() !== '') {
-    const fc = String(e.FORCE_COLOR).trim().toLowerCase()
-    if (fc === '0' || fc === 'false') return 'none'
-    if (fc === '1' || fc === 'true') return 'basic16'
-    if (fc === '2') return 'ansi256'
-    if (fc === '3') return 'truecolor'
-  }
-
-  // 2. Explicit colorMode (skip when 'auto' or omitted) overrides NO_COLOR.
-  if (typeof colorMode === 'string') {
-    const mode = colorMode.trim().toLowerCase()
-    if (mode && mode !== 'auto') {
-      const explicit = normalizeCapability(mode)
-      if (explicit) return explicit
-    }
-  }
-
-  // 3. NO_COLOR (non-empty disables all colour).
-  if (e.NO_COLOR !== undefined && e.NO_COLOR !== '') return 'none'
-
-  // 4. Dumb terminal.
-  const term = String(e.TERM ?? '').trim().toLowerCase()
-  if (term === 'dumb') return 'none'
-
-  // 5. Non-TTY stream.
-  if (!stream?.isTTY) return 'none'
-
-  // 6. TrueColor signals.
-  const colorTerm = String(e.COLORTERM ?? '').trim().toLowerCase()
-  if (colorTerm === 'truecolor' || colorTerm === '24bit') return 'truecolor'
-  if (typeof e.WT_SESSION === 'string' && e.WT_SESSION.length > 0) return 'truecolor'
-  const termProgram = String(e.TERM_PROGRAM ?? '').trim().toLowerCase()
-  if (TRUECOLOR_PROGRAMS.has(termProgram)) return 'truecolor'
-  if (term.includes('truecolor') || term.includes('24bit') || term.includes('-direct')) return 'truecolor'
-
-  // 7. 256-colour terminal.
-  if (term.includes('256color')) return 'ansi256'
-
-  // Explicit basic16 terminal signals (before probing stream.getColorDepth).
-  if (Object.hasOwn(e, 'WT_SESSION') && e.WT_SESSION === '') return 'basic16'
-  if (termProgram === 'apple_terminal') return 'basic16'
-
-  // 8. Native stream colour depth (e.g. Windows 10/11 ConPTY / PowerShell 7).
-  if (typeof stream?.getColorDepth === 'function') {
-    const depth = stream.getColorDepth(e)
-    if (depth >= 24) return 'truecolor'
-    if (depth >= 8) return 'ansi256'
-    if (depth >= 4) return 'basic16'
-    return 'none'
-  }
-
-  // 9. Active TTY fallback.
-  return 'basic16'
-}
-
 const resolveName = value => {
   if (typeof value === 'string' && Object.hasOwn(PRESETS, value)) return value
   if (value && typeof value === 'object') {
@@ -875,7 +802,6 @@ export const CONTRAST_LEVELS = Object.freeze([0.9, 1.0, 1.15])
 const LIGHT_PRESETS = new Set(['light', 'paper-light', 'violet-frost'])
 const LIGHT_ANCHOR = Object.freeze([246, 247, 250])
 const DARK_ANCHOR = Object.freeze([18, 22, 32])
-const CUBE_LEVELS = Object.freeze([0, 95, 135, 175, 215, 255])
 
 export function normalizeContrast(value) {
   if (typeof value === 'number') {
@@ -905,70 +831,16 @@ function scaleRgb(rgb, anchor, factor) {
   ]
 }
 
-function ansi256ToRgb(n) {
-  if (n >= 16 && n <= 231) {
-    const idx = n - 16
-    return [
-      CUBE_LEVELS[Math.floor(idx / 36)],
-      CUBE_LEVELS[Math.floor((idx % 36) / 6)],
-      CUBE_LEVELS[idx % 6],
-    ]
-  }
-  const v = 8 + (n - 232) * 10
-  return [v, v, v]
-}
-
-function rgbToAnsi256([r, g, b]) {
-  let bestIdx = 16
-  let bestDist = Infinity
-  for (let idx = 16; idx <= 255; idx += 1) {
-    const [cr, cg, cb] = ansi256ToRgb(idx)
-    const dr = r - cr
-    const dg = g - cg
-    const db = b - cb
-    const dist = dr * dr + dg * dg + db * db
-    if (dist < bestDist) {
-      bestDist = dist
-      bestIdx = idx
-      if (dist === 0) break
-    }
-  }
-  return bestIdx
-}
-
 function scaleSgrString(sgr, anchor, factor) {
   if (typeof sgr !== 'string' || !sgr) return sgr
-  const parts = sgr.split(';')
-  const out = []
-  let i = 0
-  while (i < parts.length) {
-    const code = parts[i]
-    if ((code === '38' || code === '48') && parts[i + 1] === '2' && i + 4 < parts.length) {
-      const r = Number(parts[i + 2])
-      const g = Number(parts[i + 3])
-      const b = Number(parts[i + 4])
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-        const eff = code === '48' ? 1 + (factor - 1) * 0.4 : factor
-        const [sr, sg, sb] = scaleRgb([r, g, b], anchor, eff)
-        out.push(code, '2', String(sr), String(sg), String(sb))
-        i += 5
-        continue
-      }
-    }
-    if ((code === '38' || code === '48') && parts[i + 1] === '5' && i + 2 < parts.length) {
-      const idx = Number(parts[i + 2])
-      if (Number.isInteger(idx) && idx >= 16 && idx <= 255) {
-        const eff = code === '48' ? 1 + (factor - 1) * 0.4 : factor
-        const [sr, sg, sb] = scaleRgb(ansi256ToRgb(idx), anchor, eff)
-        out.push(code, '5', String(rgbToAnsi256([sr, sg, sb])))
-        i += 3
-        continue
-      }
-    }
-    out.push(code)
-    i += 1
-  }
-  return out.join(';')
+  const effFor = code => (code === 48 ? 1 + (factor - 1) * 0.4 : factor)
+  return rewriteSgrParams(sgr, {
+    onRgb: (code, rgb) => scaleRgb(rgb, anchor, effFor(code)),
+    onAnsi256: (code, idx) => {
+      const [sr, sg, sb] = scaleRgb(ansi256ToRgb(idx), anchor, effFor(code))
+      return rgbToAnsi256(sr, sg, sb)
+    },
+  }).params
 }
 
 function scaleTokenTable(table, anchor, factor) {

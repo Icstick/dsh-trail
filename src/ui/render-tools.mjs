@@ -5,13 +5,15 @@ import { S, CHECK, RAIL } from '../render/symbols.mjs'
 import { spinGlyph } from './spin.mjs'
 import { clipFlat, clipTo, padTo, visibleWidth, wrap } from './width.mjs'
 import { extractEditDiffSummary, renderInlineEditDiff } from './diff.mjs'
+import { detectPaletteCapability as capabilityOf, extractExtColor } from './ansi.mjs'
+import { isFiniteNumber, safeElapsedMs } from './session-metrics.mjs'
 
 // Wording for the tool result overflow notice.
 const LABELS = Object.freeze({
   hiddenLines: n => '\u2026 ' + n + ' 行未显示',
 })
 
-export const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+export { isFiniteNumber, safeElapsedMs, capabilityOf }
 
 export const styleStr = (pal, role, text) => {
   if (!text) return ''
@@ -24,29 +26,6 @@ export const mutedStyle = (pal, text) => {
   if (!pal?.reset) return text
   const col = pal.systemMuted || pal.dim || ''
   return col ? col + text + pal.reset : text
-}
-
-/**
- * Detect effective terminal color capability from explicit flag or palette tokens.
- */
-export function capabilityOf(pal, explicitCap = null) {
-  if (explicitCap === 'none' || explicitCap === 'basic16' || explicitCap === 'ansi256' || explicitCap === 'truecolor') {
-    return explicitCap
-  }
-  if (!pal || !pal.reset) return 'none'
-  const probes = [
-    pal.accent, pal.tool, pal.success, pal.error,
-    pal.job, pal.info, pal.reasoning, pal.statusBg, pal.codeSurface,
-  ]
-  for (const val of probes) {
-    if (typeof val !== 'string') continue
-    if (val.includes('38;2;') || val.includes('48;2;')) return 'truecolor'
-  }
-  for (const val of probes) {
-    if (typeof val !== 'string') continue
-    if (val.includes('38;5;') || val.includes('48;5;')) return 'ansi256'
-  }
-  return 'basic16'
 }
 
 const TOOL_VERB_ALIASES = new Map([
@@ -179,18 +158,6 @@ export const formatDiffDelta = (diffSummary, pal) => {
   return parts.join(' ')
 }
 
-const extractExtFg = sgr => {
-  if (typeof sgr !== 'string') return null
-  const m = /(38;2;\d+;\d+;\d+|38;5;\d+)/u.exec(sgr)
-  return m ? m[1] : null
-}
-
-const extractExtBg = sgr => {
-  if (typeof sgr !== 'string') return null
-  const m = /(48;2;\d+;\d+;\d+|48;5;\d+)/u.exec(sgr)
-  return m ? m[1] : null
-}
-
 /**
  * Build a compact Style 3 semantic pill (`<= 8` cols) from palette tokens,
  * degrading cleanly to `[TAG]` on `basic16`, `none`, or `mono` themes.
@@ -202,9 +169,9 @@ export function buildPill(tagText, roleKey, pal, explicitCap = null) {
 
   if (!useTagFallback) {
     const roleSgr = pal[roleKey] || pal.accent || pal.tool || ''
-    const extFg = extractExtFg(roleSgr)
+    const extFg = extractExtColor(roleSgr, 'fg')
     const surfaceSgr = pal.statusBg || pal.codeSurface || pal.userSurface || ''
-    const extBg = extractExtBg(surfaceSgr)
+    const extBg = extractExtColor(surfaceSgr, 'bg')
     const mixedTruecolor = cap === 'ansi256' && (extFg?.startsWith('38;2;') || extBg?.startsWith('48;2;'))
     if (extFg && !mixedTruecolor) {
       const bgCode = '48;' + extFg.slice(3)
@@ -247,13 +214,6 @@ const roleForTool = (verb, status) => {
   if (verb === 'read' || verb === 'grep' || verb === 'glob' || verb === 'web') return 'info'
   if (verb === 'ptc') return 'accent'
   return 'tool'
-}
-
-export const safeElapsedMs = (startedAt, endedAt, now = null) => {
-  const end = isFiniteNumber(endedAt) ? endedAt : now
-  if (!isFiniteNumber(startedAt) || !isFiniteNumber(end)) return null
-  if (end >= 1_000_000_000_000 && startedAt < 1_000_000_000_000) return null
-  return Math.max(0, end - startedAt)
 }
 
 /**
@@ -341,27 +301,13 @@ export const pushToolResultBody = (pushLine, prefix, resultText, resultMode, saf
 /**
  * Render a `tool/call` event in Style 1 (rail), Style 2 (tree fallback), or Style 3 (pill).
  */
-export function renderToolCallEvent(event, {
-  push,
-  pal,
-  cap,
-  style,
-  safeWidth,
-  level,
-  state,
-  spin,
-  now,
-  pairedResult,
-  isPending,
-}) {
+export function renderToolCallEvent(event, rc, meta = null) {
+  const { push, pal, cap, style, safeWidth, level, state, spin, now } = rc
+  const { pairedResult = null, isPending = undefined } = meta ?? rc
   const mode = level('toolCall')
   const callId = event.data?.callId
   if (callId && state?.toolStarted && isFiniteNumber(event.time)) {
     state.toolStarted.set(callId, event.time)
-  }
-  if (callId && state) {
-    if (!state.toolCalls) state.toolCalls = new Map()
-    state.toolCalls.set(callId, event.data)
   }
   if (mode === 'hidden') return
 
@@ -447,17 +393,12 @@ export function renderToolResultEvent(event, { push, pal, cap, style, safeWidth,
   const isErr = Boolean(message.isError)
   const resCol = isErr ? 'error' : 'dim'
   const startedAt = message.toolCallId && state?.toolStarted ? state.toolStarted.get(message.toolCallId) : undefined
-  const ms = isFiniteNumber(startedAt) && isFiniteNumber(event.time) ? Math.max(0, event.time - startedAt) : null
+  const ms = safeElapsedMs(startedAt, event.time, null)
   const dur = ms === null ? '' : formatDuration(ms)
   const all = text.trimEnd().split('\n')
 
   // Never emit legacy '↳ X 行结果已折叠（/details toolResult summary 展开）' boilerplate.
-  if (mode === 'collapsed') {
-    if (state) state.collapsedHintShown = false
-    if (!isErr) return
-  } else if (state) {
-    state.collapsedHintShown = false
-  }
+  if (mode === 'collapsed' && !isErr) return
 
   const pushNull = line => push(line, null)
   const summaryOnly = mode === 'summary' || (mode === 'collapsed' && isErr)

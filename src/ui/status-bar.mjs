@@ -1,8 +1,14 @@
 // Top status bar (Layouts B & C) and Layout C bottom input divider formatters.
-import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { resolveContextPressure, resolveTimingStats } from './view.mjs'
+import {
+  selectSessionMetrics,
+  resolveContextPressure,
+  countActiveBackground,
+  hasActiveToolCall,
+  clearGitBranchCache,
+  resolveGitBranch,
+  refreshGitBranch,
+} from './session-metrics.mjs'
 import { spinGlyph } from './spin.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { normalizeStatusBarLayout } from '../config.mjs'
@@ -10,6 +16,14 @@ import { S } from '../render/symbols.mjs'
 import { formatDuration, cleanInline } from '../render/text-utils.mjs'
 import { shortCwd, titleOf } from '../render/text.mjs'
 import { visibleWidth, clipTo, clipFlat, padTo } from './width.mjs'
+
+export {
+  clearGitBranchCache,
+  resolveGitBranch,
+  refreshGitBranch,
+  countActiveBackground,
+  hasActiveToolCall,
+}
 
 // User-facing strings for the top bar and the bottom divider, grouped by surface.
 // Hoisted so wording can be read (and later translated) without chasing the code.
@@ -54,156 +68,6 @@ export function sparklineGlyph(spin, showSparkline = true) {
     ? ((Math.trunc(n) % SPARK_FRAMES.length) + SPARK_FRAMES.length) % SPARK_FRAMES.length
     : 0
   return SPARK_FRAMES[idx]
-}
-
-const gitBranchCache = new Map()
-const MAX_BRANCH_CACHE = 200
-
-export function clearGitBranchCache() {
-  gitBranchCache.clear()
-}
-
-const parseGitHead = content => {
-  const head = String(content ?? '').trim()
-  if (!head) return null
-  if (head.startsWith('ref:')) {
-    const ref = head.slice(4).trim()
-    if (!ref) return null
-    const branch = ref.startsWith('refs/heads/')
-      ? ref.slice('refs/heads/'.length)
-      : (ref.split('/').pop() || ref)
-    return cleanInline(branch) || null
-  }
-  if (/^[0-9a-f]{7,64}$/i.test(head)) {
-    return head.slice(0, 7)
-  }
-  return null
-}
-
-const lookupLocalGitBranch = resolvedCwd => {
-  try {
-    const rootStat = statSync(resolvedCwd)
-    if (!rootStat.isDirectory()) return null
-  } catch {
-    return null
-  }
-
-  let dir = resolvedCwd
-  while (true) {
-    const gitPath = join(dir, '.git')
-    let st = null
-    try {
-      st = statSync(gitPath)
-    } catch {
-      st = null
-    }
-    if (st) {
-      try {
-        let headPath = null
-        if (st.isDirectory()) {
-          headPath = join(gitPath, 'HEAD')
-        } else if (st.isFile()) {
-          const ptr = readFileSync(gitPath, 'utf8')
-          const m = /^gitdir:\s*(.+)$/im.exec(ptr)
-          if (m) {
-            const rawDir = m[1].trim()
-            const gitDir = isAbsolute(rawDir) ? rawDir : resolve(dir, rawDir)
-            headPath = join(gitDir, 'HEAD')
-          }
-        }
-        if (headPath) {
-          const headText = readFileSync(headPath, 'utf8')
-          return parseGitHead(headText)
-        }
-      } catch {
-        return null
-      }
-      return null
-    }
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return null
-}
-
-export function resolveGitBranch(cwd, { isLocal = true, now = Date.now(), cacheTtlMs = 3000 } = {}) {
-  if (!isLocal || typeof cwd !== 'string') return null
-  const trimmed = cwd.trim()
-  if (!trimmed) return null
-  const resolvedCwd = resolve(trimmed)
-  const hit = gitBranchCache.get(resolvedCwd)
-  const clockNow = Number.isFinite(now) ? now : Date.now()
-  if (hit && clockNow >= hit.at && clockNow - hit.at < cacheTtlMs) {
-    return hit.branch
-  }
-  const branch = lookupLocalGitBranch(resolvedCwd)
-  if (gitBranchCache.size >= MAX_BRANCH_CACHE) gitBranchCache.clear()
-  gitBranchCache.set(resolvedCwd, { branch, at: clockNow })
-  return branch
-}
-
-export function countActiveBackground(state) {
-  const activeJobs = new Set()
-  const activeAgents = new Set()
-  let unkeyedJobs = 0
-  let unkeyedAgents = 0
-
-  for (const ev of state?.events ?? []) {
-    const data = ev?.data ?? {}
-    if (ev?.type === 'job/registered') {
-      const id = data.jobId ?? data.id
-      if (id !== undefined && id !== null && String(id) !== '') {
-        activeJobs.add(String(id))
-      } else {
-        unkeyedJobs += 1
-      }
-    } else if (ev?.type === 'job/settled') {
-      const id = data.jobId ?? data.id
-      if (id !== undefined && id !== null && String(id) !== '') {
-        activeJobs.delete(String(id))
-      } else {
-        unkeyedJobs = Math.max(0, unkeyedJobs - 1)
-      }
-    } else if (ev?.type === 'subagent/start') {
-      const id = data.subagentId ?? data.id ?? data.agentId
-      if (id !== undefined && id !== null && String(id) !== '') {
-        activeAgents.add(String(id))
-      } else {
-        unkeyedAgents += 1
-      }
-    } else if (ev?.type === 'subagent/end') {
-      const id = data.subagentId ?? data.id ?? data.agentId
-      if (id !== undefined && id !== null && String(id) !== '') {
-        activeAgents.delete(String(id))
-      } else {
-        unkeyedAgents = Math.max(0, unkeyedAgents - 1)
-      }
-    }
-  }
-
-  return {
-    jobs: activeJobs.size + unkeyedJobs,
-    agents: activeAgents.size + unkeyedAgents,
-  }
-}
-
-const hasActiveToolCall = state => {
-  const pendingTools = new Set()
-  let unkeyed = 0
-  for (const ev of state?.events ?? []) {
-    const data = ev?.data ?? {}
-    if (ev?.type === 'tool/call') {
-      const cid = data.callId ?? data.id
-      if (cid !== undefined && cid !== null && String(cid) !== '') pendingTools.add(String(cid))
-      else unkeyed += 1
-    } else if (ev?.type === 'tool/result') {
-      const cid = data.message?.toolCallId ?? data.toolCallId ?? data.callId ?? data.id
-      if (cid !== undefined && cid !== null && String(cid) !== '') pendingTools.delete(String(cid))
-      else unkeyed = Math.max(0, unkeyed - 1)
-    }
-  }
-  return pendingTools.size > 0 || unkeyed > 0
 }
 
 const abbreviateHomeCwd = rawCwd => {
@@ -266,8 +130,7 @@ const paintGap = (pal, count, bg = '') => {
   return bg + (pal?.statusFg || '') + spaces + reset
 }
 
-const buildContextInfo = (state, pal, narrow80, pack) => {
-  const ctxInfo = resolveContextPressure(state)
+const buildContextInfo = (ctxInfo, pal, narrow80, pack) => {
   if (!ctxInfo) return { text: '', color: '' }
   const warn = ctxInfo.percent >= 85 ? '!' : ''
   const text = narrow80
@@ -333,9 +196,8 @@ const resolveSharedTokens = (state, extra = {}, width = 0, opts = {}) => {
     ? (model || preset)
     : [preset, model].filter(Boolean).join(' \u00b7 ')
 
-  const ctx = buildContextInfo(state, pal, narrow80, pack)
-  const bgCounts = countActiveBackground(state)
-  const timing = resolveTimingStats(state, extra, now)
+  const metrics = selectSessionMetrics(state, extra, now)
+  const ctx = buildContextInfo(metrics.contextPressure, pal, narrow80, pack)
 
   return {
     pal,
@@ -351,8 +213,9 @@ const resolveSharedTokens = (state, extra = {}, width = 0, opts = {}) => {
     dirPart,
     modelStr,
     ctx,
-    bgCounts,
-    timing,
+    bgCounts: metrics.bgCounts,
+    timing: metrics.timing,
+    toolsRunning: metrics.toolsRunning,
     showSparkline,
   }
 }
@@ -367,7 +230,7 @@ const finalizeSurfaceLine = (styledSegments, plainWidth, width, pal, bg) => {
 
 const renderTopBarLayoutB = (state, extra, width, opts) => {
   const tk = resolveSharedTokens(state, extra, width, opts)
-  const { pal, narrow80, compact, dot, dotColor, sidText, title, dirPart, modelStr, ctx, bgCounts, timing, showSparkline } = tk
+  const { pal, narrow80, compact, dot, dotColor, sidText, title, dirPart, modelStr, ctx, bgCounts, timing, toolsRunning, showSparkline } = tk
   const bg = pal?.statusBg || ''
   const pillBg = pal?.statusPillBg || ''
   const reset = pal?.reset || ''
@@ -484,8 +347,7 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
 
   const runGlyph = extra?.spin === undefined || extra?.spin === null ? '\u27f3' : spinGlyph(extra.spin)
   const buildMidRunning = ({ withSpark = true, withRate = true, withElapsed = true } = {}) => {
-    const toolActive = hasActiveToolCall(state) || bgCounts.jobs > 0 || bgCounts.agents > 0
-    const stateLabel = toolActive ? LABELS.runningTools : LABELS.running
+    const stateLabel = toolsRunning ? LABELS.runningTools : LABELS.running
     const parts = [runGlyph + ' ' + stateLabel]
     if (withElapsed && timing.elapsedMs !== null) parts.push(formatDuration(timing.elapsedMs))
     if (withRate && timing.rateCps !== null) parts.push(timing.rateCps + 'c/s')
@@ -716,8 +578,7 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
     }
   }
 
-  const timing = resolveTimingStats(state, extra, now)
-  const bgCounts = countActiveBackground(state)
+  const { timing, bgCounts, toolsRunning } = selectSessionMetrics(state, extra, now)
   const bgSummary = [
     bgCounts.jobs > 0 ? S.tool + ' ' + bgCounts.jobs : '',
     bgCounts.agents > 0 ? '\u25c8 ' + bgCounts.agents : '',
@@ -736,7 +597,7 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
   let liveRole = 'systemMuted'
   if (extra?.running) {
     liveRole = 'warning'
-    const labelVerb = (hasActiveToolCall(state) && !timing.activelyStreaming) ? LABELS.runningTools : LABELS.running
+    const labelVerb = toolsRunning ? LABELS.runningTools : LABELS.running
     const buildRunning = ({ withSpark = true, withBg = true, withQueue = true, withRate = true, withElapsed = true } = {}) => {
       const parts = [runGlyph + ' ' + labelVerb]
       if (withElapsed && timing.elapsedMs !== null) parts.push(formatDuration(timing.elapsedMs))

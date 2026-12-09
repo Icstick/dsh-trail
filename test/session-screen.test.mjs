@@ -11,7 +11,7 @@ import { dimPalette } from '../src/ui/dim.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createBottom } from '../src/ui/bottom.mjs'
 import { createToast } from '../src/ui/toast.mjs'
-import { createUnitCache, evictUnitCacheSeqs } from '../src/ui/view.mjs'
+import { createUnitCache, evictUnitCacheSeqs, createFoldState } from '../src/ui/view.mjs'
 import { createPending } from '../src/session/pending.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
 import { createSplitController } from '../src/ui/session-split.mjs'
@@ -95,7 +95,7 @@ const makeScreenHarness = ({
   const layers = createLayers()
   const ui = {
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
-    popupOverride: null, editing: null, folded: new Set(), anchor: null,
+    popupOverride: null, editing: null, folded: createFoldState(), anchor: null,
   }
   const bottom = createBottom({ layers, keymap, state: ui })
   const paneList = panes ?? [makePane('session-1')]
@@ -311,7 +311,7 @@ test('createScreenView enables numbered code blocks, scopes search highlights to
   const keymap = createKeymap()
   const layers = createLayers()
   const ui = {
-    input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null,
+    input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: createFoldState(), anchor: null,
     search: {
       query: 'firstMatch',
       sessionId: 's0',
@@ -789,7 +789,7 @@ test('regression BUG-T3-1: moveAnchor, jumpToUnit, and cycleCodeBlock match Styl
   const layers = createLayers()
   const ui = {
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
-    popupOverride: null, editing: null, folded: new Set(), anchor: null, selectedCodeBlock: null,
+    popupOverride: null, editing: null, folded: createFoldState(), anchor: null, selectedCodeBlock: null,
   }
   const bottom = createBottom({ layers, keymap, state: ui })
   const paneManager = createPaneManager({ initialPanes: [pane] })
@@ -850,7 +850,7 @@ test('regression BUG-T3-4: createScreenView isolates ui.folded to focused pane w
     capability: 'none',
     processStyle: 2,
   })
-  h.ui.folded = new Set(['e2'])
+  h.ui.folded = createFoldState({ e2: 'expand' })
   h.view.draw()
   const plain = stripAnsi(h.stream.text)
   assert.ok(plain.includes('LEFT_STEP'), 'focused pane 0 expands e2')
@@ -882,7 +882,7 @@ test('wide-screen single-pane with work-state sidepanel aligns wrapWidth with bo
     const layers = createLayers()
     const ui = {
       input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
-      popupOverride: null, editing: null, folded: new Set(), anchor: null,
+      popupOverride: null, editing: null, folded: createFoldState(), anchor: null,
     }
     const bottom = createBottom({ layers, keymap, state: ui })
     const pane = makePane('s1', {
@@ -969,7 +969,7 @@ test('narrow vertical and horizontal split-panes (< 20 cols per pane) align wrap
   const paneManager = createPaneManager({ initialPanes: [p1, p2], orientation: 'vertical' })
   paneManager.setSplit(true)
   const sv = createScreenView({
-    screen, keymap: createKeymap(), appearance, panes: paneManager, layers: createLayers(), ui: { input: '', cursor: 0, folded: new Set() },
+    screen, keymap: createKeymap(), appearance, panes: paneManager, layers: createLayers(), ui: { input: '', cursor: 0, folded: createFoldState() },
   })
   sv.draw()
   assert.equal(sv.bodyWidth().each, screen.layoutMetrics.cellWidth)
@@ -1039,7 +1039,7 @@ test('createScreenView renders fullscreen activePanel and split tool panes safel
     appearance,
     panes: paneManager,
     layers: createLayers(),
-    ui: { input: '', cursor: 0, folded: new Set(), anchor: null },
+    ui: { input: '', cursor: 0, folded: createFoldState(), anchor: null },
   })
 
   // 1. Fullscreen activePanel renders top-aligned with session top bar

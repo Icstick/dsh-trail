@@ -1,7 +1,63 @@
 // Completion popup layer (priority 40): Tab LCP/chaining, Shift+Tab cycling, Enter/Esc.
 import { normalizeKey } from './keymap.mjs'
-import { completionLines } from './view.mjs'
 import { applyCompletion, longestCommonPrefix } from './commands.mjs'
+import { visibleWidth, clipTo, clipFlat, padTo } from './width.mjs'
+
+/** Compact completion menu (top thin divider + selection highlight, no rounded box). */
+export function completionLines(ui, colorOrOpts = {}) {
+  const list = ui?.completions ?? []
+  if (list.length === 0) return []
+  const opts = typeof colorOrOpts === 'object' && colorOrOpts !== null ? colorOrOpts : {}
+  const width = Number.isFinite(opts.width) && opts.width > 0 ? opts.width : 80
+  const C = opts.palette ?? null
+
+  const total = list.length
+  const activeIdx = Math.max(0, Math.min(total - 1, ui?.completionIndex ?? 0))
+  const winSize = Math.min(8, total)
+  const start = activeIdx >= winSize ? Math.min(total - winSize, activeIdx - winSize + 1) : 0
+  const slice = list.slice(start, start + winSize)
+
+  const out = []
+  const isAtList = list.some(item => item?.source === 'at')
+  const label = (isAtList ? ' @引用 ' : ' 补全 ') + (start + 1) + '-' + (start + slice.length) + '/' + total + ' '
+  const hint = width >= 40
+    ? (isAtList ? ' Tab/Enter 展开或插入 · Esc 关 ' : ' Tab/Enter ')
+    : ''
+  const leftDiv = '\u2500\u2500' + label
+  const rightDiv = hint ? hint + '\u2500\u2500' : ''
+  const fillLen = Math.max(2, width - visibleWidth(leftDiv) - visibleWidth(rightDiv))
+  const divPlain = clipTo(leftDiv + '\u2500'.repeat(fillLen) + rightDiv, width)
+  const divCol = C?.reset ? (C.border || C.dim || '') : ''
+  out.push(divCol ? divCol + divPlain + C.reset : divPlain)
+
+  let colWidth = width < 60 ? Math.max(10, Math.floor(width * 0.35)) : 22
+  if (isAtList && width >= 60) {
+    const longest = slice.reduce((m, item) => Math.max(m, visibleWidth(clipFlat(item?.text ?? '', 48))), 22)
+    colWidth = Math.min(Math.floor(width * 0.62), Math.max(22, longest + 2))
+  }
+  for (let i = 0; i < slice.length; i += 1) {
+    const item = slice[i]
+    const active = start + i === activeIdx
+    const prefix = '  ' + (active ? '\u25b8 ' : '  ')
+    const name = padTo(clipFlat(item?.text ?? '', colWidth), colWidth)
+    const descBudget = Math.max(0, width - visibleWidth(prefix) - colWidth - 1)
+    const desc = descBudget > 0 && item?.description ? ' ' + clipFlat(item.description, descBudget) : ''
+    const rowPlain = clipTo(prefix + name + desc, width)
+    if (C?.reset) {
+      if (active) {
+        const bg = C.selectionBg || C.status || ''
+        const fg = C.selectionFg || C.bold || ''
+        out.push(bg + fg + padTo(rowPlain, width) + C.reset)
+      } else {
+        const bg = C.surfacePopup || ''
+        out.push(bg ? bg + rowPlain + C.reset : rowPlain)
+      }
+    } else {
+      out.push(rowPlain)
+    }
+  }
+  return out
+}
 
 export function createCompletionLayer({ ui, refreshCompletions, requestRedraw, submit }) {
   return {

@@ -23,7 +23,8 @@ import { createBottom } from '../src/ui/bottom.mjs'
 import { createToast } from '../src/ui/toast.mjs'
 import { createListLayer, openList } from '../src/ui/list-layer.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
-import { completionLines } from '../src/ui/view.mjs'
+import { completionLines } from '../src/ui/completion-layer.mjs'
+import { createFoldState } from '../src/ui/view.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 import { createPending } from '../src/session/pending.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
@@ -134,7 +135,7 @@ test('Golden Frame 1 (145x40 wide): sidepanel + CJK table + borderless code bloc
   })
   const keymap = createKeymap()
   const layers = createLayers()
-  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: createFoldState(), anchor: null }
   const panes = createPaneManager({
     initialPanes: [{ sessionId: 'session-wide1450', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }],
   })
@@ -210,7 +211,7 @@ test('Golden Frame 2 (100x30 split): dual panes + per-pane headers + │ padding
   })
   const keymap = createKeymap()
   const layers = createLayers()
-  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: createFoldState(), anchor: null }
   openList(ui, {
     title: '会话列表',
     hint: '↑↓ 选 · Enter 切 · Esc 关',
@@ -292,7 +293,7 @@ test('Golden Frame 3 (50x24 narrow): CJK/ZWJ input + compact completion + pendin
       { text: '/sessions', description: '列出本机会话', replace: '/sessions ' },
     ],
     completionIndex: 0,
-    folded: new Set(),
+    folded: createFoldState(),
     anchor: null,
   }
   const bottom = createBottom({ layers, keymap, state: ui })
@@ -359,7 +360,7 @@ test('Golden Frame 4 (80x24): empty-session centered CJK wordmark + CJK/ZWJ curs
     steer: false,
     completions: [],
     completionIndex: 0,
-    folded: new Set(),
+    folded: createFoldState(),
     anchor: null,
   }
   const bottom = createBottom({ layers, keymap, state: ui })
@@ -454,7 +455,7 @@ const overlayScene = ({ themeName = 'midnight', capability = 'truecolor', column
   })
   const theme = appearance.themeObject
   const layers = createLayers()
-  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: createFoldState(), anchor: null }
   const panes = createPaneManager({
     initialPanes: [{
       sessionId: 'session-overlay120',

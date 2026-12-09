@@ -3,7 +3,7 @@
 // folding, anchoring, and Styles 1/2/3 across the fixture.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildLines, buildUnits, createUnitCache } from '../src/ui/view.mjs'
+import { buildLines, buildUnits, createUnitCache, createFoldState } from '../src/ui/view.mjs'
 import { S, CHECK, CARET_CLOSED, CARET_OPEN, TREE_LAST, RAIL } from '../src/render/symbols.mjs'
 import { SPIN_FRAMES, BREATH_GLYPH } from '../src/ui/spin.mjs'
 import { visibleWidth } from '../src/ui/width.mjs'
@@ -105,20 +105,20 @@ test('folding one prose unit replaces its lines with a single hint', () => {
   const baseline = buildLines(fixture(), options)
   const before = buildUnits(fixture(), options).find(unit => unit.id === 'e2').lines.length
   assert.ok(before > 1, 'the unit has something to fold')
-  const units = buildUnits(fixture(), { ...options, folded: new Set(['e2']) })
+  const units = buildUnits(fixture(), { ...options, folded: createFoldState({ e2: 'collapse' }) })
   const folded = units.find(unit => unit.id === 'e2')
   assert.equal(folded.folded, true)
   assert.equal(folded.lines.length, 1)
   assert.match(stripAnsi(folded.lines[0]), new RegExp('已折叠 ' + before + ' 行'))
-  const flat = buildLines(fixture(), { ...options, folded: new Set(['e2']) })
+  const flat = buildLines(fixture(), { ...options, folded: createFoldState({ e2: 'collapse' }) })
   assert.equal(flat.length, baseline.length - before + 1)
 })
 
 test('folding an empty unit or an unknown id changes nothing', () => {
   const baseline = buildLines(fixture(), options)
-  assert.deepEqual(buildLines(fixture(), { ...options, folded: new Set(['nope']) }), baseline)
+  assert.deepEqual(buildLines(fixture(), { ...options, folded: createFoldState({ nope: 'collapse' }) }), baseline)
   const state = { events: [{ seq: 1, type: 'session-log-deepseek/x', data: {} }], header: null, projections: {}, hasMore: false, streaming: new Map() }
-  assert.deepEqual(buildUnits(state, { ...options, folded: new Set(['e1']) })[0].lines, [])
+  assert.deepEqual(buildUnits(state, { ...options, folded: createFoldState({ e1: 'collapse' }) })[0].lines, [])
 })
 
 test('the anchored unit is marked on its first line only (including memberId inside a process group)', () => {

@@ -15,7 +15,7 @@ import { createListLayer, openList } from '../src/ui/list-layer.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
 import { createPending } from '../src/session/pending.mjs'
 import { applyCompletion, completionFor } from '../src/ui/commands.mjs'
-import { buildUnits, toggleThinkingFold } from '../src/ui/view.mjs'
+import { buildUnits, createFoldState, toggleThinkingFold } from '../src/ui/view.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { runViewCommand } from '../src/ui/cmd-view.mjs'
@@ -448,7 +448,7 @@ test('prefix h/s/n, mouse focus/wheel, Alt+P/N prompt history, and closed-popup 
   h.detach()
 
   const input2 = new EventEmitter()
-  const ui2 = { input: '/bo', cursor: 3, steer: false, clientId: null, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: new Set(), anchor: null }
+  const ui2 = { input: '/bo', cursor: 3, steer: false, clientId: null, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: createFoldState(), anchor: null }
   const panes2 = createPaneManager({ initialPanes: [{ state: {}, extra: {}, scroll: 0 }] })
   const layers2 = createLayers()
   const keymap2 = createKeymap()
@@ -561,7 +561,7 @@ test('toggling active streaming thinking via Ctrl+O or /fold scopes to active tu
   input.pause = () => {}
   const ui = {
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
-    popupOverride: null, folded: new Set(), anchor: null,
+    popupOverride: null, folded: createFoldState(), anchor: null,
   }
   const appearance = createAppearanceStore({ config: { processStyle: 2, details: { reasoning: 'summary' } } })
   const details = appearance.details
@@ -642,7 +642,7 @@ test('collapsing active streaming thinking with Ctrl+O or toggleThinkingFold sta
   st.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1, startedAt: 1000 } })
   st.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought 1\nthought 2' } } })
 
-  const folded = new Set()
+  const folded = createFoldState()
   toggleThinkingFold(folded, st, 'stream')
   const collapsed = buildUnits(st, { width: 80, details, theme, processStyle: 2, folded })
   assert.doesNotMatch(stripAnsi(collapsed[0].lines.join('\n')), /thought 2/)
@@ -667,7 +667,7 @@ test('collapsing active streaming thinking with Ctrl+O or toggleThinkingFold sta
   st2.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', chunk: { type: 'reasoning-delta', text: 'post 1\npost 2' } } })
   st2.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a2', chunk: { type: 'text-delta', text: 'Part 1' } } })
 
-  const folded2 = new Set()
+  const folded2 = createFoldState()
   assert.doesNotMatch(stripAnsi(buildUnits(st2, { width: 80, details, theme, processStyle: 2, folded: folded2 })[0].lines.join('\n')), /post 2/)
   toggleThinkingFold(folded2, st2, 'stream')
   assert.match(stripAnsi(buildUnits(st2, { width: 80, details, theme, processStyle: 2, folded: folded2 })[0].lines.join('\n')), /post 2/)
@@ -681,7 +681,7 @@ test('collapsing active streaming thinking with Ctrl+O or toggleThinkingFold sta
   input.setEncoding = () => {}
   input.resume = () => {}
   input.pause = () => {}
-  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, folded: new Set(), anchor: null }
+  const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, folded: createFoldState(), anchor: null }
   const stKey = createSessionState({ now: () => 3000 })
   stKey.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'ak1', turn: 1, startedAt: 3000 } })
   stKey.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'ak1', chunk: { type: 'reasoning-delta', text: 'key 1\nkey 2' } } })

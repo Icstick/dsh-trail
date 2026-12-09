@@ -1,5 +1,6 @@
 // Lightweight optional syntax highlighter for fenced code blocks.
 // Strictly zero character mutation: stripAnsi(result.line) === String(line ?? '').
+import { hasChromaticSgr } from './ansi.mjs'
 
 const LANG_MAP = {
   js: 'js', javascript: 'js', mjs: 'js', cjs: 'js',
@@ -41,7 +42,6 @@ const KEYWORDS = {
   md: new Set([]),
 }
 
-const HAS_HUE_RE = /\x1b\[[0-9;]*(?:3[0-7]|9[0-7]|38;[25];)[0-9;]*m/
 const NUMBER_RE = /^(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*/
 const C_COMMENT_LANGS = new Set(['js', 'ts', 'sql', 'rust', 'go', 'c', 'cpp', 'zig', 'css'])
@@ -75,7 +75,10 @@ export function highlightCodeLine(line, lang, palette, { enabled = true, state =
   const numCol = palette.warning || palette.job || palette.inlineCode || ''
   const kwCol = palette.accent || palette.codeHeader || palette.bold || ''
   const base = (palette.codeSurface || '') + (palette.codeText || '')
-  if (!HAS_HUE_RE.test(comment) && !HAS_HUE_RE.test(strCol) && !HAS_HUE_RE.test(numCol) && !HAS_HUE_RE.test(kwCol)) {
+  if (!hasChromaticSgr(comment, { fgOnly: true })
+    && !hasChromaticSgr(strCol, { fgOnly: true })
+    && !hasChromaticSgr(numCol, { fgOnly: true })
+    && !hasChromaticSgr(kwCol, { fgOnly: true })) {
     return { line: raw, state: nextState }
   }
 

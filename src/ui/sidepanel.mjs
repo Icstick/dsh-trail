@@ -6,17 +6,10 @@ import { breakpoint, sidePanelWidth } from './responsive.mjs'
 import { rawTextOf, shortCwd } from '../render/text.mjs'
 import { formatDuration } from '../render/text-utils.mjs'
 import { classifyInboxOrUserEvent, parseWorkState } from './background.mjs'
-import { resolveContextPressure, resolveTimingStats } from './view.mjs'
-import { countActiveBackground } from './status-bar.mjs'
+import { selectSessionMetrics } from './session-metrics.mjs'
+import { isChromaticPalette } from './ansi.mjs'
 import { renderPixelSprite, MASCOT_POSES } from './ascii-art.mjs'
 import { artPackOf } from './art-pack.mjs'
-
-const CHROMATIC_SGR_RE = /(?:^|\[|;)(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;|m|$)/
-const isMonoPal = pal => Boolean(
-  pal && !['user', 'assistant', 'tool', 'job', 'error', 'accent', 'heading', 'border'].some(
-    k => CHROMATIC_SGR_RE.test(String(pal[k] ?? '')),
-  ),
-)
 
 // Section marks. Geometric shapes rather than pictographs: they stay one cell
 // wide in a monospace font and read as part of the same family as ● ◇ ▓.
@@ -134,7 +127,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
     }
   }
 
-  const ctxInfo = resolveContextPressure(state)
+  const { contextPressure: ctxInfo, timing, bgCounts: bg } = selectSessionMetrics(state, extra, now)
   heading('上下文')
   if (ctxInfo) {
     const { percent, projectedTokens, contextWindow } = ctxInfo
@@ -165,13 +158,11 @@ export function sidePanel(state, extra = {}, columns = 0, {
   const usage = state?.projections?.tokenUsage
   if (usage?.outputTokens !== undefined) field('out', compactNum(usage.outputTokens))
 
-  const timing = resolveTimingStats(state, extra, now)
   heading('会话')
   if (state?.header?.cwd) field('cwd', shortCwd(state.header.cwd))
   field('events', state?.events?.length ?? 0)
   field('preset', state?.header?.agentPreset ?? '?')
   if (extra?.queueSize) field('queue', extra.queueSize)
-  const bg = countActiveBackground(state)
   if (bg.jobs > 0 || bg.agents > 0) {
     field(
       'active',
@@ -213,7 +204,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
     heading('看板娘')
     field('mood', poseSpec.label)
     if (maxRows === 0 || rows.length + 4 <= maxRows) {
-      const cap = C && !isMonoPal(C) ? (capability || 'truecolor') : 'none'
+      const cap = isChromaticPalette(C) ? (capability || 'truecolor') : 'none'
       const miniRows = renderPixelSprite(poseSpec.compact, cap)
       for (const r of miniRows) {
         rows.push(clipTo('  ' + r, width - 2))

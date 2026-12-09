@@ -18,6 +18,7 @@ import { createKeymap } from '../src/ui/keymap.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
+import { createFoldState } from '../src/ui/view.mjs'
 
 const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve)) }
 
@@ -399,7 +400,7 @@ test('createScreenView paneTitle reads unwrapped projections.title and currentCa
     appearance,
     panes,
     layers: createLayers(),
-    ui: { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: new Set(), anchor: null },
+    ui: { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: createFoldState(), anchor: null },
   })
 
   view.draw()

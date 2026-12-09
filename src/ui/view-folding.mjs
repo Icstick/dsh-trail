@@ -1,14 +1,17 @@
-// Unit folding, thinking block folding, and toggle-target helpers for view.mjs.
+// Explicit FoldState value object, unit/thinking fold resolvers, and toggle helpers.
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { DEFAULTS } from './detail.mjs'
+import { isFiniteNumber } from './session-metrics.mjs'
 
 // Folded-unit summary line.
 const LABELS = Object.freeze({
   foldedUnit: count => '已折叠 ' + count + ' 行（/unfold 展开）',
 })
 
-const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+const FOLD_STATE_BRAND = Symbol.for('dsh-trail.FoldState')
+const VALID_FOLD_MODES = new Set(['collapse', 'expand', 'toggle'])
+
 export const hasVisibleText = value =>
   typeof value === 'string' && stripTerminalControls(value, { preserveNewlines: true }).trim().length > 0
 
@@ -19,76 +22,107 @@ export const streamEntryScope = (attemptKey, entry) => {
   return id + turnPart + startPart
 }
 
-const createFoldSetAccessor = () => {
-  const overrides = new WeakMap()
-  return (folded, create = false) => {
-    if (!(folded instanceof Set)) return null
-    let set = overrides.get(folded)
-    if (!set && create) {
-      set = new Set()
-      overrides.set(folded, set)
+/** True when `value` is an explicit FoldState value object created by `createFoldState`. */
+export function isFoldState(value) {
+  return Boolean(value && typeof value === 'object' && value[FOLD_STATE_BRAND] === true)
+}
+
+const normalizeFoldMode = mode => (VALID_FOLD_MODES.has(mode) ? mode : 'collapse')
+
+/**
+ * Create an explicit FoldState value object backed by a single `Map<string, 'collapse'|'expand'|'toggle'>`.
+ * Replaces implicit WeakMaps so rendering never mutates fold state.
+ */
+export function createFoldState(initial = null) {
+  const entries = new Map()
+
+  const addLegacyKey = rawKey => {
+    const key = String(rawKey ?? '')
+    if (!key) return
+    if (key.startsWith('collapse:')) {
+      entries.set(key.slice('collapse:'.length), 'collapse')
+    } else {
+      entries.set(key, 'toggle')
     }
-    return set ?? null
+  }
+
+  if (isFoldState(initial)) {
+    for (const [k, v] of initial.entries()) entries.set(k, v)
+  } else if (initial instanceof Map) {
+    for (const [k, v] of initial.entries()) entries.set(String(k), normalizeFoldMode(v))
+  } else if (initial instanceof Set || Array.isArray(initial)) {
+    for (const item of initial) {
+      if (Array.isArray(item) && item.length >= 2) {
+        entries.set(String(item[0]), normalizeFoldMode(item[1]))
+      } else {
+        addLegacyKey(item)
+      }
+    }
+  } else if (initial && typeof initial === 'object') {
+    for (const [k, v] of Object.entries(initial)) {
+      if (v) entries.set(k, normalizeFoldMode(v))
+    }
+  }
+
+  return {
+    [FOLD_STATE_BRAND]: true,
+    get size() { return entries.size },
+    has(key) { return entries.has(key) },
+    get(key) { return entries.get(key) ?? null },
+    set(key, mode = 'collapse') {
+      entries.set(key, normalizeFoldMode(mode))
+      return this
+    },
+    collapse(key) {
+      entries.set(key, 'collapse')
+      return this
+    },
+    expand(key) {
+      entries.set(key, 'expand')
+      return this
+    },
+    delete(key) { return entries.delete(key) },
+    clear() { entries.clear() },
+    keys() { return entries.keys() },
+    values() { return entries.values() },
+    entries() { return entries.entries() },
+    [Symbol.iterator]() { return entries[Symbol.iterator]() },
   }
 }
 
-export const getRunningFoldSet = createFoldSetAccessor()
-export const getProcessExpandSet = createFoldSetAccessor()
-export const getProcessFoldSet = createFoldSetAccessor()
-export const getStreamThinkFoldSet = createFoldSetAccessor()
-export const getStreamThinkExpandSet = createFoldSetAccessor()
-
-/** Fetch and prune all per-Set fold override WeakMaps against the active folded Set. */
-export function getFoldOverrideSets(folded) {
-  const runningSet = getRunningFoldSet(folded, false)
-  const processExpandSet = getProcessExpandSet(folded, false)
-  const processFoldSet = getProcessFoldSet(folded, false)
-  const streamThinkSet = getStreamThinkFoldSet(folded, false)
-  const streamThinkExpandSet = getStreamThinkExpandSet(folded, false)
-  for (const set of [runningSet, processExpandSet, processFoldSet, streamThinkSet, streamThinkExpandSet]) {
-    if (!set) continue
-    for (const key of set) {
-      if (!folded.has(key)) set.delete(key)
-    }
+/** Read-only lookup supporting both `FoldState` and legacy `Set` without mutating. */
+export function getFoldMode(folded, key) {
+  if (!folded || !key) return null
+  if (isFoldState(folded)) return folded.get(key)
+  if (folded instanceof Set) {
+    if (folded.has('collapse:' + key)) return 'collapse'
+    if (folded.has(key)) return 'toggle'
   }
-  return { runningSet, processExpandSet, processFoldSet, streamThinkSet, streamThinkExpandSet }
+  return null
 }
 
-/** Resolve collapsed state for a Style 2 process group, updating running-fold overrides when needed. */
+const firstFoldMode = (folded, keys) => {
+  for (const key of keys) {
+    const mode = getFoldMode(folded, key)
+    if (mode !== null) return mode
+  }
+  return null
+}
+
+/** Resolve collapsed state for a Style 2 process group without mutating `folded`. */
 export function resolveProcessCollapseState({
   groupId,
-  memberIds,
-  hasPending,
+  memberIds = [],
   defaultCollapsed,
   folded,
   expanded,
-  runningSet,
-  processExpandSet,
-  processFoldSet,
 }) {
-  const toggledKeys = folded ? [groupId, ...memberIds].filter(k => folded.has(k)) : []
-  const toggled = toggledKeys.length > 0
-  const expandOverride = Boolean(
-    expanded?.has(groupId)
-    || (processExpandSet && toggledKeys.some(k => processExpandSet.has(k))),
-  )
-  const collapseOverride = Boolean(
-    folded && (
-      folded.has('collapse:' + groupId)
-      || memberIds.some(m => folded.has('collapse:' + m))
-      || (runningSet && toggledKeys.some(k => runningSet.has(k)))
-      || (processFoldSet && toggledKeys.some(k => processFoldSet.has(k)))
-    ),
-  )
-  if (hasPending && toggled && !expandOverride && !collapseOverride && !expanded?.has(groupId)) {
-    const set = getRunningFoldSet(folded, true)
-    for (const k of toggledKeys) set.add(k)
-  }
-  return expanded?.has(groupId)
-    ? false
-    : (collapseOverride
-        ? true
-        : (expandOverride ? false : (toggled ? !defaultCollapsed : defaultCollapsed)))
+  if (expanded?.has(groupId)) return false
+  const mode = getFoldMode(folded, groupId) ?? firstFoldMode(folded, memberIds)
+  if (mode === 'collapse') return true
+  if (mode === 'expand') return false
+  if (mode === 'toggle') return !defaultCollapsed
+  return defaultCollapsed
 }
 
 /** Resolve whether a committed assistant message's thinking block should render expanded. */
@@ -98,110 +132,55 @@ export function resolveCommittedThinkOpen({
   defaultThinkOpen,
   folded,
   expanded,
-  streamThinkSet,
-  streamThinkExpandSet,
 }) {
-  const thinkCollapseOverride = Boolean(folded?.has(thinkKey) && streamThinkSet?.has(thinkKey))
-  const thinkExpandOverride = Boolean(folded?.has(thinkKey) && streamThinkExpandSet?.has(thinkKey))
-  return hasReasoning
-    ? (expanded?.has(thinkKey)
-        ? true
-        : (thinkCollapseOverride
-            ? false
-            : (thinkExpandOverride ? true : (folded?.has(thinkKey) ? !defaultThinkOpen : defaultThinkOpen))))
-    : false
+  if (!hasReasoning) return false
+  if (expanded?.has(thinkKey)) return true
+  const mode = getFoldMode(folded, thinkKey)
+  if (mode === 'collapse') return false
+  if (mode === 'expand') return true
+  if (mode === 'toggle') return !defaultThinkOpen
+  return defaultThinkOpen
 }
 
-/** Resolve whether a live streaming entry's thinking block should render expanded. */
+/** Resolve whether a live streaming entry's thinking block should render expanded without mutating `folded`. */
 export function resolveStreamThinkOpen({
   entryThinkKey,
   defaultStreamOpen,
   folded,
   expanded,
-  streamThinkSet,
-  streamThinkExpandSet,
 }) {
-  const matchedKeys = []
-  if (folded?.has(entryThinkKey)) matchedKeys.push(entryThinkKey)
-  if (folded?.has('think:stream')) matchedKeys.push('think:stream')
-  const hasThinkToggle = matchedKeys.length > 0
-  const thinkCollapseOverride = Boolean(
-    streamThinkSet && (
-      (folded?.has(entryThinkKey) && streamThinkSet.has(entryThinkKey))
-      || (folded?.has('think:stream') && streamThinkSet.has('think:stream'))
-    ),
-  )
-  const thinkExpandOverride = Boolean(
-    streamThinkExpandSet && (
-      (folded?.has(entryThinkKey) && streamThinkExpandSet.has(entryThinkKey))
-      || (folded?.has('think:stream') && streamThinkExpandSet.has('think:stream'))
-    ),
-  )
-  if (defaultStreamOpen && hasThinkToggle && !thinkExpandOverride && !expanded?.has(entryThinkKey) && !expanded?.has('think:stream')) {
-    const set = getStreamThinkFoldSet(folded, true)
-    for (const k of matchedKeys) set.add(k)
-  }
-  return (expanded?.has(entryThinkKey) || expanded?.has('think:stream'))
-    ? true
-    : (thinkCollapseOverride
-        ? false
-        : (thinkExpandOverride ? true : (hasThinkToggle ? !defaultStreamOpen : defaultStreamOpen)))
+  if (expanded?.has(entryThinkKey) || expanded?.has('think:stream')) return true
+  const mode = getFoldMode(folded, entryThinkKey) ?? getFoldMode(folded, 'think:stream')
+  if (mode === 'collapse') return false
+  if (mode === 'expand') return true
+  if (mode === 'toggle') return !defaultStreamOpen
+  return defaultStreamOpen
 }
 
 /** Apply post-cache unit folding to non-process units. */
-export function applyUnitFolds(units, { folded, processExpandSet, processFoldSet, palette }) {
+export function applyUnitFolds(units, { folded, palette }) {
   if (!folded || folded.size === 0) return
   for (const unit of units) {
-    if (unit.kind === 'process') continue
-    if (processExpandSet?.has(unit.id) && !processFoldSet?.has(unit.id)) continue
-    const isFolded = folded.has(unit.id)
-      || (Array.isArray(unit.streamFoldKeys) && unit.streamFoldKeys.some(k => folded.has(k)))
-    if (!isFolded || unit.lines.length === 0) continue
+    if (unit.kind === 'process' || unit.lines.length === 0) continue
+    const mode = getFoldMode(folded, unit.id)
+      ?? (Array.isArray(unit.streamFoldKeys) ? firstFoldMode(folded, unit.streamFoldKeys) : null)
+    if (mode !== 'collapse' && mode !== 'toggle') continue
     unit.folded = true
     const body = unit.lines[0] === '' ? unit.lines.slice(1) : unit.lines
     unit.lines = [palette.dim + '  \u2934 ' + LABELS.foldedUnit(body.length) + palette.reset]
   }
 }
 
-/**
- * Id of the newest unit that actually drew something.
- */
-export function lastVisibleUnitId(state, options = {}, buildUnitsFn = options?.buildUnits) {
-  if (typeof buildUnitsFn !== 'function') {
-    throw new TypeError('lastVisibleUnitId requires a buildUnits function')
-  }
-  const units = buildUnitsFn(state, {
-    width: options.width ?? 120,
-    details: options.details,
-    theme: options.theme,
-    capability: options.capability,
-    processStyle: options.processStyle,
-    folded: options.folded,
-    syntaxHighlight: options.syntaxHighlight,
-    codeBlockPrefix: options.codeBlockPrefix,
-    osc8: options.osc8,
-    cache: options.cache,
-  })
+/** Id of the newest unit in `units` that actually drew something. */
+export function pickLastVisibleUnitId(units) {
   for (let index = units.length - 1; index >= 0; index -= 1) {
     if (units[index].lines.length > 0) return units[index].id
   }
   return null
 }
 
-/**
- * Find the best collapsible process group or thinking block target for Ctrl+O.
- */
-export function findToggleTarget(state, { anchor = null, details = null, processStyle = 2, buildUnits = null } = {}, buildUnitsFn = buildUnits) {
-  if (typeof buildUnitsFn !== 'function') {
-    throw new TypeError('findToggleTarget requires a buildUnits function')
-  }
-  const style = normalizeProcessStyle(processStyle)
-  const units = buildUnitsFn(state, {
-    width: 120,
-    details,
-    theme: null,
-    processStyle: style,
-  })
+/** Find the best collapsible process group or thinking block target for Ctrl+O. */
+export function pickToggleTarget(units, anchor = null) {
   if (anchor) {
     const anchored = units.find(u => (u.id === anchor || u.memberIds?.includes(anchor)) && u.lines.length > 0)
     if (anchored) {
@@ -219,130 +198,67 @@ export function findToggleTarget(state, { anchor = null, details = null, process
   return null
 }
 
+function setToggleOverride(folded, key, wasCollapsed, defaultCollapsed, keysToClear = [key]) {
+  for (const k of keysToClear) folded.delete(k)
+  const nextCollapsed = !wasCollapsed
+  if (nextCollapsed !== defaultCollapsed) {
+    folded.set(key, nextCollapsed ? 'collapse' : 'expand')
+  }
+  return nextCollapsed
+}
+
 /**
  * Toggle fold state for a unit ID or Style 2 member ID, normalizing to canonical unit.id
  * and clearing any member IDs on unfold so /fold and Ctrl+O stay consistent across styles.
  */
-export function toggleUnitFold(folded, state, idOrAnchor, { details = null, processStyle = 2, buildUnits = null } = {}, buildUnitsFn = buildUnits) {
-  if (typeof buildUnitsFn !== 'function') {
-    throw new TypeError('toggleUnitFold requires a buildUnits function')
-  }
-  const style = normalizeProcessStyle(processStyle)
-  const units = buildUnitsFn(state, {
-    width: 120,
-    details,
-    theme: null,
-    processStyle: style,
-    folded,
-  })
+export function applyUnitFoldToggle(folded, units, idOrAnchor, { details = null } = {}) {
   const unit = units.find(u => u.id === idOrAnchor || u.memberIds?.includes(idOrAnchor))
   const canonicalId = unit?.id ?? idOrAnchor
+  if (!isFoldState(folded)) return { id: canonicalId, folded: false }
+
   if (canonicalId === 'stream' && unit?.streamFoldKeys?.length) {
-    if (!folded) return { id: 'stream', folded: false }
-    const wasFolded = folded.has('stream') || unit.streamFoldKeys.some(k => folded.has(k))
-    if (wasFolded) {
-      folded.delete('stream')
-      for (const k of unit.streamFoldKeys) folded.delete(k)
-      return { id: 'stream', folded: false }
-    }
-    for (const k of unit.streamFoldKeys) folded.add(k)
+    const keys = ['stream', ...unit.streamFoldKeys]
+    const mode = firstFoldMode(folded, keys)
+    const wasFolded = mode === 'collapse' || mode === 'toggle'
+    for (const k of keys) folded.delete(k)
+    if (wasFolded) return { id: 'stream', folded: false }
+    for (const k of unit.streamFoldKeys) folded.collapse(k)
     return { id: 'stream', folded: true }
   }
+
   const groupKeys = unit?.memberIds?.length
     ? Array.from(new Set([canonicalId, ...unit.memberIds]))
     : [canonicalId]
-  const collapseKeys = groupKeys.map(k => 'collapse:' + k)
-  if (!folded) return { id: canonicalId, folded: false }
-  const runningSet = getRunningFoldSet(folded, false)
-  const processExpandSet = getProcessExpandSet(folded, false)
-  const processFoldSet = getProcessFoldSet(folded, false)
-  const clearGroupOverrides = () => {
-    if (runningSet) {
-      for (const k of groupKeys) runningSet.delete(k)
-    }
-    if (processExpandSet) {
-      for (const k of groupKeys) processExpandSet.delete(k)
-    }
-    if (processFoldSet) {
-      for (const k of groupKeys) processFoldSet.delete(k)
-    }
-  }
-  const wasFolded = groupKeys.some(k => folded.has(k))
-  const hadCollapseOverride = (wasFolded && Boolean(runningSet && groupKeys.some(k => runningSet.has(k))))
-    || (wasFolded && Boolean(processFoldSet && groupKeys.some(k => processFoldSet.has(k))))
-    || collapseKeys.some(k => folded.has(k))
-  const hadExpandOverride = wasFolded && Boolean(processExpandSet && groupKeys.some(k => processExpandSet.has(k)))
 
   if (unit?.kind === 'process') {
     const toolCallLevel = details?.toolCall ?? DEFAULTS.toolCall
     const toolResultLevel = details?.toolResult ?? DEFAULTS.toolResult
     const defaultCollapsed = !unit.hasPending && toolCallLevel === 'line' && toolResultLevel === 'collapsed'
-    if (hadCollapseOverride) {
-      clearGroupOverrides()
-      for (const k of collapseKeys) folded.delete(k)
-      for (const k of groupKeys) folded.delete(k)
-      if (defaultCollapsed) {
-        folded.add(canonicalId)
-        getProcessExpandSet(folded, true).add(canonicalId)
-      }
-      return { id: canonicalId, folded: false }
-    }
-    if (hadExpandOverride) {
-      clearGroupOverrides()
-      for (const k of collapseKeys) folded.delete(k)
-      for (const k of groupKeys) folded.delete(k)
-      if (!defaultCollapsed) {
-        folded.add(canonicalId)
-        getProcessFoldSet(folded, true).add(canonicalId)
-        if (unit.hasPending) getRunningFoldSet(folded, true).add(canonicalId)
-        return { id: canonicalId, folded: true }
-      }
-      return { id: canonicalId, folded: false }
-    }
-    if (wasFolded) {
-      clearGroupOverrides()
-      for (const k of groupKeys) folded.delete(k)
-      for (const k of collapseKeys) folded.delete(k)
-      return { id: canonicalId, folded: false }
-    }
-    clearGroupOverrides()
-    folded.add(canonicalId)
-    if (defaultCollapsed) {
-      getProcessExpandSet(folded, true).add(canonicalId)
-    } else {
-      getProcessFoldSet(folded, true).add(canonicalId)
-      if (unit.hasPending) getRunningFoldSet(folded, true).add(canonicalId)
-    }
-    return { id: canonicalId, folded: true }
+    const wasCollapsed = resolveProcessCollapseState({
+      groupId: canonicalId,
+      memberIds: unit.memberIds ?? [],
+      defaultCollapsed,
+      folded,
+    })
+    const nextCollapsed = setToggleOverride(folded, canonicalId, wasCollapsed, defaultCollapsed, groupKeys)
+    return { id: canonicalId, folded: nextCollapsed }
   }
 
-  if (hadExpandOverride && !hadCollapseOverride) {
-    clearGroupOverrides()
-    for (const k of collapseKeys) folded.delete(k)
-    folded.add(canonicalId)
-    getProcessFoldSet(folded, true).add(canonicalId)
-    return { id: canonicalId, folded: true }
-  }
-  if (wasFolded || collapseKeys.some(k => folded.has(k))) {
-    clearGroupOverrides()
-    for (const k of groupKeys) folded.delete(k)
-    for (const k of collapseKeys) folded.delete(k)
-    return { id: canonicalId, folded: false }
-  }
-  clearGroupOverrides()
-  folded.add(canonicalId)
-  getProcessFoldSet(folded, true).add(canonicalId)
-  return { id: canonicalId, folded: true }
+  const mode = firstFoldMode(folded, groupKeys)
+  const wasFolded = mode === 'collapse' || mode === 'toggle'
+  const nextFolded = setToggleOverride(folded, canonicalId, wasFolded, false, groupKeys)
+  return { id: canonicalId, folded: nextFolded }
 }
 
 /**
  * Toggle thinking block fold state, scoping active streaming thinking by turn/attempt.
  */
 export function toggleThinkingFold(folded, state, id, options = {}) {
-  if (!(folded instanceof Set)) return false
+  if (!isFoldState(folded)) return false
+  const reasoningMode = options?.details?.reasoning ?? DEFAULTS.reasoning
+
   if (id === 'stream') {
     const style = normalizeProcessStyle(options?.processStyle)
-    const reasoningMode = options?.details?.reasoning ?? DEFAULTS.reasoning
     const entries = []
     for (const [attemptKey, entry] of state?.streaming ?? []) {
       if (!entry || entry.done) continue
@@ -365,115 +281,13 @@ export function toggleThinkingFold(folded, state, id, options = {}) {
     }
     if (!targetEntry && entries.length > 0) targetEntry = entries[entries.length - 1]
     const targetKey = targetEntry ? targetEntry.key : 'think:stream'
-    const isActivelyThinking = Boolean(targetEntry?.activelyThinking)
-    const defaultOpen = reasoningMode === 'full' || (style === 2 && isActivelyThinking)
-    const streamThinkSet = getStreamThinkFoldSet(folded, false)
-    const streamThinkExpandSet = getStreamThinkExpandSet(folded, false)
-    const wasFolded = folded.has('think:stream') || folded.has(targetKey)
-    const hadCollapseOverride = Boolean(
-      streamThinkSet && (
-        (folded.has('think:stream') && streamThinkSet.has('think:stream'))
-        || (folded.has(targetKey) && streamThinkSet.has(targetKey))
-      ),
-    )
-    const hadExpandOverride = Boolean(
-      streamThinkExpandSet && (
-        (folded.has('think:stream') && streamThinkExpandSet.has('think:stream'))
-        || (folded.has(targetKey) && streamThinkExpandSet.has(targetKey))
-      ),
-    )
-    const clearOverrides = () => {
-      if (streamThinkSet) {
-        streamThinkSet.delete('think:stream')
-        streamThinkSet.delete(targetKey)
-      }
-      if (streamThinkExpandSet) {
-        streamThinkExpandSet.delete('think:stream')
-        streamThinkExpandSet.delete(targetKey)
-      }
-    }
-    if (hadCollapseOverride) {
-      clearOverrides()
-      if (defaultOpen) {
-        folded.delete('think:stream')
-        folded.delete(targetKey)
-      } else {
-        folded.delete('think:stream')
-        folded.add(targetKey)
-        getStreamThinkExpandSet(folded, true).add(targetKey)
-      }
-      return false
-    }
-    if (hadExpandOverride) {
-      clearOverrides()
-      if (defaultOpen) {
-        folded.delete('think:stream')
-        folded.add(targetKey)
-        getStreamThinkFoldSet(folded, true).add(targetKey)
-        return true
-      }
-      folded.delete('think:stream')
-      folded.delete(targetKey)
-      return false
-    }
-    if (wasFolded) {
-      folded.delete('think:stream')
-      folded.delete(targetKey)
-      clearOverrides()
-      return false
-    }
-    clearOverrides()
-    folded.add(targetKey)
-    if (defaultOpen) {
-      getStreamThinkFoldSet(folded, true).add(targetKey)
-    } else {
-      getStreamThinkExpandSet(folded, true).add(targetKey)
-    }
-    return true
+    const defaultOpen = reasoningMode === 'full' || (style === 2 && Boolean(targetEntry?.activelyThinking))
+    const wasOpen = resolveStreamThinkOpen({ entryThinkKey: targetKey, defaultStreamOpen: defaultOpen, folded })
+    return setToggleOverride(folded, targetKey, !wasOpen, !defaultOpen, ['think:stream', targetKey])
   }
+
   const thinkKey = 'think:' + id
-  const reasoningMode = options?.details?.reasoning ?? DEFAULTS.reasoning
   const defaultOpen = reasoningMode === 'full'
-  const streamThinkSet = getStreamThinkFoldSet(folded, false)
-  const streamThinkExpandSet = getStreamThinkExpandSet(folded, false)
-  const wasFolded = folded.has(thinkKey)
-  const hadCollapseOverride = Boolean(wasFolded && streamThinkSet?.has(thinkKey))
-  const hadExpandOverride = Boolean(wasFolded && streamThinkExpandSet?.has(thinkKey))
-  const clearCommittedOverrides = () => {
-    streamThinkSet?.delete(thinkKey)
-    streamThinkExpandSet?.delete(thinkKey)
-  }
-  if (hadCollapseOverride) {
-    clearCommittedOverrides()
-    if (defaultOpen) {
-      folded.delete(thinkKey)
-    } else {
-      folded.add(thinkKey)
-      getStreamThinkExpandSet(folded, true).add(thinkKey)
-    }
-    return false
-  }
-  if (hadExpandOverride) {
-    clearCommittedOverrides()
-    if (defaultOpen) {
-      folded.add(thinkKey)
-      getStreamThinkFoldSet(folded, true).add(thinkKey)
-      return true
-    }
-    folded.delete(thinkKey)
-    return false
-  }
-  if (wasFolded) {
-    folded.delete(thinkKey)
-    clearCommittedOverrides()
-    return false
-  }
-  clearCommittedOverrides()
-  folded.add(thinkKey)
-  if (defaultOpen) {
-    getStreamThinkFoldSet(folded, true).add(thinkKey)
-  } else {
-    getStreamThinkExpandSet(folded, true).add(thinkKey)
-  }
-  return true
+  const wasOpen = resolveCommittedThinkOpen({ thinkKey, hasReasoning: true, defaultThinkOpen: defaultOpen, folded })
+  return setToggleOverride(folded, thinkKey, !wasOpen, !defaultOpen, [thinkKey])
 }

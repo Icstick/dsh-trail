@@ -8,6 +8,7 @@ import {
   sparklineGlyph,
   clearGitBranchCache,
   resolveGitBranch,
+  refreshGitBranch,
   countActiveBackground,
   renderTopStatusBar,
   renderBottomDivider,
@@ -56,7 +57,7 @@ test('SPARK_FRAMES and sparklineGlyph cycle across 6 frames and respect showSpar
   assert.equal(sparklineGlyph(2, false), '')
 })
 
-test('resolveGitBranch reads .git/HEAD, detached SHA, worktree gitdir, respects isLocal=false and TTL cache', () => {
+test('resolveGitBranch reads .git/HEAD, detached SHA, worktree gitdir, respects isLocal=false and TTL cache', async () => {
   clearGitBranchCache()
   const root = mkdtempSync(join(tmpdir(), 'dsh-git-branch-'))
   try {
@@ -66,24 +67,33 @@ test('resolveGitBranch reads .git/HEAD, detached SHA, worktree gitdir, respects 
     mkdirSync(sub, { recursive: true })
     writeFileSync(join(repo, '.git', 'HEAD'), 'ref: refs/heads/feat/bottom-status-bar\n')
 
+    // Cold render hot path performs zero sync disk I/O and returns null until async refresh resolves
+    assert.equal(resolveGitBranch(repo, { now: 1000 }), null)
+    assert.equal(await refreshGitBranch(repo, { now: 1000 }), 'feat/bottom-status-bar')
     assert.equal(resolveGitBranch(repo, { now: 1000 }), 'feat/bottom-status-bar')
+    assert.equal(await refreshGitBranch(sub, { now: 1000 }), 'feat/bottom-status-bar')
     assert.equal(resolveGitBranch(sub, { now: 1000 }), 'feat/bottom-status-bar')
     assert.equal(resolveGitBranch(repo, { isLocal: false, now: 1000 }), null)
-    assert.equal(resolveGitBranch(join(root, 'missing-dir'), { now: 1000 }), null)
+    assert.equal(await refreshGitBranch(join(root, 'missing-dir'), { now: 1000 }), null)
 
     // Within 3s TTL, cached value is returned even after HEAD changes
     writeFileSync(join(repo, '.git', 'HEAD'), 'a1b2c3d4e5f678901234567890abcdef12345678\n')
     assert.equal(resolveGitBranch(repo, { now: 2000 }), 'feat/bottom-status-bar')
 
-    // Past TTL -> reads detached 7-char SHA (SHA-1 and SHA-256)
+    // Past TTL -> stale-while-revalidate returns stale value synchronously while refreshing async
+    assert.equal(resolveGitBranch(repo, { now: 5000 }), 'feat/bottom-status-bar')
+    assert.equal(await refreshGitBranch(repo, { now: 5000 }), 'a1b2c3d')
     assert.equal(resolveGitBranch(repo, { now: 5000 }), 'a1b2c3d')
 
     const sha256 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
     writeFileSync(join(repo, '.git', 'HEAD'), sha256 + '\n')
+    assert.equal(await refreshGitBranch(repo, { now: 10000 }), '0123456')
     assert.equal(resolveGitBranch(repo, { now: 10000 }), '0123456')
 
     // Backward clock (now < cached.at) must NOT return stale future-timestamped cache
     writeFileSync(join(repo, '.git', 'HEAD'), 'ref: refs/heads/clock-reset-branch\n')
+    assert.equal(resolveGitBranch(repo, { now: 1000 }), null)
+    assert.equal(await refreshGitBranch(repo, { now: 1000 }), 'clock-reset-branch')
     assert.equal(resolveGitBranch(repo, { now: 1000 }), 'clock-reset-branch')
 
     // Linked worktree (.git file with gitdir:)
@@ -91,12 +101,14 @@ test('resolveGitBranch reads .git/HEAD, detached SHA, worktree gitdir, respects 
     mkdirSync(wt, { recursive: true })
     writeFileSync(join(repo, '.git', 'worktrees', 'wt1', 'HEAD'), 'ref: refs/heads/worktree-branch\n')
     writeFileSync(join(wt, '.git'), `gitdir: ${join(repo, '.git', 'worktrees', 'wt1')}\n`)
+    assert.equal(await refreshGitBranch(wt, { now: 5000 }), 'worktree-branch')
     assert.equal(resolveGitBranch(wt, { now: 5000 }), 'worktree-branch')
 
     // Nested broken worktree (.git file pointing to nonexistent gitdir) must return null rather than walking upward
     const brokenWt = join(repo, 'packages', 'broken-wt')
     mkdirSync(brokenWt, { recursive: true })
     writeFileSync(join(brokenWt, '.git'), 'gitdir: ./nonexistent\n')
+    assert.equal(await refreshGitBranch(brokenWt, { now: 5000 }), null)
     assert.equal(resolveGitBranch(brokenWt, { now: 5000 }), null)
   } finally {
     clearGitBranchCache()
@@ -160,11 +172,23 @@ test('Layout B renders 2-row workbench with jobs/agents, telemetry, sparkline, a
   assert.ok(p1.includes('1 job · 1 agent'))
 
   assert.ok(p2.includes('yuki · carbon-high'))
-  assert.ok(p2.includes('工具执行中'))
+  assert.ok(p2.includes('运行中'))
   assert.ok(p2.includes('1.0s'))
   assert.ok(p2.includes('148c/s'))
   assert.ok(p2.includes(SPARK_FRAMES[2]))
   assert.ok(p2.includes('ctx 42%'))
+
+  // When stream stalls (>1.5s) while tool/background jobs are active, Layout B switches to 工具执行中
+  const stalledB = renderTopStatusBar(state, {
+    connected: true,
+    running: true,
+    spin: 2,
+    turnStartedAt: 1000,
+    streamStartedAt: 1000,
+    streamUpdatedAt: 2000,
+    streamChars: 148,
+  }, 120, { layout: 'B', palette: pal, now: 5000, branch: 'feat/bottom-status-bar' })
+  assert.ok(stripAnsi(stalledB[1]).includes('工具执行中'))
 
   // Disconnected + high watermark (>=90% uses error color) + idle summary
   const highState = makeState({ projectedTokens: 95000, contextWindow: 100000 })

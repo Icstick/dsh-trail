@@ -2,6 +2,7 @@
 import { cleanInline } from '../render/text-utils.mjs'
 import { conciseToolAction, extractToolTarget, extractToolResultText } from './render-events.mjs'
 import { extractEditDiffSummary } from './diff.mjs'
+import { isFiniteNumber } from './session-metrics.mjs'
 
 // Outcome wording and the fallback tool name for approval steps.
 const LABELS = Object.freeze({
@@ -11,8 +12,6 @@ const LABELS = Object.freeze({
   outcomeDone: '已处理',
   toolFallback: '工具',
 })
-
-const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
 
 export const PROCESS_TYPES = new Set([
   'tool/call',

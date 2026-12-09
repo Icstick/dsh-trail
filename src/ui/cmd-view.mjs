@@ -19,7 +19,8 @@ import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
 import { padTo, clipFlat } from './width.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
-import { buildUnits, lastVisibleUnitId, toggleUnitFold } from './view.mjs'
+import { buildUnits, lastVisibleUnitId, toggleUnitFold, createFoldState, isFoldState } from './view.mjs'
+import { refreshGitBranch } from './session-metrics.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
 import { PRESETS } from './theme.mjs'
@@ -335,7 +336,7 @@ export async function runViewCommand(text, ctx) {
   }
 
   if (text === '/fold' || text === '/unfold') {
-    if (!ui.folded) ui.folded = new Set()
+    if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
     if (text === '/unfold') {
       ui.folded.clear()
       notify(ctx, LABELS.expandedAll, { level: 'info' })
@@ -685,6 +686,9 @@ export async function runViewCommand(text, ctx) {
               if (typeof appearance?.setShowBranch === 'function') {
                 const applied = appearance.setShowBranch()
                 notify(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+                if (applied) {
+                  void refreshGitBranch(state?.header?.cwd || process.cwd()).then(() => redraw())
+                }
               } else {
                 notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
@@ -760,6 +764,9 @@ export async function runViewCommand(text, ctx) {
       if (typeof appearance?.setShowBranch === 'function') {
         const applied = appearance.setShowBranch(nextVal)
         notify(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+        if (applied) {
+          await refreshGitBranch(state?.header?.cwd || process.cwd())
+        }
       } else {
         notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }

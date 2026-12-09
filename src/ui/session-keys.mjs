@@ -7,7 +7,7 @@ import process from 'node:process'
 import { LEVELS } from './detail.mjs'
 import { tokenizeKeys, normalizeKey } from './keymap.mjs'
 import { applyCompletion, longestCommonPrefix } from './commands.mjs'
-import { findToggleTarget, toggleThinkingFold, toggleUnitFold } from './view.mjs'
+import { findToggleTarget, toggleThinkingFold, toggleUnitFold, createFoldState, isFoldState } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { findPasteEscape } from './bottom.mjs'
 
@@ -237,7 +237,7 @@ export function attachKeys(ctx, input = process.stdin) {
           processStyle: activeProcessStyle,
         })
         if (target?.kind === 'process') {
-          if (!ui.folded) ui.folded = new Set()
+          if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
           const res = toggleUnitFold(ui.folded, panes.state, target.id, {
             details: details.values,
             processStyle: activeProcessStyle,
@@ -247,7 +247,7 @@ export function attachKeys(ctx, input = process.stdin) {
           continue
         }
         if (target?.kind === 'thinking') {
-          if (!ui.folded) ui.folded = new Set()
+          if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
           toggleThinkingFold(ui.folded, panes.state, target.id, {
             details: details.values,
             processStyle: activeProcessStyle,

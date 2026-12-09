@@ -46,7 +46,7 @@ import { startWorkspaces } from '../session/workspaces.mjs'
 import { createListLayer } from './list-layer.mjs'
 import { createPendingLayer } from './pending-layer.mjs'
 import { createToast } from './toast.mjs'
-import { buildUnits, createUnitCache, evictUnitCacheSeqs } from './view.mjs'
+import { buildUnits, createUnitCache, evictUnitCacheSeqs, createFoldState, isFoldState } from './view.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat } from './width.mjs'
 import { createPromptHistory } from './prompt-history.mjs'
@@ -222,12 +222,12 @@ export async function openSession({
         return rows
       },
     })
-    pane.folded = new Set()
+    pane.folded = createFoldState()
     paneCaches.set(pane, cache)
     return pane
   }
 
-  let fallbackFolded = new Set()
+  let fallbackFolded = createFoldState()
   const ui = {
     input: '', cursor: 0, steer: false, clientId: null, completions: [], completionIndex: 0,
     // editing: a queued item's id while the composer is borrowed to rewrite it.
@@ -318,11 +318,11 @@ export async function openSession({
     get() {
       const focusedPane = panes.focusedPane
       if (!focusedPane) return fallbackFolded
-      if (!(focusedPane.folded instanceof Set)) focusedPane.folded = new Set()
+      if (!isFoldState(focusedPane.folded)) focusedPane.folded = createFoldState(focusedPane.folded)
       return focusedPane.folded
     },
     set(value) {
-      const next = value instanceof Set ? value : new Set(value ?? [])
+      const next = isFoldState(value) ? value : createFoldState(value)
       const focusedPane = panes.focusedPane
       if (focusedPane) focusedPane.folded = next
       else fallbackFolded = next

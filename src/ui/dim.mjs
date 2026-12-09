@@ -6,44 +6,21 @@
 // at full brightness. Truecolor roles get a real RGB blend; every other capability
 // falls back to SGR 2 (faint), which is the closest thing 16 colours have.
 
-const SGR_RE = /\x1b\[([0-9;]*)m/gu
+import { SGR_RE, rewriteSgrParams, extractSgrRgb } from './ansi.mjs'
 
 /** Mix one channel toward `toward` by `amount` (0 = untouched, 1 = fully toward). */
 const blend = (value, toward, amount) => Math.round(value + (toward - value) * amount)
 
 /** Rewrite every `38;2;r;g;b` / `48;2;r;g;b` run inside one SGR parameter list. */
 function blendParams(params, toward, amount) {
-  const parts = params.split(';')
-  const out = []
-  let touched = false
-  let hasReverse = false
-  for (let i = 0; i < parts.length; i += 1) {
-    const code = Number(parts[i])
-    if ((code === 38 || code === 48) && parts[i + 1] === '2') {
-      const r = Number(parts[i + 2])
-      const g = Number(parts[i + 3])
-      const b = Number(parts[i + 4])
-      if ([r, g, b].every(Number.isFinite)) {
-        out.push(
-          String(code), '2',
-          String(blend(r, toward[0], amount)),
-          String(blend(g, toward[1], amount)),
-          String(blend(b, toward[2], amount)),
-        )
-        i += 4
-        touched = true
-        continue
-      }
-    }
-    if ((code === 38 || code === 48) && parts[i + 1] === '5' && i + 2 < parts.length) {
-      out.push(parts[i], parts[i + 1], parts[i + 2])
-      i += 2
-      continue
-    }
-    if (parts[i] === '7') hasReverse = true
-    out.push(parts[i])
-  }
-  return { params: out.join(';'), touched, hasReverse }
+  const { params: next, touchedRgb, hasReverse } = rewriteSgrParams(params, {
+    onRgb: (_, [r, g, b]) => [
+      blend(r, toward[0], amount),
+      blend(g, toward[1], amount),
+      blend(b, toward[2], amount),
+    ],
+  })
+  return { params: next, touched: touchedRgb, hasReverse }
 }
 
 /** The darkest surface in the Catppuccin ramp, used as the mix target. */
@@ -70,10 +47,9 @@ export function dimPalette(palette, options = {}) {
   if (!palette || typeof palette !== 'object') return palette
   let resolvedOptions = options
   if (!options || options.toward === undefined) {
-    const ink = palette.assistantText || palette.assistant || ''
-    const m = typeof ink === 'string' ? ink.match(/38;2;(\d+);(\d+);(\d+)/) : null
-    if (m) {
-      const avg = (Number(m[1]) + Number(m[2]) + Number(m[3])) / 3
+    const rgb = extractSgrRgb(palette.assistantText || palette.assistant || '', 'fg')
+    if (rgb) {
+      const avg = (rgb[0] + rgb[1] + rgb[2]) / 3
       if (avg < 110) {
         resolvedOptions = { ...options, toward: LIGHT_DIM_TOWARD }
       }

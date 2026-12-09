@@ -25,7 +25,7 @@ import { paletteOf } from '../src/ui/palette.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createToast } from '../src/ui/toast.mjs'
 import { createPendingLayer } from '../src/ui/pending-layer.mjs'
-import { buildUnits, resolveContextPressure } from '../src/ui/view.mjs'
+import { buildUnits, createFoldState, resolveContextPressure } from '../src/ui/view.mjs'
 import { buildThemeSig } from '../src/ui/view-cache.mjs'
 import { renderEmptySessionArt, renderMascotPreview } from '../src/ui/ascii-art.mjs'
 import { buildMenuPage, renderHomeFrame } from '../src/cli/home-menu.mjs'
@@ -296,7 +296,7 @@ function runMatrixForArtPack(artPack) {
           steer: false,
           completions: [],
           completionIndex: 0,
-          folded: new Set(),
+          folded: createFoldState(),
           anchor: null,
           selectedCodeBlock: { unitId: 'e5', blockIndex: 1 },
         }
