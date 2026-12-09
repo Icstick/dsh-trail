@@ -490,3 +490,247 @@ test('P1-12b: checkStatus() closes the workspace stream it abandons at its 1200m
   }
   assert.equal(wss.clients.size, 0, 'the abandoned workspace WebSocket must be closed once checkStatus() returns')
 })
+
+test('ConnectionManager multiplexes followSession, $events, and workspace/follow on 1 WS and closes on cleanup/switchHost', async t => {
+  const startMockHost = async tag => {
+    const server = http.createServer((req, res) => {
+      if (req.url === '/api/session/list') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ type: 'server-response', rpcId: null, result: { ok: true, value: { items: [] } } }))
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    let connections = 0
+    const wss = new WebSocketServer({ server, path: '/api/remote.mux' })
+    wss.on('connection', ws => {
+      connections += 1
+      ws.on('message', raw => {
+        const msg = JSON.parse(String(raw))
+        if (msg.type !== 'open') return
+        if (msg.endpoint === '$events') {
+          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'ready', clientId: tag + '-ev' } }))
+        } else if (msg.endpoint === 'workspace/follow') {
+          ws.send(JSON.stringify({
+            type: 'item',
+            streamId: msg.streamId,
+            value: { type: 'baseline', value: { items: [], archivedSessionIds: [] } },
+          }))
+          ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+        } else if (msg.endpoint === 'session/follow') {
+          ws.send(JSON.stringify({
+            type: 'item',
+            streamId: msg.streamId,
+            value: { type: 'snapshot', cursor: 1, records: [{ event: { seq: 1, type: 'assistant/message', data: { content: [{ type: 'text', text: tag }] } } }] },
+          }))
+          ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+        }
+      })
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address()
+    return {
+      base: `http://127.0.0.1:${port}`,
+      get connections() { return connections },
+      wss,
+      close: async () => {
+        for (const c of wss.clients) c.terminate()
+        await new Promise(resolve => wss.close(resolve))
+        await new Promise(resolve => server.close(resolve))
+      },
+    }
+  }
+
+  const hostA = await startMockHost('host-a')
+  const hostB = await startMockHost('host-b')
+  t.after(async () => {
+    await hostA.close()
+    await hostB.close()
+  })
+
+  const conn = createConnectionManager({
+    config: {
+      base: hostA.base,
+      hosts: [
+        { name: 'a', base: hostA.base },
+        { name: 'b', base: hostB.base },
+      ],
+    },
+    hostName: 'a',
+    base: hostA.base,
+    allowUnauthenticated: true,
+    env: { DSH_TRAIL_AUTO_PROBE: '0' },
+    deps: { signCookie: auth => 'dsh-auth=' + auth },
+  })
+  t.after(() => conn.cleanup())
+
+  await conn.init()
+
+  const evCtrl = new AbortController()
+  const evPromise = (async () => {
+    const out = []
+    for await (const frame of conn.openStream({ endpoint: '$events', args: {}, signal: evCtrl.signal })) {
+      out.push(frame)
+      if (frame.type === 'ready') break
+    }
+    return out
+  })()
+  const wsPromise = (async () => {
+    const out = []
+    for await (const frame of conn.openStream({ endpoint: 'workspace/follow', args: {} })) out.push(frame)
+    return out
+  })()
+  const sessPromise = (async () => {
+    const out = []
+    for await (const frame of conn.followSession({ sessionId: 's1' })) out.push(frame)
+    return out
+  })()
+
+  const [evFrames, wsFrames, sessFrames] = await Promise.all([evPromise, wsPromise, sessPromise])
+  assert.equal(hostA.connections, 1, 'followSession, $events, and workspace/follow must share 1 WS connection')
+  assert.equal(evFrames[0].clientId, 'host-a-ev')
+  assert.equal(wsFrames[0].type, 'baseline')
+  assert.equal(sessFrames[0].type, 'snapshot')
+
+  // Open a lingering $events stream on hostA, then switchHost('b') -> hostA socket must close cleanly
+  const lingerCtrl = new AbortController()
+  const lingerIter = conn.openStream({ endpoint: '$events', args: {}, signal: lingerCtrl.signal })[Symbol.asyncIterator]()
+  const readyStep = await lingerIter.next()
+  assert.equal(readyStep.value.clientId, 'host-a-ev')
+  assert.equal(hostA.wss.clients.size, 1)
+
+  const stB = await conn.switchHost('b')
+  assert.equal(stB.status, 'connected')
+  const deadline = Date.now() + 500
+  while (hostA.wss.clients.size > 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(hostA.wss.clients.size, 0, 'switchHost must close the previous host mux WebSocket')
+  lingerCtrl.abort()
+  await lingerIter.next().catch(() => {})
+})
+
+test('ConnectionManager propagates AbortSignal across init (probe/tunnel/boot) and checkStatus', async t => {
+  // 1. Abort mid-probeHost during explicitProbe init()
+  const probeCtrl = new AbortController()
+  let receivedProbeSignal = null
+  const probeConn = createConnectionManager({
+    explicitProbe: true,
+    allowUnauthenticated: true,
+    deps: {
+      probeHost: (_cands, opts) => {
+        receivedProbeSignal = opts?.signal
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted')
+            err.name = 'AbortError'
+            reject(err)
+          }, { once: true })
+        })
+      },
+    },
+  })
+  setTimeout(() => probeCtrl.abort(), 15)
+  await assert.rejects(() => probeConn.init({ signal: probeCtrl.signal }), err => err.name === 'AbortError')
+  assert.equal(receivedProbeSignal?.aborted, true)
+
+  // 2. Abort mid-SSH tunnel during init() stops the half-open tunnel
+  const tunnelCtrl = new AbortController()
+  const stoppedTunnels = []
+  let releaseGate
+  const gate = new Promise(resolve => { releaseGate = resolve })
+  const tunnelConn = createConnectionManager({
+    hostEntry: { name: 'r', base: 'http://127.0.0.1:13099', ssh: 'box' },
+    base: 'http://127.0.0.1:13099',
+    allowUnauthenticated: true,
+    deps: {
+      createTunnel: ({ ssh }) => ({ ready: gate, stop: () => { stoppedTunnels.push(ssh); releaseGate() } }),
+    },
+  })
+  setTimeout(() => tunnelCtrl.abort(), 15)
+  await assert.rejects(() => tunnelConn.init({ signal: tunnelCtrl.signal }), err => err.name === 'AbortError')
+  assert.deepEqual(stoppedTunnels, ['box'])
+
+  // 3. Abort mid-bootHost during init() aborts boot polling immediately
+  const bootCtrl = new AbortController()
+  const bootConn = createConnectionManager({
+    base: 'http://127.0.0.1:13098',
+    bootProfile: 'headless',
+    bootTimeoutMs: 10_000,
+    allowUnauthenticated: true,
+    env: { DSH_TRAIL_AUTO_PROBE: '0' },
+    deps: {
+      probeHost: async () => null,
+      bootHost: ({ signal }) => ({
+        pid: 123,
+        describe: () => 'dsh --profile headless',
+        ready: (_base, _ms, _probe, readySig) => new Promise((_resolve, reject) => {
+          const sig = readySig ?? signal
+          sig?.addEventListener('abort', () => {
+            const err = new Error('aborted')
+            err.name = 'AbortError'
+            reject(err)
+          }, { once: true })
+        }),
+      }),
+    },
+  })
+  setTimeout(() => bootCtrl.abort(), 15)
+  const bootStart = Date.now()
+  await assert.rejects(() => bootConn.init({ signal: bootCtrl.signal }), err => err.name === 'AbortError')
+  assert.ok(Date.now() - bootStart < 500)
+
+  // 4. Abort mid-checkStatus() cancels pending RPC and workspace stream
+  const statusCtrl = new AbortController()
+  let rpcAborted = false
+  let streamAborted = false
+  const server = http.createServer(() => { /* hang session/list */ })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(async () => {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+  })
+  const { port } = server.address()
+  const statusConn = createConnectionManager({
+    base: `http://127.0.0.1:${port}`,
+    allowUnauthenticated: true,
+    env: { DSH_TRAIL_AUTO_PROBE: '0' },
+    deps: {
+      signCookie: () => 'cookie-1',
+      createRpc: () => (_method, _args, sig) => new Promise((_resolve, reject) => {
+        sig?.addEventListener('abort', () => {
+          rpcAborted = true
+          const err = new Error('aborted')
+          err.name = 'AbortError'
+          reject(err)
+        }, { once: true })
+      }),
+    },
+  })
+  await statusConn.init()
+  setTimeout(() => statusCtrl.abort(), 15)
+  await assert.rejects(() => statusConn.checkStatus({ signal: statusCtrl.signal }), err => err.name === 'AbortError')
+  assert.equal(rpcAborted, true)
+
+  // Also test abort during workspace/follow inside checkStatus()
+  const statusCtrl2 = new AbortController()
+  const statusConn2 = createConnectionManager({
+    base: `http://127.0.0.1:${port}`,
+    allowUnauthenticated: true,
+    env: { DSH_TRAIL_AUTO_PROBE: '0' },
+    deps: {
+      signCookie: () => 'cookie-1',
+      createRpc: () => async () => ({ items: [] }),
+      openStream: async function* ({ signal }) {
+        await new Promise(resolve => {
+          signal?.addEventListener('abort', () => { streamAborted = true; resolve() }, { once: true })
+        })
+      },
+    },
+  })
+  await statusConn2.init()
+  setTimeout(() => statusCtrl2.abort(), 15)
+  await assert.rejects(() => statusConn2.checkStatus({ signal: statusCtrl2.signal }), err => err.name === 'AbortError')
+  assert.equal(streamAborted, true)
+})

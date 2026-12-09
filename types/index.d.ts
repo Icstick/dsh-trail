@@ -134,6 +134,11 @@ export interface ProbeHostOptions {
   scan?: boolean
   timeoutMs?: number
   fetch?: typeof globalThis.fetch
+  signal?: AbortSignal
+}
+
+export interface ConnectOptions {
+  signal?: AbortSignal
 }
 
 // ============================================================================
@@ -244,13 +249,13 @@ export interface ConnectionManagerOptions {
 }
 
 export interface ConnectionManager {
-  init(): Promise<ConnectionStatus | void>
+  init(options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus | void>
   cleanup?(): void | Promise<void>
   close?(): void | Promise<void>
-  checkStatus(): Promise<ConnectionStatus>
-  reprobe?(): Promise<ConnectionStatus>
-  refresh?(): Promise<ConnectionStatus>
-  switchHost?(hostName: string): Promise<ConnectionStatus>
+  checkStatus(options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus>
+  reprobe?(options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus>
+  refresh?(options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus>
+  switchHost?(hostName: string, options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus>
   connectCustomBase?(base: string, options?: Record<string, unknown>): Promise<ConnectionStatus>
   bootLocalHost?(options?: Record<string, unknown>): Promise<ConnectionStatus>
   getStatus?(): ConnectionStatus | null
@@ -659,8 +664,8 @@ export interface ExportMarkdownOptions {
 export interface TrailClient {
   readonly base: string | undefined
   readonly authority: string | null | undefined
-  connect(signal?: AbortSignal): Promise<ConnectionStatus>
-  status(): Promise<ConnectionStatus>
+  connect(options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus>
+  status(options?: ConnectOptions | AbortSignal): Promise<ConnectionStatus>
   rpc: RpcClient
   listSessions(options?: ListSessionsOptions): Promise<SessionSummary[]>
   createSession(options?: CreateSessionOptions): Promise<Record<string, unknown>>

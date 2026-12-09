@@ -10,6 +10,25 @@ const defaultWarning = msg => {
   if (msg) process.stderr.write('dsh-trail: ' + msg + '\n')
 }
 
+export function makeAbortError(reason) {
+  const err = new Error('The operation was aborted')
+  err.name = 'AbortError'
+  err.code = 'ABORT_ERR'
+  if (reason !== undefined) err.cause = reason
+  return err
+}
+
+export function throwIfAborted(signal) {
+  if (signal?.aborted) throw makeAbortError(signal.reason)
+}
+
+export function combineSignals(...signals) {
+  const active = signals.filter(Boolean)
+  if (active.length === 0) return undefined
+  if (active.length === 1) return active[0]
+  return AbortSignal.any(active)
+}
+
 export function isLoopbackHost(hostname) {
   if (typeof hostname !== 'string' || !hostname) return false
   const clean = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
@@ -148,11 +167,7 @@ export function createRpc(baseOrOptions, maybeCookie, maybeOptions = {}) {
           if (timeoutSignal.aborted && !signal?.aborted) {
             finishReject(new Error(method + ': ' + timeoutMs + 'ms 内没有回应'))
           } else if (signal?.aborted) {
-            const err = new Error('The operation was aborted')
-            err.name = 'AbortError'
-            err.code = 'ABORT_ERR'
-            err.cause = signal.reason
-            finishReject(err)
+            finishReject(makeAbortError(signal.reason))
           } else {
             finishReject(new Error(method + ': response stream closed prematurely'))
           }

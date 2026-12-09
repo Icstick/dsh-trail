@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { WebSocketServer } from 'ws'
-import { openStream, followSession, assertTransportPolicy } from '../src/connect/stream.mjs'
+import { openStream, followSession, createStreamMux, assertTransportPolicy } from '../src/connect/stream.mjs'
 
 async function startWsServer(onConnection) {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -406,6 +406,214 @@ test('P1-8: openStream survives a heartbeat window spent paused by backpressure'
       if (received.length === 1) await new Promise(resolve => setTimeout(resolve, 220))
     }
     assert.deepEqual(received, [0, 1, 2, 3, 4, 5, 6])
+  } finally {
+    await srv.close()
+  }
+})
+
+test('createStreamMux shares 1 WebSocket across concurrent streams and closes cleanly when all streams end', async () => {
+  let connections = 0
+  const openedEndpoints = []
+  const cancelledIds = []
+  const sockets = new Set()
+
+  const srv = await startWsServer(ws => {
+    connections += 1
+    sockets.add(ws)
+    ws.on('close', () => sockets.delete(ws))
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw))
+      if (msg.type === 'cancel') {
+        cancelledIds.push(msg.streamId)
+        return
+      }
+      if (msg.type !== 'open') return
+      openedEndpoints.push({ endpoint: msg.endpoint, streamId: msg.streamId })
+      if (msg.endpoint === '$events') {
+        ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'ready', clientId: 'c1' } }))
+        // Stay open until client cancels/aborts
+      } else if (msg.endpoint === 'workspace/follow') {
+        setTimeout(() => {
+          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'baseline', value: { items: [] } } }))
+          ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+        }, 10)
+      } else if (msg.endpoint === 'session/follow') {
+        setTimeout(() => {
+          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'snapshot', cursor: 1, records: [] } }))
+          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { type: 'event', seq: 2 } }))
+          ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+        }, 15)
+      }
+    })
+  })
+
+  try {
+    const mux = createStreamMux({ base: srv.base, cookie: 'dsh=mux' })
+    const evCtrl = new AbortController()
+
+    const collect = async iter => {
+      const out = []
+      for await (const item of iter) out.push(item)
+      return out
+    }
+
+    const evPromise = (async () => {
+      const out = []
+      for await (const item of openStream({ mux, endpoint: '$events', args: {}, signal: evCtrl.signal })) {
+        out.push(item)
+        if (item.type === 'ready') {
+          setTimeout(() => evCtrl.abort(), 35)
+        }
+      }
+      return out
+    })()
+
+    const wsPromise = collect(mux.openStream({ endpoint: 'workspace/follow', args: {} }))
+    const sessPromise = collect(mux.followSession({ sessionId: 's-mux' }))
+
+    const [evItems, wsItems, sessItems] = await Promise.all([evPromise, wsPromise, sessPromise])
+    assert.equal(connections, 1, 'all 3 concurrent streams must share 1 WebSocket connection')
+    assert.equal(openedEndpoints.length, 3)
+    assert.equal(new Set(openedEndpoints.map(e => e.streamId)).size, 3)
+    assert.deepEqual(evItems, [{ type: 'ready', clientId: 'c1' }])
+    assert.deepEqual(wsItems, [{ type: 'baseline', value: { items: [] } }])
+    assert.deepEqual(sessItems, [{ type: 'snapshot', cursor: 1, records: [] }, { type: 'event', seq: 2 }])
+
+    const deadline = Date.now() + 500
+    while ((sockets.size > 0 || cancelledIds.length === 0) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(cancelledIds.length, 1)
+    assert.equal(sockets.size, 0, 'underlying WebSocket must close once all logical streams finish')
+  } finally {
+    await srv.close()
+  }
+})
+
+test('createStreamMux isolates maxInbox overflow to the slow stream without pausing socket or starving heartbeat', async () => {
+  let connections = 0
+  let pingCount = 0
+  const cancelledIds = []
+  let slowStreamId = null
+  let fastStreamId = null
+
+  const srv = await startWsServer(ws => {
+    connections += 1
+    ws.on('ping', () => { pingCount += 1 })
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw))
+      if (msg.type === 'cancel') {
+        cancelledIds.push(msg.streamId)
+        return
+      }
+      if (msg.type !== 'open') return
+      if (msg.endpoint === 'slow') {
+        slowStreamId = msg.streamId
+        // Blast 15 frames into a maxInbox=4 slow stream immediately.
+        for (let i = 0; i < 15; i += 1) {
+          ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: i }))
+        }
+      } else if (msg.endpoint === 'fast') {
+        fastStreamId = msg.streamId
+        // Keep delivering fast frames across several 30ms heartbeat intervals.
+        let i = 0
+        const timer = setInterval(() => {
+          if (ws.readyState !== 1) { clearInterval(timer); return }
+          if (i < 5) {
+            ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: 'f-' + i }))
+            i += 1
+          } else {
+            clearInterval(timer)
+            ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+          }
+        }, 25)
+      }
+    })
+  })
+
+  try {
+    const mux = createStreamMux({ base: srv.base, cookie: 'dsh=x', pingIntervalMs: 30 })
+    const slowIter = mux.openStream({ endpoint: 'slow', args: {}, maxInbox: 4 })[Symbol.asyncIterator]()
+    const fastPromise = (async () => {
+      const out = []
+      for await (const item of mux.openStream({ endpoint: 'fast', args: {}, maxInbox: 32 })) {
+        out.push(item)
+      }
+      return out
+    })()
+
+    const firstSlow = await slowIter.next()
+    assert.equal(firstSlow.done, false)
+    // Wait long enough for slow overflow AND multiple ping/pong intervals.
+    await new Promise(resolve => setTimeout(resolve, 90))
+
+    await assert.rejects(
+      async () => {
+        while (true) {
+          const step = await slowIter.next()
+          if (step.done) break
+        }
+      },
+      err => err.code === 'ERR_STREAM_OVERFLOW',
+    )
+
+    const fastItems = await fastPromise
+    assert.equal(connections, 1)
+    assert.deepEqual(fastItems, ['f-0', 'f-1', 'f-2', 'f-3', 'f-4'])
+    assert.ok(slowStreamId && fastStreamId && slowStreamId !== fastStreamId)
+    assert.ok(cancelledIds.includes(slowStreamId), 'overflowing stream must send cancel on wire')
+    assert.equal(cancelledIds.includes(fastStreamId), false)
+    assert.ok(pingCount >= 2, 'heartbeat must continue unpaused while slow stream overflows (pings=' + pingCount + ')')
+  } finally {
+    await srv.close()
+  }
+})
+
+test('createStreamMux re-establishes WebSocket on demand after idle close or unexpected disconnect', async () => {
+  let connections = 0
+  const sockets = []
+  const srv = await startWsServer(ws => {
+    connections += 1
+    const connIdx = connections
+    sockets.push(ws)
+    ws.on('message', raw => {
+      const msg = JSON.parse(String(raw))
+      if (msg.type !== 'open') return
+      if (msg.payload?.args?.dropMidStream) {
+        ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: 'before-drop-' + connIdx }))
+        setTimeout(() => ws.terminate(), 15)
+        return
+      }
+      ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: 'conn-' + connIdx }))
+      ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }))
+    })
+  })
+
+  try {
+    const mux = createStreamMux({ base: srv.base, cookie: 'dsh=reopen' })
+    const readAll = async args => {
+      const out = []
+      for await (const item of mux.openStream({ endpoint: 'workspace/follow', args })) out.push(item)
+      return out
+    }
+
+    assert.deepEqual(await readAll({}), ['conn-1'])
+    const waitClose = async () => {
+      const deadline = Date.now() + 400
+      while (sockets.some(s => s.readyState === 1) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+    }
+    await waitClose()
+
+    // Idle closed -> opens a fresh connection on demand
+    assert.deepEqual(await readAll({}), ['conn-2'])
+    await waitClose()
+
+    // Unexpected drop mid-stream -> ends stream cleanly, next openStream establishes connection 3
+    assert.deepEqual(await readAll({ dropMidStream: true }), ['before-drop-3'])
+    assert.deepEqual(await readAll({}), ['conn-4'])
+    assert.equal(connections, 4)
   } finally {
     await srv.close()
   }

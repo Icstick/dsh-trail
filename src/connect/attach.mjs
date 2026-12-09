@@ -1,8 +1,19 @@
 // Dynamic Host attachment, startup auto-probe, live pre-flight verification,
 // and runtime target switching for interactive CLI/TUI workflows.
 import fs from 'node:fs'
-import { createRpc as defaultCreateRpc, assertTransportPolicy as defaultAssertTransportPolicy, isLoopbackHost } from './rpc.mjs'
-import { followSession as defaultFollowSession, openStream as defaultOpenStream } from './stream.mjs'
+import {
+  createRpc as defaultCreateRpc,
+  assertTransportPolicy as defaultAssertTransportPolicy,
+  isLoopbackHost,
+  combineSignals,
+  makeAbortError,
+  throwIfAborted,
+} from './rpc.mjs'
+import {
+  createStreamMux as defaultCreateStreamMux,
+  followSession as defaultFollowSession,
+  openStream as defaultOpenStream,
+} from './stream.mjs'
 import {
   signCookie as defaultSignCookie,
   signCookieFromFile as defaultSignCookieFromFile,
@@ -125,6 +136,8 @@ export function createConnectionManager({
   const assertPolicyImpl = deps.assertTransportPolicy ?? defaultAssertTransportPolicy
   const followImpl = deps.followSession ?? defaultFollowSession
   const openStreamImpl = deps.openStream ?? defaultOpenStream
+  const createStreamMuxImpl = deps.createStreamMux ?? defaultCreateStreamMux
+  const useMux = !deps.openStream || Boolean(deps.createStreamMux)
   const withReplayImpl = deps.withReplay ?? defaultWithReplay
   const readWorkspacesImpl = deps.readWorkspaces ?? defaultReadWorkspaces
   const signCookieImpl = deps.signCookie ?? defaultSignCookie
@@ -153,6 +166,8 @@ export function createConnectionManager({
     // ready, so without this slot cleanup() during the dial window cannot reach it.
     pendingTunnel: null,
     booted: null,
+    mux: null,
+    muxKey: null,
     rpc: null,
     followSession: null,
     openStream: null,
@@ -167,6 +182,17 @@ export function createConnectionManager({
     state.tunnel = null
   }
 
+  const closeMux = () => {
+    try { state.mux?.close?.() } catch {}
+    state.mux = null
+    state.muxKey = null
+  }
+
+  const cleanup = () => {
+    cleanupTunnel()
+    closeMux()
+  }
+
   const rebuildClients = () => {
     state.rpc = createRpcImpl({
       base: state.base,
@@ -175,18 +201,53 @@ export function createConnectionManager({
       allowInsecure: state.allowInsecure,
       onWarning,
     })
+    const nextMuxKey = JSON.stringify([
+      state.base,
+      state.cookie ?? '',
+      state.authority ?? '',
+      Boolean(state.allowInsecure),
+    ])
+    if (useMux && state.mux && state.muxKey !== nextMuxKey) {
+      closeMux()
+    }
+    const ensureMux = () => {
+      if (!state.mux) {
+        state.mux = createStreamMuxImpl({
+          base: state.base,
+          cookie: state.cookie ?? '',
+          authority: state.authority,
+          allowInsecure: state.allowInsecure,
+          onWarning,
+        })
+        state.muxKey = nextMuxKey
+      }
+      return state.mux
+    }
+    state.openStream = options => {
+      if (useMux) {
+        const opts = options ?? {}
+        const sameBase = opts.base === undefined || opts.base === state.base
+        const sameCookie = opts.cookie === undefined || opts.cookie === (state.cookie ?? '')
+        const sameAuthority = opts.authority === undefined || opts.authority === state.authority
+        const sameInsecure = opts.allowInsecure === undefined || Boolean(opts.allowInsecure) === state.allowInsecure
+        if (sameBase && sameCookie && sameAuthority && sameInsecure) {
+          return ensureMux().openStream(opts)
+        }
+      }
+      return openStreamImpl({
+        authority: state.authority,
+        allowInsecure: state.allowInsecure,
+        onWarning,
+        ...options,
+      })
+    }
     state.followSession = options => followImpl({
       base: state.base,
       cookie: state.cookie ?? '',
       authority: state.authority,
       allowInsecure: state.allowInsecure,
       onWarning,
-      ...options,
-    })
-    state.openStream = options => openStreamImpl({
-      authority: state.authority,
-      allowInsecure: state.allowInsecure,
-      onWarning,
+      ...(useMux ? { openStream: state.openStream } : {}),
       ...options,
     })
     state.replayFollow = cacheRoot
@@ -239,8 +300,9 @@ export function createConnectionManager({
     }
   }
 
-  const startTunnelFor = async (entry, base) => {
+  const startTunnelFor = async (entry, base, { signal } = {}) => {
     if (!entry?.ssh) return null
+    throwIfAborted(signal)
     let localPort
     // A detached child reads the same config, and that config names the port this
     // process is already bound to. The parent hands a free one over through the
@@ -256,29 +318,44 @@ export function createConnectionManager({
       localPort = parsedUrl?.port ? Number(parsedUrl.port) : 0
     }
     const remotePort = Number(entry.ssh_remote_port ?? 3080)
-    const tunnel = createTunnelImpl({ ssh: entry.ssh, localPort, remotePort })
+    const tunnel = createTunnelImpl(
+      { ssh: entry.ssh, localPort, remotePort },
+      signal ? { signal } : undefined,
+    )
     // A library must not install process-level signal handlers or exit the process:
     // the embedding host (MCP server, SDK caller) owns SIGINT/SIGTERM. Teardown stays
     // on cleanup() -- main.mjs registers it on process exit, client.close() and
     // switchHost() call it directly.
     // Reachable by cleanup() while the handshake is still in flight.
     state.pendingTunnel = tunnel
+    let tunnelStopped = false
+    const stopTunnel = () => {
+      if (tunnelStopped) return
+      tunnelStopped = true
+      try { tunnel?.stop?.() } catch {}
+    }
+    signal?.addEventListener('abort', stopTunnel, { once: true })
     try {
       await tunnel.ready
+      throwIfAborted(signal)
       return tunnel
     } catch (error) {
-      try { tunnel?.stop?.() } catch {}
+      stopTunnel()
+      if (signal?.aborted) throw makeAbortError(signal.reason)
       throw error
     } finally {
+      signal?.removeEventListener('abort', stopTunnel)
       if (state.pendingTunnel === tunnel) state.pendingTunnel = null
     }
   }
 
-  const initUnchecked = async () => {
+  const initUnchecked = async ({ signal } = {}) => {
+    throwIfAborted(signal)
     let resolvedViaAutoProbe = false
 
     if (explicitProbe) {
-      const found = await probeHostImpl()
+      const found = await probeHostImpl(undefined, signal ? { signal } : undefined)
+      throwIfAborted(signal)
       if (!found) {
         const err = new Error(LABELS.noHostAnswer)
         err.code = 'ERR_PROBE_NOT_FOUND'
@@ -297,9 +374,11 @@ export function createConnectionManager({
       resolvedBase: state.base,
       env,
     })) {
-      const directAlive = await looksLikeHostImpl(state.base, { timeoutMs: 450 })
+      const directAlive = await looksLikeHostImpl(state.base, { timeoutMs: 450, ...(signal ? { signal } : {}) })
+      throwIfAborted(signal)
       if (!directAlive) {
-        const found = await probeHostImpl(undefined, { timeoutMs: 500 })
+        const found = await probeHostImpl(undefined, { timeoutMs: 500, ...(signal ? { signal } : {}) })
+        throwIfAborted(signal)
         if (found) {
           state.base = found
           state.sourceLabel = LABELS.discovered
@@ -311,9 +390,10 @@ export function createConnectionManager({
     assertPolicyImpl(state.base, { allowInsecure: Boolean(state.hostEntry?.allow_insecure), protocols: ['http:', 'https:'] })
 
     if (state.hostEntry?.ssh) {
-      state.tunnel = await startTunnelFor(state.hostEntry, state.base)
+      state.tunnel = await startTunnelFor(state.hostEntry, state.base, { signal })
       state.sourceLabel = LABELS.sshTunnel(state.hostEntry.ssh)
     }
+    throwIfAborted(signal)
 
     if (state.cookieFile && !existsSyncImpl(state.cookieFile)) {
       if (!allowUnauthenticated) {
@@ -326,34 +406,44 @@ export function createConnectionManager({
 
     let launchCookie = null
     if (bootProfile) {
-      if (await probeHostImpl([state.base])) {
+      if (await probeHostImpl([state.base], signal ? { signal } : undefined)) {
         onStdout(LABELS.alreadyServing(state.base))
       } else {
+        throwIfAborted(signal)
         const booted = bootHostImpl({
           profile: bootProfile,
           port: bootPort,
           command: bootCommand,
+          ...(signal ? { signal } : {}),
         })
         state.booted = booted
         onStdout(LABELS.booting(booted.describe()))
-        await booted.ready(state.base, bootTimeoutMs, probeHostImpl)
+        await booted.ready(state.base, bootTimeoutMs, probeHostImpl, signal)
+        throwIfAborted(signal)
         onStdout(LABELS.hostReady(state.base, booted.pid))
         state.sourceLabel = LABELS.bootLabel(bootProfile)
         try {
-          const launch = await booted.launchUrl(12_000)
+          const launch = await booted.launchUrl(12_000, signal)
+          throwIfAborted(signal)
           if (launch) {
-            const exchanged = await cookieFromLaunchImpl(launch, { expectedBase: state.base })
+            const exchanged = await cookieFromLaunchImpl(launch, {
+              expectedBase: state.base,
+              ...(signal ? { signal } : {}),
+            })
+            throwIfAborted(signal)
             if (exchanged) {
               launchCookie = exchanged
               onStdout(LABELS.tokenSwapped)
             }
           }
         } catch (error) {
+          if (signal?.aborted) throw makeAbortError(signal.reason)
           onWarning(LABELS.tokenSwapFailed + (error?.message ?? error))
         }
       }
     }
 
+    throwIfAborted(signal)
     bindCredentials({
       launchCookie,
       allowMissing: allowUnauthenticated,
@@ -363,24 +453,29 @@ export function createConnectionManager({
     return state
   }
 
-  const init = async () => {
+  const init = async (options = {}) => {
+    const signal = options instanceof AbortSignal ? options : options?.signal
+    throwIfAborted(signal)
     try {
-      return await initUnchecked()
+      return await initUnchecked({ signal })
     } catch (error) {
       // A failed init leaves whatever it already dialed running behind it: the
       // caller only sees the error, so nothing else would ever stop that tunnel.
-      cleanupTunnel()
+      cleanup()
       throw error
     }
   }
 
-  const checkStatus = async () => {
+  const checkStatus = async (options = {}) => {
+    const signal = options instanceof AbortSignal ? options : options?.signal
+    throwIfAborted(signal)
     // True only when the archived set actually arrived. A caller that cannot
     // tell "nothing is archived" from "could not read the set" lists archived
     // rows as if they were live -- that is how dsh-trail list leaked them.
     let archiveKnown = false
     if (!state.cookie) {
-      const hostOnline = await looksLikeHostImpl(state.base, { timeoutMs: 500 })
+      const hostOnline = await looksLikeHostImpl(state.base, { timeoutMs: 500, ...(signal ? { signal } : {}) })
+      throwIfAborted(signal)
       if (hostOnline) {
         const missingName = state.cookieFile ? state.cookieFile : state.credentialPath
         state.lastStatus = {
@@ -434,21 +529,33 @@ export function createConnectionManager({
     })
 
     try {
-      const listed = await probeRpc('session/list', { _request: {} })
+      const listed = await probeRpc('session/list', { _request: {} }, signal)
+      throwIfAborted(signal)
       const rawItems = Array.isArray(listed?.items) ? listed.items : []
       let archived = new Set()
       let rawWorkspaces = []
       if (state.openStream && state.cookie) {
         let timer = null
+        let onAbort = null
         try {
           const workspaceTimeoutMs = 1200
           const timeoutPromise = new Promise(resolve => {
             timer = setTimeout(() => resolve(null), workspaceTimeoutMs)
             timer.unref?.()
           })
-          const reg = await Promise.race([
+          const abortPromise = signal
+            ? new Promise(resolve => {
+              onAbort = () => resolve(null)
+              signal.addEventListener('abort', onAbort, { once: true })
+            })
+            : null
+          const streamWithSignal = streamOpts => state.openStream({
+            ...streamOpts,
+            signal: combineSignals(streamOpts?.signal, signal),
+          })
+          const racers = [
             readWorkspacesImpl({
-              openStream: state.openStream,
+              openStream: streamWithSignal,
               BASE: state.base,
               cookie: state.cookie,
               authority: state.authority,
@@ -458,12 +565,18 @@ export function createConnectionManager({
               timeoutMs: workspaceTimeoutMs,
             }),
             timeoutPromise,
-          ])
+          ]
+          if (abortPromise) racers.push(abortPromise)
+          const reg = await Promise.race(racers)
+          throwIfAborted(signal)
           if (reg?.archived instanceof Set) archived = reg.archived
           if (Array.isArray(reg?.items)) rawWorkspaces = reg.items
           archiveKnown = Boolean(reg?.loaded)
-        } catch {} finally {
+        } catch (err) {
+          if (signal?.aborted) throw makeAbortError(signal.reason)
+        } finally {
           if (timer !== null) clearTimeout(timer)
+          if (onAbort && signal) signal.removeEventListener('abort', onAbort)
         }
       }
 
@@ -523,6 +636,7 @@ export function createConnectionManager({
       }
       return state.lastStatus
     } catch (error) {
+      if (signal?.aborted) throw makeAbortError(signal.reason)
       const msg = String(error?.message ?? error)
       if (/HTTP 401|unauthorized/i.test(msg)) {
         state.lastStatus = {
@@ -564,8 +678,11 @@ export function createConnectionManager({
     }
   }
 
-  const reprobe = async () => {
-    const found = await probeHostImpl(undefined, { timeoutMs: 500 })
+  const reprobe = async (options = {}) => {
+    const signal = options instanceof AbortSignal ? options : options?.signal
+    throwIfAborted(signal)
+    const found = await probeHostImpl(undefined, { timeoutMs: 500, ...(signal ? { signal } : {}) })
+    throwIfAborted(signal)
     if (!found) {
       state.lastStatus = {
         status: 'disconnected',
@@ -585,23 +702,27 @@ export function createConnectionManager({
       }
       return state.lastStatus
     }
-    cleanupTunnel()
+    cleanup()
     state.hostEntry = { name: 'probe', base: found, allow_insecure: false }
     state.base = found
     state.cookieFile = undefined
     state.sourceLabel = LABELS.discovered
     bindCredentials({ allowMissing: true, useEntryAuthority: false })
-    return checkStatus()
+    return checkStatus({ signal })
   }
 
-  const refresh = async () => {
+  const refresh = async (options = {}) => {
+    const signal = options instanceof AbortSignal ? options : options?.signal
+    throwIfAborted(signal)
     if (state.cookieSource !== 'launch') {
       bindCredentials({ allowMissing: true, useEntryAuthority: state.sourceLabel !== LABELS.discovered })
     }
-    return checkStatus()
+    return checkStatus({ signal })
   }
 
-  const switchHost = async targetName => {
+  const switchHost = async (targetName, options = {}) => {
+    const signal = options instanceof AbortSignal ? options : options?.signal
+    throwIfAborted(signal)
     let nextEntry
     if (!targetName || targetName === 'default') {
       nextEntry = { name: 'default', base: config?.base ?? 'http://127.0.0.1:3080', allow_insecure: false }
@@ -617,10 +738,10 @@ export function createConnectionManager({
 
     let nextTunnel = null
     if (nextEntry.ssh) {
-      nextTunnel = await startTunnelFor(nextEntry, nextBase)
+      nextTunnel = await startTunnelFor(nextEntry, nextBase, { signal })
     }
 
-    cleanupTunnel()
+    cleanup()
     state.tunnel = nextTunnel
     state.hostEntry = nextEntry
     state.base = nextBase
@@ -630,10 +751,12 @@ export function createConnectionManager({
       : LABELS.hostConfig(nextEntry.name ?? 'default')
 
     bindCredentials({ allowMissing: true, useEntryAuthority: true })
-    return checkStatus()
+    return checkStatus({ signal })
   }
 
-  const connectCustomBase = async rawInput => {
+  const connectCustomBase = async (rawInput, options = {}) => {
+    const signal = options instanceof AbortSignal ? options : options?.signal
+    throwIfAborted(signal)
     const trimmed = String(rawInput ?? '').trim()
     if (!trimmed) throw new Error(LABELS.promptHostAddr)
     const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : ('http://' + trimmed)
@@ -646,50 +769,61 @@ export function createConnectionManager({
     const nextBase = parsedUrl.origin
     assertPolicyImpl(nextBase, { allowInsecure: false, protocols: ['http:', 'https:'] })
 
-    cleanupTunnel()
+    cleanup()
     state.hostEntry = { name: 'manual', base: nextBase, allow_insecure: false }
     state.base = nextBase
     state.cookieFile = undefined
     state.sourceLabel = LABELS.manualHost
     bindCredentials({ allowMissing: true, useEntryAuthority: false })
-    return checkStatus()
+    return checkStatus({ signal })
   }
 
-  const bootLocalHost = async ({ profile = 'headless', port = 3080 } = {}) => {
+  const bootLocalHost = async ({ profile = 'headless', port = 3080, signal } = {}) => {
+    throwIfAborted(signal)
     const portNum = port === undefined || port === null || port === '' ? 3080 : Number(port)
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
       throw new Error(LABELS.badPort + String(port))
     }
     const targetBase = `http://127.0.0.1:${portNum}`
     let launchCookie = null
-    if (!(await probeHostImpl([targetBase], { scan: false, timeoutMs: 450 }))) {
+    if (!(await probeHostImpl([targetBase], { scan: false, timeoutMs: 450, ...(signal ? { signal } : {}) }))) {
+      throwIfAborted(signal)
       const booted = bootHostImpl({
         profile,
         port: portNum,
         command: bootCommand,
+        ...(signal ? { signal } : {}),
       })
       state.booted = booted
-      await booted.ready(targetBase, bootTimeoutMs, probeHostImpl)
+      await booted.ready(targetBase, bootTimeoutMs, probeHostImpl, signal)
+      throwIfAborted(signal)
       try {
-        const launch = await booted.launchUrl(8000)
+        const launch = await booted.launchUrl(8000, signal)
+        throwIfAborted(signal)
         if (launch) {
-          launchCookie = await cookieFromLaunchImpl(launch, { expectedBase: targetBase })
+          launchCookie = await cookieFromLaunchImpl(launch, {
+            expectedBase: targetBase,
+            ...(signal ? { signal } : {}),
+          })
+          throwIfAborted(signal)
         }
-      } catch {}
+      } catch (err) {
+        if (signal?.aborted) throw makeAbortError(signal.reason)
+      }
     }
 
-    cleanupTunnel()
+    cleanup()
     state.hostEntry = { name: 'boot', base: targetBase, allow_insecure: false }
     state.base = targetBase
     state.cookieFile = undefined
     state.sourceLabel = launchCookie ? LABELS.bootTokenLabel(profile) : LABELS.localBootLabel(profile)
     bindCredentials({ launchCookie, allowMissing: true, useEntryAuthority: false })
-    return checkStatus()
+    return checkStatus({ signal })
   }
 
   return {
     init,
-    cleanup: cleanupTunnel,
+    cleanup,
     checkStatus,
     reprobe,
     refresh,

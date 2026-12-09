@@ -1,6 +1,7 @@
 // Owned SSH tunnel: start, watch, and tear down.
 import { spawn } from 'node:child_process'
 import net from 'node:net'
+import { makeAbortError } from './rpc.mjs'
 
 /** Resolve once something accepts connections on the local end of the tunnel. */
 function waitForPort(port, timeoutMs, onFail, registerCancel) {
@@ -45,11 +46,13 @@ function waitForPort(port, timeoutMs, onFail, registerCancel) {
     }, timeoutMs)
     registerCancel?.(() => {
       const failure = onFail?.()
-      if (failure) finishReject(new Error(failure))
+      if (failure instanceof Error) finishReject(failure)
+      else if (failure) finishReject(new Error(failure))
     })
     const attempt = () => {
       if (done) return
       const failure = onFail?.()
+      if (failure instanceof Error) { finishReject(failure); return }
       if (failure) { finishReject(new Error(failure)); return }
       const socket = net.connect({ host: '127.0.0.1', port }, () => {
         socket.destroy()
@@ -61,6 +64,7 @@ function waitForPort(port, timeoutMs, onFail, registerCancel) {
         if (activeSocket === socket) activeSocket = null
         if (done) return
         const failNow = onFail?.()
+        if (failNow instanceof Error) { finishReject(failNow); return }
         if (failNow) { finishReject(new Error(failNow)); return }
         if (Date.now() >= deadline) {
           finishReject(new Error('tunnel did not open 127.0.0.1:' + port + ' in time'))
@@ -122,6 +126,7 @@ export function createTunnel(
     waitForPortImpl = waitForPort,
     timeoutMs = 10_000,
     killGraceMs = 1500,
+    signal,
   } = {},
 ) {
   if (!spec || typeof spec !== 'object') {
@@ -162,6 +167,7 @@ export function createTunnel(
   let stderr = ''
   let exited = false
   let stopped = false
+  let abortedBySignal = false
   let killTimer = null
   let spawnFailure = null
   let cancelWait = null
@@ -173,6 +179,7 @@ export function createTunnel(
   }
 
   const stop = () => {
+    if (stopped) return
     stopped = true
     cancelWait?.()
     if (killTimer) {
@@ -192,52 +199,76 @@ export function createTunnel(
     if (!child || exited) settleClosed()
   }
 
+  const onStartupAbort = () => {
+    abortedBySignal = true
+    stop()
+  }
+  if (signal) {
+    if (signal.aborted) onStartupAbort()
+    else signal.addEventListener('abort', onStartupAbort, { once: true })
+  }
+
   const ready = (async () => {
-    const occupied = await portInUseImpl(spec.localPort)
-    if (occupied) {
-      throw new Error('本地端口 ' + spec.localPort + ' 已被占用：在 config 里给这个 host 换一个 ssh_local_port')
-    }
-    if (stopped) {
-      throw new Error('tunnel stopped before start')
-    }
-    child = spawnImpl('ssh', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
-    child.stderr?.setEncoding?.('utf8')
-    child.stderr?.on?.('data', chunk => {
-      stderr += chunk
-      if (stderr.length > 4000) stderr = stderr.slice(-4000)
-    })
-    child.on?.('error', error => {
-      if (error?.code === 'ENOENT') spawnFailure = '本机找不到 ssh 命令：装 OpenSSH 客户端，或用 --host 直连不需要隧道的 Host'
-      else if (error?.code === 'EACCES') spawnFailure = 'ssh 没有执行权限'
-      else spawnFailure = 'cannot start ssh: ' + (error?.message ?? error)
-      settleClosed()
-      cancelWait?.()
-    })
-    child.on?.('exit', code => {
-      exited = true
-      if (killTimer) {
-        clearTimeout(killTimer)
-        killTimer = null
-      }
-      settleClosed()
-      if (!spawnFailure) {
-        const detail = stderr.trim().slice(0, 200) || 'no stderr'
-        if (code === 255) spawnFailure = 'ssh 连接失败（主机不可达 / 认证失败 / 端口不通）：' + detail
-        else spawnFailure = 'ssh exited (' + code + '): ' + detail
-      }
-      cancelWait?.()
-    })
-    // A live ssh process proves nothing; the forwarded port answering does.
     try {
-      await waitForPortImpl(
-        spec.localPort,
-        timeoutMs,
-        () => spawnFailure || (stopped ? 'tunnel stopped' : null),
-        fn => { cancelWait = fn },
-      )
-    } catch (error) {
-      stop()
-      throw error
+      if (abortedBySignal || signal?.aborted) {
+        throw makeAbortError(signal?.reason)
+      }
+      const occupied = await portInUseImpl(spec.localPort)
+      if (abortedBySignal || signal?.aborted) {
+        throw makeAbortError(signal?.reason)
+      }
+      if (occupied) {
+        throw new Error('本地端口 ' + spec.localPort + ' 已被占用：在 config 里给这个 host 换一个 ssh_local_port')
+      }
+      if (stopped) {
+        throw new Error('tunnel stopped before start')
+      }
+      child = spawnImpl('ssh', args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+      child.stderr?.setEncoding?.('utf8')
+      child.stderr?.on?.('data', chunk => {
+        stderr += chunk
+        if (stderr.length > 4000) stderr = stderr.slice(-4000)
+      })
+      child.on?.('error', error => {
+        if (error?.code === 'ENOENT') spawnFailure = '本机找不到 ssh 命令：装 OpenSSH 客户端，或用 --host 直连不需要隧道的 Host'
+        else if (error?.code === 'EACCES') spawnFailure = 'ssh 没有执行权限'
+        else spawnFailure = 'cannot start ssh: ' + (error?.message ?? error)
+        settleClosed()
+        cancelWait?.()
+      })
+      child.on?.('exit', code => {
+        exited = true
+        if (killTimer) {
+          clearTimeout(killTimer)
+          killTimer = null
+        }
+        settleClosed()
+        if (!spawnFailure) {
+          const detail = stderr.trim().slice(0, 200) || 'no stderr'
+          if (code === 255) spawnFailure = 'ssh 连接失败（主机不可达 / 认证失败 / 端口不通）：' + detail
+          else spawnFailure = 'ssh exited (' + code + '): ' + detail
+        }
+        cancelWait?.()
+      })
+      // A live ssh process proves nothing; the forwarded port answering does.
+      try {
+        await waitForPortImpl(
+          spec.localPort,
+          timeoutMs,
+          () => (abortedBySignal || signal?.aborted)
+            ? makeAbortError(signal?.reason)
+            : (spawnFailure || (stopped ? 'tunnel stopped' : null)),
+          fn => { cancelWait = fn },
+        )
+      } catch (error) {
+        stop()
+        if (abortedBySignal || signal?.aborted) throw makeAbortError(signal?.reason)
+        throw error
+      }
+    } finally {
+      // Startup signal only governs establishing the tunnel; once ready resolves,
+      // an expiring connect timeout must not tear down the live SSH tunnel.
+      signal?.removeEventListener('abort', onStartupAbort)
     }
   })()
 

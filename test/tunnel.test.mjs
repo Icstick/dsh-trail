@@ -158,3 +158,56 @@ test('UT-SEC-01: releaseTunnels stops every open tunnel and stays bounded when s
   assert.ok(elapsed >= 30, 'releaseTunnels returned before waiting on the ssh exit (elapsed ' + elapsed + 'ms)')
   assert.ok(elapsed < 2000, 'releaseTunnels hung on a wedged ssh (elapsed ' + elapsed + 'ms)')
 })
+
+test('createTunnel respects startup AbortSignal without spawning after abort and cleans up half-open ssh', async () => {
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let preSpawned = false
+  const tPre = createTunnel(
+    { ssh: 'my-box', localPort: 13082, remotePort: 3080 },
+    {
+      signal: preAborted.signal,
+      spawnImpl: () => { preSpawned = true; return fakeChild() },
+    },
+  )
+  await assert.rejects(() => tPre.ready, err => err.name === 'AbortError' && err.code === 'ABORT_ERR')
+  await tPre.closed
+  assert.equal(preSpawned, false)
+
+  // Mid-wait abort terminates half-open child process
+  const child = fakeChild()
+  const midCtrl = new AbortController()
+  const tMid = createTunnel(
+    { ssh: 'my-box', localPort: 13083, remotePort: 3080 },
+    {
+      signal: midCtrl.signal,
+      portInUseImpl: async () => false,
+      spawnImpl: () => child,
+      timeoutMs: 5000,
+    },
+  )
+  setTimeout(() => midCtrl.abort(), 20)
+  await assert.rejects(() => tMid.ready, err => err.name === 'AbortError')
+  assert.deepEqual(child.kills, ['SIGTERM'])
+  child.emit('exit', 0)
+  await tMid.closed
+
+  // Aborting connect signal AFTER tunnel.ready resolves must NOT tear down the live tunnel
+  const liveChild = fakeChild()
+  const postCtrl = new AbortController()
+  const tPost = createTunnel(
+    { ssh: 'my-box', localPort: 13084, remotePort: 3080 },
+    {
+      signal: postCtrl.signal,
+      portInUseImpl: async () => false,
+      spawnImpl: () => liveChild,
+      waitForPortImpl: async () => {},
+    },
+  )
+  await tPost.ready
+  postCtrl.abort()
+  assert.deepEqual(liveChild.kills, [])
+  tPost.stop()
+  liveChild.emit('exit', 0)
+  await tPost.closed
+})

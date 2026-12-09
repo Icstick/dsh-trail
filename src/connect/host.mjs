@@ -9,6 +9,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { DOCUMENTED_PORTS, listenerPorts, probeCandidates } from './probe.mjs'
+import { throwIfAborted } from './rpc.mjs'
 import { configDir } from '../paths.mjs'
 
 /**
@@ -18,12 +19,16 @@ import { configDir } from '../paths.mjs'
  * about one specific Host (`--boot` waiting for it) must not trigger a scan.
  */
 export async function probeHost(candidates, options = {}) {
+  throwIfAborted(options.signal)
   const bases = candidates ?? DOCUMENTED_PORTS.map(port => 'http://127.0.0.1:' + port)
   const scan = options.scan ?? candidates === undefined
   const found = await probeCandidates(bases, options)
   if (found || !scan) return found
+  throwIfAborted(options.signal)
   const known = new Set(bases)
-  const rest = listenerPorts(options)
+  const ports = await listenerPorts(options)
+  throwIfAborted(options.signal)
+  const rest = ports
     .map(port => 'http://127.0.0.1:' + port)
     .filter(base => !known.has(base))
   return probeCandidates(rest, options)

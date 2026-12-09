@@ -4,6 +4,7 @@
 import process from 'node:process'
 import { randomUUID } from 'node:crypto'
 import { createConnectionManager } from '../connect/attach.mjs'
+import { makeAbortError } from '../connect/rpc.mjs'
 import { openStream, followSession } from '../connect/stream.mjs'
 import { createEventStream, normalizePendingItem } from '../event-stream.mjs'
 import { createSessionState } from '../session/store.mjs'
@@ -11,14 +12,6 @@ import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown }
 import { createTurnTracker, normalizePromptOptions } from '../session/turn-tracker.mjs'
 import { isPlainObject, isPromiseLike } from '../predicates.mjs'
 import { formatSessionMarkdown } from '../ui/export-md.mjs'
-
-function makeAbortError(reason) {
-  const err = new Error('The operation was aborted')
-  err.name = 'AbortError'
-  err.code = 'ABORT_ERR'
-  if (reason !== undefined) err.cause = reason
-  return err
-}
 
 function makeTaggedError(message, code, extra) {
   const err = new Error(message)
@@ -139,23 +132,75 @@ export function createClient(options = {}) {
     return { controller, cleanup }
   }
 
+  const runWithSignal = (target, linkedSignal, userSignal) => new Promise((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (closed || closeController.signal.aborted) reject(makeClosedError())
+      else reject(makeAbortError(userSignal?.reason ?? linkedSignal.reason))
+    }
+    const cleanup = () => linkedSignal?.removeEventListener('abort', onAbort)
+    if (linkedSignal?.aborted) {
+      onAbort()
+      return
+    }
+    linkedSignal?.addEventListener('abort', onAbort, { once: true })
+    let rawPromise
+    try {
+      rawPromise = Promise.resolve(typeof target === 'function' ? target() : target)
+    } catch (err) {
+      settled = true
+      cleanup()
+      reject(err)
+      return
+    }
+    rawPromise.then(
+      val => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(val)
+      },
+      err => {
+        if (settled) return
+        settled = true
+        cleanup()
+        if (closed || closeController.signal.aborted) reject(makeClosedError())
+        else if (userSignal?.aborted) reject(makeAbortError(userSignal.reason))
+        else reject(err)
+      },
+    )
+  })
+
   // Client-scoped $events tracking for pending approvals/questions.
   const events = createEventStream({
     conn,
     closeSignal: closeController.signal,
   })
 
-  const connect = async signal => {
+  const connect = async signalOrOptions => {
     assertOpen()
-    if (signal?.aborted) throw makeAbortError(signal.reason)
-    await conn.init()
-    assertOpen()
-    return conn.checkStatus()
+    const rawSignal = signalOrOptions instanceof AbortSignal ? signalOrOptions : signalOrOptions?.signal
+    if (rawSignal?.aborted) throw makeAbortError(rawSignal.reason)
+    const { controller, cleanup } = createLinkedController(rawSignal)
+    try {
+      await runWithSignal(() => conn.init({ signal: controller.signal }), controller.signal, rawSignal)
+      assertOpen()
+      return await runWithSignal(() => conn.checkStatus({ signal: controller.signal }), controller.signal, rawSignal)
+    } finally {
+      cleanup()
+    }
   }
 
-  const status = () => {
+  const status = signalOrOptions => {
     assertOpen()
-    return conn.checkStatus()
+    const rawSignal = signalOrOptions instanceof AbortSignal ? signalOrOptions : signalOrOptions?.signal
+    if (rawSignal?.aborted) return Promise.reject(makeAbortError(rawSignal.reason))
+    const { controller, cleanup } = createLinkedController(rawSignal)
+    return runWithSignal(() => conn.checkStatus({ signal: controller.signal }), controller.signal, rawSignal)
+      .finally(cleanup)
   }
 
   const rpc = (method, args, signal) => {
@@ -164,49 +209,15 @@ export function createClient(options = {}) {
     }
     if (closed) return Promise.reject(makeClosedError())
     if (signal?.aborted) return Promise.reject(makeAbortError(signal.reason))
+    if (typeof conn.rpc !== 'function') {
+      return Promise.reject(makeTaggedError('connection does not support rpc', 'ERR_NO_RPC'))
+    }
 
     const combinedSignal = signal
       ? AbortSignal.any([signal, closeController.signal])
       : closeController.signal
 
-    let rawPromise
-    try {
-      if (typeof conn.rpc !== 'function') {
-        return Promise.reject(makeTaggedError('connection does not support rpc', 'ERR_NO_RPC'))
-      }
-      rawPromise = Promise.resolve(conn.rpc(method, args, combinedSignal))
-    } catch (err) {
-      return Promise.reject(err)
-    }
-
-    return new Promise((resolve, reject) => {
-      let settled = false
-      const onAbort = () => {
-        if (settled) return
-        settled = true
-        cleanup()
-        if (closed || closeController.signal.aborted) reject(makeClosedError())
-        else reject(makeAbortError(signal?.reason))
-      }
-      const cleanup = () => {
-        combinedSignal.removeEventListener('abort', onAbort)
-      }
-      combinedSignal.addEventListener('abort', onAbort, { once: true })
-      rawPromise.then(
-        val => {
-          if (settled) return
-          settled = true
-          cleanup()
-          resolve(val)
-        },
-        err => {
-          if (settled) return
-          settled = true
-          cleanup()
-          reject(err)
-        },
-      )
-    })
+    return runWithSignal(() => conn.rpc(method, args, combinedSignal), combinedSignal, signal)
   }
 
   const listSessions = async ({ includeSubagents = false, signal } = {}) => {

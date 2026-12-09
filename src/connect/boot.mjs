@@ -7,7 +7,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { isLoopbackHost } from './rpc.mjs'
+import { combineSignals, isLoopbackHost, throwIfAborted } from './rpc.mjs'
+import { abortableSleep } from './sleep.mjs'
 
 const PROFILE = /^[A-Za-z0-9._-]+$/
 const BAD_EXECUTABLE = /[\x00-\x1f\x7f"'&|><^%!();]/
@@ -20,8 +21,9 @@ const BAD_EXECUTABLE = /[\x00-\x1f\x7f"'&|><^%!();]/
  */
 export async function cookieFromLaunch(
   launchUrl,
-  { expectedBase, timeoutMs = 5000, fetchImpl = fetch } = {},
+  { expectedBase, timeoutMs = 5000, fetchImpl = fetch, signal } = {},
 ) {
+  throwIfAborted(signal)
   if (typeof launchUrl !== 'string' || !launchUrl) {
     throw new Error('launchUrl must be a non-empty string')
   }
@@ -45,7 +47,7 @@ export async function cookieFromLaunch(
   try {
     response = await fetchImpl(url.href, {
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: combineSignals(signal, AbortSignal.timeout(timeoutMs)),
     })
     const raw = response.headers?.getSetCookie?.() ?? []
     const auth = raw.find(entry => entry.startsWith('dsh-auth-'))
@@ -66,7 +68,9 @@ export function bootHost({
   noOpen = true,
   spawnImpl = spawn,
   platform = process.platform,
+  signal,
 } = {}) {
+  throwIfAborted(signal)
   // Which executable to boot is not obvious: a machine can have a dev checkout's
   // dsh on PATH in front of the installed one, and they are not the same program.
   const executable = command ?? process.env.DSH_TRAIL_DSH ?? 'dsh'
@@ -143,23 +147,30 @@ export function bootHost({
     stderr: () => readLog().slice(-4000),
     describe: () => 'dsh ' + args.join(' '),
     /** The launch URL a web profile prints, once it appears. */
-    async launchUrl(timeoutMs = 10_000) {
+    async launchUrl(timeoutMs = 10_000, launchSignal) {
+      const combined = combineSignals(signal, launchSignal)
+      throwIfAborted(combined)
       const deadline = Date.now() + timeoutMs
       while (Date.now() < deadline) {
         const match = /(https?:\/\/[^\s]+\?token=[A-Za-z0-9_-]+)/u.exec(readLog())
         if (match) return match[1]
         if (failure) throw new Error(failure)
-        await new Promise(resolve => setTimeout(resolve, 200))
+        await abortableSleep(200, combined)
+        throwIfAborted(combined)
       }
       return null
     },
     /** Wait until the Host answers, or give up. */
-    async ready(base, timeoutMs = 30_000, probe) {
+    async ready(base, timeoutMs = 30_000, probe, readySignal) {
+      const combined = combineSignals(signal, readySignal)
+      throwIfAborted(combined)
       const deadline = Date.now() + timeoutMs
       while (Date.now() < deadline) {
         if (failure) throw new Error(failure)
-        if (await probe([base])) return true
-        await new Promise(resolve => setTimeout(resolve, 500))
+        if (await probe([base], combined ? { signal: combined } : undefined)) return true
+        throwIfAborted(combined)
+        await abortableSleep(500, combined)
+        throwIfAborted(combined)
       }
       const tail = readLog().trim()
       throw new Error('等了 ' + Math.round(timeoutMs / 1000) + ' 秒，Host 还没在 ' + base + ' 应答' +

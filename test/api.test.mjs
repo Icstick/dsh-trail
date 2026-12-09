@@ -1601,3 +1601,65 @@ test('Tier5 R2 Finding 1: promptAndWait queued-turn isolation skips earlier unre
   assert.equal(resMulti.stats.steps, 1)
   await clientMulti.close()
 })
+
+test('client.connect({ signal }) and client.connect(signal) propagate abort end-to-end and race client.close()', async () => {
+  // 1. Object form client.connect({ signal })
+  const receivedSignals = []
+  const slowInitConn = {
+    base: 'http://127.0.0.1:3080',
+    async init(opts) {
+      receivedSignals.push({ stage: 'init', signal: opts?.signal })
+      await new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => {
+          const err = new Error('aborted')
+          err.name = 'AbortError'
+          reject(err)
+        }, { once: true })
+      })
+    },
+    async checkStatus() { return { status: 'connected' } },
+  }
+  const client1 = api.createClient({ connectionManager: slowInitConn })
+  const ctrl1 = new AbortController()
+  setTimeout(() => ctrl1.abort(), 15)
+  await assert.rejects(() => client1.connect({ signal: ctrl1.signal }), err => err.name === 'AbortError')
+  assert.equal(receivedSignals.length, 1)
+  assert.equal(receivedSignals[0].signal?.aborted, true)
+  await client1.close()
+
+  // 2. Direct AbortSignal form client.connect(signal) aborted during checkStatus()
+  const slowStatusConn = {
+    base: 'http://127.0.0.1:3080',
+    async init(opts) { receivedSignals.push({ stage: 'init2', signal: opts?.signal }) },
+    async checkStatus(opts) {
+      receivedSignals.push({ stage: 'status', signal: opts?.signal })
+      return new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => {
+          const err = new Error('aborted')
+          err.name = 'AbortError'
+          reject(err)
+        }, { once: true })
+      })
+    },
+  }
+  const client2 = api.createClient({ connectionManager: slowStatusConn })
+  const ctrl2 = new AbortController()
+  setTimeout(() => ctrl2.abort(), 15)
+  await assert.rejects(() => client2.connect(ctrl2.signal), err => err.name === 'AbortError')
+  assert.equal(receivedSignals.at(-1).stage, 'status')
+  assert.equal(receivedSignals.at(-1).signal?.aborted, true)
+  await client2.close()
+
+  // 3. client.close() mid-connect rejects with ERR_CLIENT_CLOSED and status() throws synchronously after close
+  const client3 = api.createClient({
+    connectionManager: {
+      base: 'http://127.0.0.1:3080',
+      async init() { await new Promise(() => {}) },
+      async checkStatus() { return { status: 'connected' } },
+    },
+  })
+  const connectPromise = client3.connect()
+  setTimeout(() => client3.close(), 15)
+  await assert.rejects(() => connectPromise, err => err.code === 'ERR_CLIENT_CLOSED')
+  assert.throws(() => client3.status(), err => err.code === 'ERR_CLIENT_CLOSED')
+})

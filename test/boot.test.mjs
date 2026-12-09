@@ -161,3 +161,45 @@ test('UT-SEC-07: cookieFromLaunch enforces loopback, protocol, expectedBase, man
     await new Promise(resolve => hangingServer.close(resolve))
   }
 })
+
+test('bootHost and cookieFromLaunch abort promptly via AbortSignal', async () => {
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let spawned = false
+  assert.throws(
+    () => bootHost({ profile: 'ok', signal: preAborted.signal, spawnImpl: () => { spawned = true; return fakeChild() } }),
+    err => err.name === 'AbortError',
+  )
+  assert.equal(spawned, false)
+
+  const midCtrl = new AbortController()
+  const booted = bootHost({
+    profile: 'web',
+    command: 'dsh',
+    platform: 'linux',
+    signal: midCtrl.signal,
+    spawnImpl: () => fakeChild(),
+  })
+  setTimeout(() => midCtrl.abort(), 25)
+  const startedAt = Date.now()
+  await assert.rejects(
+    () => booted.ready('http://127.0.0.1:2830', 10_000, async () => false),
+    err => err.name === 'AbortError',
+  )
+  assert.ok(Date.now() - startedAt < 500, 'ready() must abort promptly instead of sleeping 10s')
+
+  const launchCtrl = new AbortController()
+  setTimeout(() => launchCtrl.abort(), 20)
+  await assert.rejects(
+    () => booted.launchUrl(10_000, launchCtrl.signal),
+    err => err.name === 'AbortError',
+  )
+
+  await assert.rejects(
+    () => cookieFromLaunch('http://127.0.0.1:2830/?token=abc', {
+      signal: preAborted.signal,
+      fetchImpl: async () => { throw new Error('should not fetch') },
+    }),
+    err => err.name === 'AbortError',
+  )
+})

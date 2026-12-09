@@ -9,6 +9,7 @@
 export {
   createClient,
   type CreateClientOptions,
+  type ConnectOptions,
   type TrailClient,
   type PromptAndWaitOptions,
   type PromptAndWaitResult,
