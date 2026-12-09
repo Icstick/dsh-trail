@@ -1,12 +1,25 @@
 // Read-only `/files` browser for local workspaces and remote read-only sessions.
-// Strictly read-only: never writes, deletes, renames, or escapes `rootCwd`.
+// Strictly read-only: never writes, deletes, renames, or escapes `rootCwd`,
+// and implements the shared non-session Pane seam directly over panel-base.
 import fs from 'node:fs'
 import path from 'node:path'
-import { stripTerminalControls } from '../render/sanitize.mjs'
 import { formatFileMention } from './file-reference.mjs'
-import { normalizeKey } from './keymap.mjs'
 import { highlightCodeLine } from './syntax.mjs'
-import { clipTo, highlightAnsi, padTo, visibleWidth } from './width.mjs'
+import { clipTo, visibleWidth } from './width.mjs'
+import {
+  MAX_PANEL_FILE_BYTES,
+  MAX_PANEL_PREVIEW_LINES,
+  cleanPanelLine,
+  toPosixPath,
+  resolveSafePanelPath,
+  readSafeTextFile,
+  formatByteCount,
+  normalizePanelKey,
+  popLastGrapheme,
+  extractPrintableFilterInput,
+  createScrollViewport,
+  createPanelFrame,
+} from './panel-base.mjs'
 
 // Titles, empty states and hints for the read-only file browser.
 const LABELS = Object.freeze({
@@ -47,9 +60,10 @@ const LABELS = Object.freeze({
   hintList: 'Enter 打开 · Backspace 上级 · / 筛选 · . 隐藏 · i 插入@ · y 复制',
 })
 
-export const MAX_PREVIEW_LINES = 2000
-export const MAX_PREVIEW_BYTES = 512 * 1024
-const BINARY_PROBE_BYTES = 8192
+export const MAX_PREVIEW_LINES = MAX_PANEL_PREVIEW_LINES
+export const MAX_PREVIEW_BYTES = MAX_PANEL_FILE_BYTES
+
+let nextFilePaneSeq = 0
 
 const EXT_TO_LANG = {
   '.js': 'js',
@@ -88,42 +102,6 @@ const EXT_TO_LANG = {
   '.zig': 'zig',
 }
 
-const cleanText = value =>
-  stripTerminalControls(String(value ?? ''), { preserveNewlines: false })
-
-const toPosix = p => String(p ?? '').replace(/\\/gu, '/')
-
-const isOutsideRelative = rel =>
-  rel === '..'
-  || rel.startsWith('..' + path.sep)
-  || rel.startsWith('../')
-  || path.isAbsolute(rel)
-
-/** Resolve `candidate` inside `rootDir`, returning null if it escapes `rootDir`. */
-function resolveSafePath(rootDir, candidate = '') {
-  const resolvedRoot = path.resolve(String(rootDir || '.'))
-  const target = candidate ? path.resolve(resolvedRoot, String(candidate)) : resolvedRoot
-  const rel = path.relative(resolvedRoot, target)
-  if (isOutsideRelative(rel)) return null
-
-  if (fs.existsSync(resolvedRoot) && fs.existsSync(target)) {
-    try {
-      const realRoot = fs.realpathSync(resolvedRoot)
-      const realTarget = fs.realpathSync(target)
-      const realRel = path.relative(realRoot, realTarget)
-      if (isOutsideRelative(realRel)) return null
-    } catch {
-      return null
-    }
-  }
-
-  return {
-    resolvedRoot,
-    target,
-    rel: rel === '' ? '' : toPosix(rel),
-  }
-}
-
 function detectLanguage(filePath) {
   const ext = path.extname(String(filePath ?? '')).toLowerCase()
   return EXT_TO_LANG[ext] ?? ''
@@ -158,24 +136,11 @@ function compareEntries(a, b) {
   return a.name.localeCompare(b.name)
 }
 
-function lastGraphemeRemoved(str) {
-  if (!str) return ''
-  const segs = []
-  const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
-  for (const item of segmenter.segment(str)) segs.push(item.segment)
-  segs.pop()
-  return segs.join('')
-}
-
-function formatByteCount(bytes) {
-  if (bytes < 1024) return bytes + ' B'
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace(/\.0$/u, '') + ' KiB'
-  return (bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/u, '') + ' MiB'
-}
-
 export function createFileBrowser(options = {}) {
   const {
-    rootCwd: initialRootCwd = '.',
+    id = null,
+    cwd: initialCwd,
+    rootCwd: initialRootCwd,
     isLocal = true,
     rpc = null,
     sessionId = null,
@@ -189,21 +154,20 @@ export function createFileBrowser(options = {}) {
     onNotify = null,
   } = options ?? {}
 
-  let rootDir = path.resolve(String(initialRootCwd || '.'))
+  const paneId = id ? String(id) : `files-${++nextFilePaneSeq}`
+  let currentCwd = String(initialCwd ?? initialRootCwd ?? '.')
+  let rootDir = path.resolve(currentCwd || '.')
   let currentRel = ''
   let showHidden = false
   let filter = ''
   let filtering = false
   let cursor = 0
-  let listScroll = 0
-  let previewScroll = 0
-  let lastViewportRows = 20
-  let hasRendered = false
-  let pendingBottom = false
-  // The viewport follows the cursor for keyboard navigation; a wheel scroll moves
-  // the viewport alone, so the next render must not drag it back to the cursor.
-  let followCursor = true
+  let started = false
   let stopped = false
+
+  const listViewport = createScrollViewport(20)
+  const previewViewport = createScrollViewport(20)
+  const extra = { connected: true, running: false, note: '' }
 
   let allEntries = []
   let filteredEntries = []
@@ -212,11 +176,14 @@ export function createFileBrowser(options = {}) {
   let remoteError = ''
   let loadingRemote = false
   let remoteLoadedOnce = false
+  let remoteInFlight = false
   let remoteReqSeq = 0
   let remoteDebounceTimer = null
+  let pane = null
 
   const touch = () => {
-    try { onUpdate() } catch {}
+    if (!pane) return
+    try { onUpdate(pane) } catch {}
   }
 
   const clearRemoteDebounce = () => {
@@ -226,64 +193,49 @@ export function createFileBrowser(options = {}) {
     }
   }
 
+  const syncListViewport = viewportRows => {
+    const len = filteredEntries.length
+    if (len === 0) {
+      cursor = 0
+      listViewport.reset()
+      return
+    }
+    cursor = Math.max(0, Math.min(len - 1, cursor))
+    listViewport.syncListWindow({
+      totalRows: len,
+      viewportRows,
+      selectedRow: cursor,
+    })
+  }
+
+  const clampPreviewViewport = viewportRows => {
+    if (!preview || preview.isPlaceholder) {
+      previewViewport.reset()
+      return
+    }
+    previewViewport.clampContent(preview.lines.length, viewportRows)
+  }
+
   const applyFilter = ({ keepName = null } = {}) => {
     const q = filter.trim().toLowerCase()
-    const base = allEntries.filter(entry => {
+    filteredEntries = allEntries.filter(entry => {
       if (!q) return true
       const hay = (isLocal ? entry.name : entry.relPath).toLowerCase()
       return hay.includes(q)
     })
-    filteredEntries = base
 
     if (filteredEntries.length === 0) {
       cursor = 0
-      listScroll = 0
+      listViewport.reset()
       return
     }
     if (keepName) {
       const idx = filteredEntries.findIndex(e => e.name === keepName || e.relPath === keepName)
       if (idx !== -1) cursor = idx
     }
+    listViewport.requestFollowCursor()
     cursor = Math.max(0, Math.min(filteredEntries.length - 1, cursor))
-    clampListScroll(lastViewportRows)
-  }
-
-  const clampListScroll = viewportRows => {
-    followCursor = true
-    const rows = Math.max(1, viewportRows)
-    const len = filteredEntries.length
-    if (len === 0) {
-      cursor = 0
-      listScroll = 0
-      return
-    }
-    cursor = Math.max(0, Math.min(len - 1, cursor))
-    if (cursor < listScroll) listScroll = cursor
-    if (cursor >= listScroll + rows) listScroll = cursor - rows + 1
-    const maxOffset = Math.max(0, len - rows)
-    listScroll = Math.max(0, Math.min(maxOffset, listScroll))
-  }
-
-  // Free viewport scroll: keep the offset in range without pulling it to the cursor.
-  const clampListViewport = viewportRows => {
-    const rows = Math.max(1, viewportRows)
-    const len = filteredEntries.length
-    if (len === 0) {
-      listScroll = 0
-      return
-    }
-    const maxOffset = Math.max(0, len - rows)
-    listScroll = Math.max(0, Math.min(maxOffset, Math.max(0, listScroll)))
-  }
-
-  const clampPreviewScroll = viewportRows => {
-    if (!preview || preview.isPlaceholder) {
-      previewScroll = 0
-      return
-    }
-    const rows = Math.max(1, viewportRows)
-    const maxOffset = Math.max(0, preview.lines.length - rows)
-    previewScroll = Math.max(0, Math.min(maxOffset, previewScroll))
+    syncListViewport(listViewport.lastViewportRows)
   }
 
   const loadLocalDir = ({ keepName = null } = {}) => {
@@ -292,18 +244,18 @@ export function createFileBrowser(options = {}) {
       allEntries = []
       filteredEntries = []
       cursor = 0
-      listScroll = 0
-      localError = LABELS.dirMissing + cleanText(rootDir)
+      listViewport.reset()
+      localError = LABELS.dirMissing + cleanPanelLine(rootDir)
       return
     }
 
-    const resolved = resolveSafePath(rootDir, currentRel)
+    const resolved = resolveSafePanelPath(rootDir, currentRel)
     if (!resolved) {
       currentRel = ''
       allEntries = []
       filteredEntries = []
       cursor = 0
-      listScroll = 0
+      listViewport.reset()
       localError = LABELS.escapeBlocked
       return
     }
@@ -317,15 +269,15 @@ export function createFileBrowser(options = {}) {
         if (!showHidden && (rawName === '.git' || rawName === 'node_modules' || rawName.startsWith('.'))) {
           continue
         }
-        const safeName = cleanText(rawName)
+        const safeName = cleanPanelLine(rawName)
         if (!safeName) continue
         const isDir = isEntryDirectory(resolved.target, dirent)
-        const childResolved = resolveSafePath(rootDir, currentRel ? path.join(currentRel, rawName) : rawName)
+        const childResolved = resolveSafePanelPath(rootDir, currentRel ? path.join(currentRel, rawName) : rawName)
         if (!childResolved) continue
         entries.push({
           rawName,
           name: safeName,
-          relPath: cleanText(childResolved.rel),
+          relPath: cleanPanelLine(childResolved.rel),
           isDir,
         })
       }
@@ -336,126 +288,71 @@ export function createFileBrowser(options = {}) {
       allEntries = []
       filteredEntries = []
       cursor = 0
-      listScroll = 0
-      localError = cleanText(err?.message ?? err) || LABELS.dirReadFailed
+      listViewport.reset()
+      localError = cleanPanelLine(err?.message ?? err) || LABELS.dirReadFailed
     }
   }
 
+  const makePlaceholderPreview = (relPath, name, lang, kindLabel, message) => {
+    preview = {
+      relPath,
+      name,
+      lang,
+      isPlaceholder: true,
+      kindLabel,
+      message,
+      lines: [],
+      truncated: false,
+    }
+    previewViewport.reset()
+    return true
+  }
+
   const openLocalPreview = targetRel => {
-    const resolved = resolveSafePath(rootDir, targetRel)
+    const resolved = resolveSafePanelPath(rootDir, targetRel)
     if (!resolved) {
       onNotify?.(LABELS.previewBlocked, 'warn')
       return false
     }
 
-    const relPath = cleanText(resolved.rel)
-    const name = cleanText(path.basename(resolved.target))
+    const relPath = cleanPanelLine(resolved.rel)
+    const name = cleanPanelLine(path.basename(resolved.target))
     const lang = detectLanguage(name)
 
-    try {
-      const stat = fs.statSync(resolved.target)
-      if (!stat.isFile()) return false
-      if (stat.size > MAX_PREVIEW_BYTES) {
-        preview = {
-          relPath,
-          name,
-          lang,
-          isPlaceholder: true,
-          kindLabel: LABELS.tooLarge,
-          message: LABELS.fileTooLarge(formatByteCount(stat.size)),
-          lines: [],
-          truncated: false,
-        }
-        previewScroll = 0
-        pendingBottom = false
-        return true
+    const fileRes = readSafeTextFile(resolved.target, { maxBytes: MAX_PREVIEW_BYTES })
+    if (!fileRes.ok) {
+      if (fileRes.reason === 'not-file') return false
+      if (fileRes.reason === 'too-large') {
+        return makePlaceholderPreview(relPath, name, lang, LABELS.tooLarge, LABELS.fileTooLarge(formatByteCount(fileRes.size)))
       }
-
-      const buf = fs.readFileSync(resolved.target)
-      if (buf.length > MAX_PREVIEW_BYTES) {
-        preview = {
-          relPath,
-          name,
-          lang,
-          isPlaceholder: true,
-          kindLabel: LABELS.tooLarge,
-          message: LABELS.fileTooLarge(formatByteCount(buf.length)),
-          lines: [],
-          truncated: false,
-        }
-        previewScroll = 0
-        pendingBottom = false
-        return true
+      if (fileRes.reason === 'binary') {
+        return makePlaceholderPreview(relPath, name, lang, LABELS.binary, LABELS.binaryPreview)
       }
-
-      const probeLen = Math.min(buf.length, BINARY_PROBE_BYTES)
-      if (buf.subarray(0, probeLen).includes(0)) {
-        preview = {
-          relPath,
-          name,
-          lang,
-          isPlaceholder: true,
-          kindLabel: LABELS.binary,
-          message: LABELS.binaryPreview,
-          lines: [],
-          truncated: false,
-        }
-        previewScroll = 0
-        pendingBottom = false
-        return true
-      }
-
-      if (buf.length === 0) {
-        preview = {
-          relPath,
-          name,
-          lang,
-          isPlaceholder: true,
-          kindLabel: LABELS.empty,
-          message: LABELS.emptyPreview,
-          lines: [],
-          truncated: false,
-        }
-        previewScroll = 0
-        pendingBottom = false
-        return true
-      }
-
-      const text = buf.toString('utf8')
-      const rawLines = text.split(/\r?\n/u)
-      const truncated = rawLines.length > MAX_PREVIEW_LINES
-      const kept = (truncated ? rawLines.slice(0, MAX_PREVIEW_LINES) : rawLines)
-        .map(line => cleanText(line))
-      if (truncated) kept.push(LABELS.truncationNotice)
-
-      preview = {
-        relPath,
-        name,
-        lang,
-        isPlaceholder: false,
-        kindLabel: lang || 'text',
-        message: '',
-        lines: kept,
-        truncated,
-      }
-      previewScroll = 0
-      pendingBottom = false
-      return true
-    } catch (err) {
-      preview = {
-        relPath,
-        name,
-        lang,
-        isPlaceholder: true,
-        kindLabel: LABELS.readFailed,
-        message: LABELS.readFailedPrefix + (cleanText(err?.message ?? err) || LABELS.unknownError),
-        lines: [],
-        truncated: false,
-      }
-      previewScroll = 0
-      pendingBottom = false
-      return true
+      const errMsg = cleanPanelLine(fileRes.error?.message ?? fileRes.error) || LABELS.unknownError
+      return makePlaceholderPreview(relPath, name, lang, LABELS.readFailed, LABELS.readFailedPrefix + errMsg)
     }
+
+    if (fileRes.isEmpty) {
+      return makePlaceholderPreview(relPath, name, lang, LABELS.empty, LABELS.emptyPreview)
+    }
+
+    const rawLines = fileRes.text.split(/\r?\n/u)
+    const truncated = rawLines.length > MAX_PREVIEW_LINES
+    const kept = (truncated ? rawLines.slice(0, MAX_PREVIEW_LINES) : rawLines).map(line => cleanPanelLine(line))
+    if (truncated) kept.push(LABELS.truncationNotice)
+
+    preview = {
+      relPath,
+      name,
+      lang,
+      isPlaceholder: false,
+      kindLabel: lang || 'text',
+      message: '',
+      lines: kept,
+      truncated,
+    }
+    previewViewport.reset()
+    return true
   }
 
   const fetchRemote = async () => {
@@ -464,11 +361,13 @@ export function createFileBrowser(options = {}) {
       allEntries = []
       filteredEntries = []
       loadingRemote = false
+      remoteInFlight = false
       if (!stopped && typeof rpc !== 'function') remoteError = LABELS.rpcUnavailable
       return []
     }
     const reqId = ++remoteReqSeq
     loadingRemote = true
+    remoteInFlight = true
     remoteError = ''
     try {
       const res = await rpc('fileReferences/list', { agentId: sessionId, query: filter })
@@ -477,12 +376,12 @@ export function createFileBrowser(options = {}) {
       const mapped = []
       for (const item of rawList) {
         if (!item || typeof item.path !== 'string') continue
-        const safePath = cleanText(toPosix(item.path)).replace(/^\/+/u, '')
+        const safePath = cleanPanelLine(toPosixPath(item.path)).replace(/^\/+/u, '')
         if (!safePath) continue
         const isDir = item.kind === 'directory' || item.kind === 'directory-self'
         mapped.push({
           rawName: safePath,
-          name: cleanText(path.posix.basename(safePath.replace(/\/+$/u, ''))) || safePath,
+          name: cleanPanelLine(path.posix.basename(safePath.replace(/\/+$/u, ''))) || safePath,
           relPath: safePath.replace(/\/+$/u, ''),
           isDir,
         })
@@ -490,13 +389,15 @@ export function createFileBrowser(options = {}) {
       allEntries = mapped
       remoteLoadedOnce = true
       loadingRemote = false
+      remoteInFlight = false
       applyFilter()
       touch()
       return filteredEntries
     } catch (err) {
       if (stopped || reqId !== remoteReqSeq) return []
       loadingRemote = false
-      remoteError = cleanText(err?.message ?? err) || LABELS.remoteListFailed
+      remoteInFlight = false
+      remoteError = cleanPanelLine(err?.message ?? err) || LABELS.remoteListFailed
       allEntries = []
       filteredEntries = []
       touch()
@@ -519,6 +420,7 @@ export function createFileBrowser(options = {}) {
   }
 
   const refresh = () => {
+    if (stopped) return Promise.resolve(filteredEntries)
     if (!isLocal) return fetchRemote()
     const currentName = filteredEntries[cursor]?.name ?? null
     loadLocalDir({ keepName: currentName })
@@ -533,24 +435,23 @@ export function createFileBrowser(options = {}) {
     currentRel = ''
     preview = null
     cursor = 0
-    listScroll = 0
-    previewScroll = 0
-    pendingBottom = false
+    listViewport.reset()
+    previewViewport.reset()
     if (!isLocal) {
       void fetchRemote()
       return
     }
     if (startPath) {
-      const resolved = resolveSafePath(rootDir, startPath)
+      const resolved = resolveSafePanelPath(rootDir, startPath)
       if (resolved && fs.existsSync(resolved.target)) {
         try {
           const st = fs.statSync(resolved.target)
           if (st.isDirectory()) {
             currentRel = resolved.rel
           } else if (st.isFile()) {
-            const dirRel = toPosix(path.dirname(resolved.rel))
+            const dirRel = toPosixPath(path.dirname(resolved.rel))
             currentRel = dirRel === '.' ? '' : dirRel
-            const fileName = cleanText(path.basename(resolved.rel))
+            const fileName = cleanPanelLine(path.basename(resolved.rel))
             loadLocalDir({ keepName: fileName })
             openLocalPreview(resolved.rel)
             return
@@ -574,40 +475,39 @@ export function createFileBrowser(options = {}) {
 
   const moveListCursor = delta => {
     if (filteredEntries.length === 0) return
-    pendingBottom = false
+    listViewport.pendingBottom = false
+    listViewport.requestFollowCursor()
     cursor = Math.max(0, Math.min(filteredEntries.length - 1, cursor + delta))
-    clampListScroll(lastViewportRows)
+    syncListViewport(listViewport.lastViewportRows)
   }
 
   const movePreviewScroll = delta => {
     if (!preview || preview.isPlaceholder) return
-    pendingBottom = false
-    previewScroll += delta
-    clampPreviewScroll(lastViewportRows)
+    previewViewport.scrollContentBy(-delta, preview.lines.length)
   }
 
-  const handleFilterKey = (norm, raw) => {
-    if (norm === '\u001b' || norm === 'Esc' || norm === 'esc' || norm === 'Escape' || norm === 'escape') {
+  const handleFilterKey = (key, rawKey) => {
+    if (key === 'esc') {
       filtering = false
       filter = ''
       cursor = 0
-      listScroll = 0
+      listViewport.reset()
       if (isLocal) applyFilter()
       else void fetchRemote()
       touch()
       return true
     }
-    if (norm === '\r' || norm === '\n' || norm === 'Enter' || norm === 'enter') {
+    if (key === 'enter') {
       filtering = false
       if (!isLocal) void fetchRemote()
       touch()
       return true
     }
-    if (norm === '\u007f' || norm === '\b' || norm === 'Backspace' || norm === 'backspace') {
+    if (key === 'backspace') {
       if (filter.length > 0) {
-        filter = lastGraphemeRemoved(filter)
+        filter = popLastGrapheme(filter)
         cursor = 0
-        listScroll = 0
+        listViewport.reset()
         if (isLocal) applyFilter()
         else {
           applyFilter()
@@ -617,137 +517,121 @@ export function createFileBrowser(options = {}) {
       }
       return true
     }
-    if (norm === '\u001b[A' || norm === 'up' || norm === 'Up') {
+    if (key === 'up') {
       moveListCursor(-1)
       touch()
       return true
     }
-    if (norm === '\u001b[B' || norm === 'down' || norm === 'Down') {
+    if (key === 'down') {
       moveListCursor(1)
       touch()
       return true
     }
-    if (norm === '\u001b[5~' || norm === 'PgUp' || norm === 'pgup') {
-      moveListCursor(-Math.max(1, lastViewportRows - 1))
+    if (key === 'pgup') {
+      moveListCursor(-Math.max(1, listViewport.lastViewportRows - 1))
       touch()
       return true
     }
-    if (norm === '\u001b[6~' || norm === 'PgDn' || norm === 'pgdn') {
-      moveListCursor(Math.max(1, lastViewportRows - 1))
+    if (key === 'pgdn') {
+      moveListCursor(Math.max(1, listViewport.lastViewportRows - 1))
       touch()
       return true
     }
 
-    const candidate = typeof raw === 'string' && raw.length > 0 ? raw : norm
-    if (typeof candidate === 'string' && candidate.length > 0 && !candidate.includes('\x1b')) {
-      const clean = cleanText(candidate)
-      if (clean.length > 0 && clean.charCodeAt(0) >= 0x20 && clean.charCodeAt(0) !== 0x7f) {
-        filter += clean
-        cursor = 0
-        listScroll = 0
-        if (isLocal) applyFilter()
-        else {
-          applyFilter()
-          scheduleRemoteFetch()
-        }
-        touch()
-        return true
+    const clean = extractPrintableFilterInput(key, rawKey)
+    if (clean) {
+      filter += clean
+      cursor = 0
+      listViewport.reset()
+      if (isLocal) applyFilter()
+      else {
+        applyFilter()
+        scheduleRemoteFetch()
       }
+      touch()
+      return true
     }
     return false
   }
 
   const handleKey = (normKey, rawKey) => {
-    const rawStr = typeof rawKey === 'string' ? rawKey : ''
-    const normInput = typeof normKey === 'string' && normKey.length > 0 ? normKey : rawStr
-    const norm = normInput.startsWith('\x1b') ? normalizeKey(normInput) : normInput
-    if (!norm && !rawStr) return false
+    const key = normalizePanelKey(normKey, rawKey)
+    if (!key) return false
 
     if (filtering) {
-      return handleFilterKey(norm, rawStr || norm)
+      return handleFilterKey(key, rawKey)
     }
 
-    // Navigation: down
-    if (norm === 'j' || norm === '\u001b[B' || norm === 'down' || norm === 'Down') {
+    if (key === 'j' || key === 'down') {
       if (preview) movePreviewScroll(1)
       else moveListCursor(1)
       touch()
       return true
     }
-
-    // Navigation: up
-    if (norm === 'k' || norm === '\u001b[A' || norm === 'up' || norm === 'Up') {
+    if (key === 'k' || key === 'up') {
       if (preview) movePreviewScroll(-1)
       else moveListCursor(-1)
       touch()
       return true
     }
-
-    // Navigation: page down
-    if (norm === '\u001b[6~' || norm === 'PgDn' || norm === 'pgdn') {
-      const step = Math.max(1, lastViewportRows - 1)
+    if (key === 'pgdn') {
+      const step = Math.max(1, (preview ? previewViewport : listViewport).lastViewportRows - 1)
       if (preview) movePreviewScroll(step)
       else moveListCursor(step)
       touch()
       return true
     }
-
-    // Navigation: page up
-    if (norm === '\u001b[5~' || norm === 'PgUp' || norm === 'pgup') {
-      const step = Math.max(1, lastViewportRows - 1)
+    if (key === 'pgup') {
+      const step = Math.max(1, (preview ? previewViewport : listViewport).lastViewportRows - 1)
       if (preview) movePreviewScroll(-step)
       else moveListCursor(-step)
       touch()
       return true
     }
-
-    // Navigation: top
-    if (norm === 'g' || norm === '\u001b[H' || norm === 'home' || norm === 'Home') {
-      pendingBottom = false
+    if (key === 'g' || key === 'home') {
       if (preview) {
-        previewScroll = 0
+        previewViewport.reset()
       } else {
         cursor = 0
-        listScroll = 0
+        listViewport.reset()
       }
       touch()
       return true
     }
-
-    // Navigation: bottom
-    if (norm === 'G' || norm === '\u001b[F' || norm === 'end' || norm === 'End') {
+    if (key === 'G' || key === 'end') {
       if (preview) {
-        if (!hasRendered) pendingBottom = true
+        const deferBottom = !previewViewport.hasRendered
         if (!preview.isPlaceholder) {
-          previewScroll = Math.max(0, preview.lines.length - lastViewportRows)
+          previewViewport.setFreeScroll(
+            Math.max(0, preview.lines.length - previewViewport.lastViewportRows),
+            preview.lines.length,
+          )
         }
+        if (deferBottom) previewViewport.pendingBottom = true
       } else if (filteredEntries.length > 0) {
-        if (!hasRendered) pendingBottom = true
+        const deferBottom = !listViewport.hasRendered
         cursor = filteredEntries.length - 1
-        clampListScroll(lastViewportRows)
+        listViewport.requestFollowCursor()
+        syncListViewport(listViewport.lastViewportRows)
+        if (deferBottom) listViewport.pendingBottom = true
       }
       touch()
       return true
     }
-
-    // Start inline filter
-    if (norm === '/' && !preview) {
+    if (key === '/' && !preview) {
       filtering = true
       touch()
       return true
     }
-
-    // Enter / l: drill into dir or open file preview (local); notify read refusal (remote)
-    if (norm === '\r' || norm === '\n' || norm === 'Enter' || norm === 'enter' || norm === 'l') {
+    if (key === 'enter' || key === 'l') {
       const item = selectedItem()
       if (!isLocal) {
         if (item) onNotify?.(LABELS.remoteReadDenied, 'warn')
         return true
       }
-      if (preview) return true
-      if (!item) return true
+      if (preview || !item) return true
       if (item.isDir) {
-        const nextResolved = resolveSafePath(rootDir, item.relPath)
+        const nextResolved = resolveSafePanelPath(rootDir, item.relPath)
         if (!nextResolved) {
           onNotify?.(LABELS.enterBlocked, 'warn')
           return true
@@ -755,8 +639,7 @@ export function createFileBrowser(options = {}) {
         currentRel = nextResolved.rel
         filter = ''
         cursor = 0
-        listScroll = 0
-        pendingBottom = false
+        listViewport.reset()
         loadLocalDir()
         touch()
         return true
@@ -765,13 +648,10 @@ export function createFileBrowser(options = {}) {
       touch()
       return true
     }
-
-    // Backspace / h: exit preview or go up one dir up to rootCwd
-    if (norm === '\u007f' || norm === '\b' || norm === 'Backspace' || norm === 'backspace' || norm === 'h') {
+    if (key === 'backspace' || key === 'h') {
       if (preview) {
         preview = null
-        previewScroll = 0
-        pendingBottom = false
+        previewViewport.reset()
         touch()
         return true
       }
@@ -781,16 +661,13 @@ export function createFileBrowser(options = {}) {
         currentRel = parentPosix === '.' ? '' : parentPosix
         filter = ''
         cursor = 0
-        listScroll = 0
-        pendingBottom = false
+        listViewport.reset()
         loadLocalDir({ keepName: exitedDirName })
         touch()
       }
       return true
     }
-
-    // Insert @mention
-    if (norm === 'i') {
+    if (key === 'i') {
       const target = currentRelTarget()
       if (target) {
         const mention = formatFileMention(target.relPath, target.isDir ? 'directory-self' : 'file', {
@@ -801,22 +678,16 @@ export function createFileBrowser(options = {}) {
       }
       return true
     }
-
-    // Copy relative path
-    if (norm === 'y') {
+    if (key === 'y') {
       const target = currentRelTarget()
       if (target) onCopy?.(target.relPath)
       return true
     }
-
-    // Promote to split
-    if (norm === 's') {
+    if (key === 's') {
       onPromoteSplit?.()
       return true
     }
-
-    // Toggle hidden files
-    if (norm === '.') {
+    if (key === '.') {
       showHidden = !showHidden
       if (isLocal) {
         const keepName = filteredEntries[cursor]?.name ?? null
@@ -825,26 +696,20 @@ export function createFileBrowser(options = {}) {
       touch()
       return true
     }
-
-    // Refresh listing
-    if (norm === 'r') {
+    if (key === 'r') {
       void refresh()
       return true
     }
-
-    // Esc / q: close preview -> close browser
-    if (norm === '\u001b' || norm === 'Esc' || norm === 'esc' || norm === 'Escape' || norm === 'escape' || norm === 'q') {
+    if (key === 'esc' || key === 'q') {
       if (preview) {
         preview = null
-        previewScroll = 0
-        pendingBottom = false
+        previewViewport.reset()
         touch()
         return true
       }
       onClose?.()
       return true
     }
-
     return false
   }
 
@@ -871,81 +736,62 @@ export function createFileBrowser(options = {}) {
   }
 
   const renderLines = (width = 80, palette = null, { height = 24, focused = true } = {}) => {
-    const safeWidth = Math.max(1, Math.floor(Number(width) || 80))
     const safeHeight = Math.max(4, Math.floor(Number(height) || 24))
     const viewportRows = Math.max(1, safeHeight - 3)
-    lastViewportRows = viewportRows
-    hasRendered = true
+    listViewport.setViewportRows(viewportRows)
+    previewViewport.setViewportRows(viewportRows)
 
-    const C = palette && palette.reset ? palette : null
-    const reset = C?.reset ?? ''
-    const headCol = C ? (focused ? (C.heading || C.accent || C.bold || '') : (C.systemMuted || C.dim || '')) : ''
-    const mutedCol = C ? (C.systemMuted || C.dim || '') : ''
-    const dirCol = C ? (C.accent || C.user || C.bold || '') : ''
-    const fileCol = C ? (C.assistantText || C.assistant || '') : ''
-    const selCol = C ? ((C.selectionBg || C.status || '') + (C.selectionFg || '')) : ''
-    const warnCol = C ? (C.warning || C.error || '') : ''
-    const gutterCol = C ? (C.codeGutter || C.systemMuted || C.dim || '') : ''
-    const matchCol = C ? (C.warning || C.accent || C.bold || '') : ''
+    const frame = createPanelFrame(width, palette, { focused })
+    const { safeW, colors, fit, paint } = frame
+    const { C, reset, mutedCol, dirCol, fileCol, warnCol, gutterCol } = colors
 
     const title = getTitle()
     const subtitle = getSubtitle()
-    const lines = []
 
-    // Line 0: Header
     let headerPlain
     if (!isLocal) {
-      headerPlain = safeWidth < 34 ? LABELS.titleRemoteNarrow : title
+      headerPlain = safeW < 34 ? LABELS.titleRemoteNarrow : title
     } else if (preview) {
       const posLabel = preview.isPlaceholder
         ? ''
-        : ` (${Math.min(preview.lines.length, previewScroll + 1)}/${preview.lines.length})`
+        : ` (${Math.min(preview.lines.length, previewViewport.scroll + 1)}/${preview.lines.length})`
       headerPlain = title + posLabel
     } else {
       headerPlain = title + (filteredEntries.length > 0 ? ` (${cursor + 1}/${filteredEntries.length})` : '')
     }
-    const clippedHeader = clipTo(cleanText(headerPlain), safeWidth, { ellipsis: '…' })
-    lines.push(headCol ? headCol + clippedHeader + reset : clippedHeader)
 
-    // Line 1: Filter bar or subtitle / divider
-    if (filtering || filter) {
-      const filterText = '/ ' + cleanText(filter) + (filtering ? '▏' : '') + `  (${filteredEntries.length})`
-      const clippedFilter = clipTo(filterText, safeWidth, { ellipsis: '…' })
-      lines.push(mutedCol ? mutedCol + clippedFilter + reset : clippedFilter)
-    } else {
-      const clippedSub = clipTo(cleanText(subtitle), safeWidth, { ellipsis: '…' })
-      lines.push(mutedCol ? mutedCol + clippedSub + reset : clippedSub)
-    }
+    const headerLines = [
+      frame.header(headerPlain),
+      (filtering || filter)
+        ? frame.filterBar(filter, filtering, filteredEntries.length)
+        : fit(paint(mutedCol, cleanPanelLine(subtitle))),
+    ]
 
-    // Body lines
+    const bodyLines = []
     let activeScroll = 0
+
     if (preview) {
       if (preview.isPlaceholder) {
-        previewScroll = 0
-        pendingBottom = false
-        const msg = clipTo('  ' + cleanText(preview.message), safeWidth, { ellipsis: '…' })
-        lines.push(warnCol ? warnCol + msg + reset : msg)
+        previewViewport.reset()
+        bodyLines.push(fit(paint(warnCol, '  ' + cleanPanelLine(preview.message))))
       } else {
         const total = preview.lines.length
-        if (pendingBottom) {
-          previewScroll = Math.max(0, total - viewportRows)
-          pendingBottom = false
+        if (previewViewport.pendingBottom) {
+          previewViewport.setFreeScroll(Math.max(0, total - viewportRows), total, viewportRows)
         }
-        clampPreviewScroll(viewportRows)
-        activeScroll = previewScroll
+        clampPreviewViewport(viewportRows)
+        activeScroll = previewViewport.scroll
 
-        const codeEnd = Math.min(total, previewScroll + viewportRows)
+        const codeEnd = Math.min(total, activeScroll + viewportRows)
         const numWidth = Math.max(2, String(preview.truncated ? MAX_PREVIEW_LINES : total).length)
         let hlState = null
         const hlEnabled = Boolean(C && C.reset && preview.lang)
-        const renderedSlice = []
 
         for (let i = 0; i < codeEnd; i += 1) {
           const isTruncRow = preview.truncated && i === total - 1
           if (isTruncRow) {
-            if (i >= previewScroll) {
-              const notice = clipTo('  ' + preview.lines[i], safeWidth, { ellipsis: '…' })
-              renderedSlice.push(warnCol ? warnCol + notice + reset : notice)
+            if (i >= activeScroll) {
+              bodyLines.push(fit(paint(warnCol, '  ' + preview.lines[i])))
             }
             continue
           }
@@ -954,24 +800,21 @@ export function createFileBrowser(options = {}) {
             state: hlState,
           })
           hlState = hl.state
-          if (i >= previewScroll) {
+          if (i >= activeScroll) {
             const gutterText = String(i + 1).padStart(numWidth, ' ') + '│ '
             const styledGutter = gutterCol ? gutterCol + gutterText + reset : gutterText
             const fullLine = styledGutter + hl.line + (hlEnabled ? reset : '')
-            renderedSlice.push(clipTo(fullLine, safeWidth, { ellipsis: '…' }))
+            bodyLines.push(clipTo(fullLine, safeW, { ellipsis: '…' }))
           }
         }
-        for (const row of renderedSlice) lines.push(row)
       }
     } else {
-      if (pendingBottom && filteredEntries.length > 0) {
+      if (listViewport.pendingBottom && filteredEntries.length > 0) {
         cursor = filteredEntries.length - 1
-        listScroll = Math.max(0, filteredEntries.length - viewportRows)
-        pendingBottom = false
+        listViewport.setFreeScroll(Math.max(0, filteredEntries.length - viewportRows), filteredEntries.length, viewportRows)
       }
-      if (followCursor) clampListScroll(viewportRows)
-      else clampListViewport(viewportRows)
-      activeScroll = listScroll
+      syncListViewport(viewportRows)
+      activeScroll = listViewport.scroll
 
       if (filteredEntries.length === 0) {
         let emptyText = '  ' + LABELS.emptyDir
@@ -979,42 +822,42 @@ export function createFileBrowser(options = {}) {
         else if (!isLocal && remoteError) emptyText = '  ' + LABELS.remoteLoadFailed + remoteError
         else if (isLocal && localError) emptyText = '  ' + localError
         else if (filter) emptyText = '  ' + LABELS.noMatch
-        const clippedEmpty = clipTo(cleanText(emptyText), safeWidth, { ellipsis: '…' })
-        lines.push(mutedCol ? mutedCol + clippedEmpty + reset : clippedEmpty)
+        bodyLines.push(fit(paint(mutedCol, cleanPanelLine(emptyText))))
       } else {
-        const end = Math.min(filteredEntries.length, listScroll + viewportRows)
+        const end = Math.min(filteredEntries.length, activeScroll + viewportRows)
         const query = filter.trim()
-        for (let i = listScroll; i < end; i += 1) {
+        for (let i = activeScroll; i < end; i += 1) {
           const entry = filteredEntries[i]
           const isSelected = i === cursor
           const marker = isSelected ? (focused ? '▸ ' : '› ') : '  '
           const label = (isLocal ? entry.name : entry.relPath) + (entry.isDir ? '/' : '')
-          const plainRow = clipTo(marker + cleanText(label), safeWidth, { ellipsis: '…' })
-
-          if (isSelected && selCol) {
-            const padded = padTo(plainRow, safeWidth)
-            lines.push(selCol + padded + reset)
-          } else {
-            let styledLabel = clipTo(cleanText(label), Math.max(1, safeWidth - visibleWidth(marker)), { ellipsis: '…' })
-            const baseCol = entry.isDir ? dirCol : fileCol
-            if (baseCol) styledLabel = baseCol + styledLabel + reset
-            if (query && matchCol) {
-              styledLabel = highlightAnsi(styledLabel, query, { highlight: matchCol, reset: reset || '\x1b[0m' })
-            }
-            lines.push(clipTo(marker + styledLabel, safeWidth))
-          }
+          const cleanLabel = cleanPanelLine(label)
+          const styledLabel = paint(
+            entry.isDir ? dirCol : fileCol,
+            clipTo(cleanLabel, Math.max(1, safeW - visibleWidth(marker)), { ellipsis: '…' }),
+          )
+          bodyLines.push(frame.listRow({
+            marker,
+            plainRow: marker + cleanLabel,
+            styledBody: styledLabel,
+            selected: isSelected,
+            query,
+          }))
         }
       }
     }
 
-    // Footer hint line
     const hintPlain = !isLocal
       ? LABELS.hintRemote
       : preview
         ? LABELS.hintPreview
         : LABELS.hintList
-    const clippedHint = clipTo(hintPlain, safeWidth, { ellipsis: '…' })
-    lines.push(mutedCol ? mutedCol + clippedHint + reset : clippedHint)
+    const lines = frame.assemble({
+      headerLines,
+      bodyLines,
+      footerLines: [frame.footer(hintPlain)],
+      height: safeHeight,
+    })
 
     return {
       lines,
@@ -1025,7 +868,8 @@ export function createFileBrowser(options = {}) {
   }
 
   const setRootCwd = nextCwd => {
-    rootDir = path.resolve(String(nextCwd || '.'))
+    currentCwd = nextCwd ? path.resolve(String(nextCwd)) : '.'
+    rootDir = path.resolve(currentCwd || '.')
     filter = ''
     filtering = false
     initLocation('')
@@ -1033,19 +877,39 @@ export function createFileBrowser(options = {}) {
   }
 
   const stop = () => {
+    started = false
     stopped = true
+    remoteInFlight = false
+    remoteReqSeq += 1
     clearRemoteDebounce()
   }
 
   const start = () => {
+    if (started && !stopped) return
     const wasStopped = stopped
     stopped = false
-    if (!isLocal && (wasStopped || !remoteLoadedOnce)) {
+    started = true
+    if (!isLocal && (wasStopped || !remoteLoadedOnce) && !remoteInFlight) {
       void fetchRemote()
     }
   }
 
-  return {
+  const scrollBy = delta => {
+    if (preview) {
+      if (preview.isPlaceholder) return 0
+      return previewViewport.scrollContentBy(delta, preview.lines.length)
+    }
+    return listViewport.scrollListBy(delta, filteredEntries.length)
+  }
+
+  pane = {
+    kind: 'files',
+    id: paneId,
+    sessionId: null,
+    acceptsPrompt: false,
+    state: null,
+    extra,
+    get cwd() { return currentCwd },
     get rootCwd() { return rootDir },
     get currentRel() { return currentRel },
     get isLocal() { return Boolean(isLocal) },
@@ -1057,20 +921,18 @@ export function createFileBrowser(options = {}) {
     get selected() { return selectedItem() },
     get cursor() { return cursor },
     get scroll() {
-      return preview ? previewScroll : listScroll
+      return preview ? previewViewport.scroll : listViewport.scroll
     },
     set scroll(value) {
       const n = Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0
-      pendingBottom = false
       if (preview) {
-        previewScroll = n
-        clampPreviewScroll(lastViewportRows)
+        if (preview.isPlaceholder) {
+          previewViewport.reset()
+          return
+        }
+        previewViewport.setFreeScroll(n, preview.lines.length)
       } else {
-        // A wheel scroll moves the viewport, not the cursor: bound the offset and
-        // leave the cursor where it was.
-        followCursor = false
-        listScroll = n
-        clampListViewport(lastViewportRows)
+        listViewport.setFreeScroll(n, filteredEntries.length)
       }
     },
     get title() { return getTitle() },
@@ -1081,7 +943,11 @@ export function createFileBrowser(options = {}) {
     renderLines,
     refresh,
     setRootCwd,
+    setCwd: setRootCwd,
+    scrollBy,
     start,
     stop,
   }
+
+  return pane
 }

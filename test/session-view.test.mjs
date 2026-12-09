@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openSession } from '../src/ui/session-view.mjs'
@@ -1720,6 +1721,24 @@ test('openSession supports /files fullscreen, dir navigation, i mention insertio
       await flush()
       assert.ok(stripAnsi(stream.text).includes('Git'))
       input.emit('data', '\u0002x')
+      await flush()
+
+      // /git fullscreen: / filters, i inserts @path into composer
+      execFileSync('git', ['init'], { cwd: repoDir, windowsHide: true, stdio: 'ignore' })
+      writeFileSync(join(repoDir, 'git-added.txt'), 'untracked\n', 'utf8')
+      stream.clear()
+      input.emit('data', '/git\r')
+      for (let attempt = 0; attempt < 30 && !stripAnsi(stream.text).includes('git-added.txt'); attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      assert.ok(stripAnsi(stream.text).includes('git-added.txt'))
+      input.emit('data', '/git-added\r')
+      await flush()
+      stream.clear()
+      input.emit('data', 'i')
+      await flush()
+      assert.ok(stripAnsi(stream.text).includes('@git-added.txt'))
+      input.emit('data', '\u0015')
       await flush()
 
       input.emit('data', '\u0004')

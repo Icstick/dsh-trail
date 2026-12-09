@@ -2,6 +2,7 @@
 // position; it knows nothing about layout, keys or the screen.
 import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
+import { cleanInline } from '../render/text-utils.mjs'
 import { clipFlat } from './width.mjs'
 
 // Pane status notes.
@@ -15,6 +16,7 @@ const LABELS = Object.freeze({
 })
 
 const isFiniteNumber = value => typeof value === 'number' && Number.isFinite(value)
+let nextSessionPaneSeq = 0
 const PROJECTIONS_THROTTLE_MS = 1500
 const REFRESH_PROJECTION_EVENTS = new Set([
   'step/end',
@@ -45,6 +47,7 @@ const initialExtra = () => ({
  * @param options.onUpdate   called whenever this pane changed something visible
  */
 export function createPane({
+  id = null,
   sessionId,
   follow,
   rpc,
@@ -59,6 +62,8 @@ export function createPane({
   // Injected so tests can run the reconnect loop without real timers.
   const sleep = wait ?? abortableSleep
   const clock = typeof now === 'function' ? now : () => Date.now()
+  const paneId = id ? String(id) : `session-${++nextSessionPaneSeq}`
+  let started = false
   let turnStartEventTime = null
   let projectionsEpoch = 0
   let lastProjectionsAt = null
@@ -253,36 +258,48 @@ export function createPane({
    * restart costs a status note instead of a restart of the whole client.
    */
   const start = () => {
+    // Re-entrant: if a loop is already live on a non-aborted controller, keep it.
+    // If stop() previously aborted the controller, allocate a fresh one on restart.
+    if (started && !pane.controller.signal.aborted) return
+    if (pane.controller.signal.aborted) {
+      pane.controller = new AbortController()
+    }
+    started = true
     // Hold this attempt's controller: retarget() installs a fresh one, and the
     // old loop has to stop on its own signal instead of adopting the new pane's.
     const controller = pane.controller
     void (async () => {
       let backoff = 250
-      while (!controller.signal.aborted) {
-        try {
-          for await (const frame of follow({
-            sessionId: pane.sessionId,
-            maxMessages: 200,
-            throughSeq: pane.state.cursor >= 0 ? pane.state.cursor : null,
-            signal: controller.signal,
-          })) {
-            ingest(frame)
-            backoff = 250
+      try {
+        while (!controller.signal.aborted) {
+          try {
+            for await (const frame of follow({
+              sessionId: pane.sessionId,
+              maxMessages: 200,
+              throughSeq: pane.state.cursor >= 0 ? pane.state.cursor : null,
+              signal: controller.signal,
+            })) {
+              ingest(frame)
+              backoff = 250
+            }
+          } catch (error) {
+            if (controller.signal.aborted || error?.name === 'AbortError') break
           }
-        } catch (error) {
-          if (controller.signal.aborted || error?.name === 'AbortError') break
+          if (controller.signal.aborted) break
+          pane.extra.connected = false
+          pane.extra.note = LABELS.reconnecting
+          touch()
+          await sleep(backoff, controller.signal)
+          backoff = Math.min(backoff * 2, 10_000)
         }
-        if (controller.signal.aborted) break
-        pane.extra.connected = false
-        pane.extra.note = LABELS.reconnecting
-        touch()
-        await sleep(backoff, controller.signal)
-        backoff = Math.min(backoff * 2, 10_000)
+      } finally {
+        if (pane.controller === controller) started = false
       }
     })()
   }
 
   const stop = () => {
+    started = false
     projectionsEpoch += 1
     clearProjectionsTimer()
     try { pane.controller.abort() } catch {}
@@ -304,19 +321,43 @@ export function createPane({
     touch()
   }
 
+  const setScroll = value => {
+    const n = Number(value)
+    pane.scroll = Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0
+    if (pane.scroll === 0) {
+      const trimmed = pane.state.trimIfNeeded?.({ scroll: 0, ...trimOptions() })
+      if (trimmed?.length > 0) onTrim?.(trimmed, pane)
+    }
+    return pane.scroll
+  }
+
+  const scrollBy = (delta, { max = Infinity } = {}) => {
+    const step = Math.trunc(Number(delta) || 0)
+    if (step === 0) return pane.scroll
+    const ceiling = Number.isFinite(max) ? Math.max(0, Math.trunc(max)) : Infinity
+    const next = Math.min(ceiling, Math.max(0, pane.scroll + step))
+    setScroll(next)
+    if (step > 0 && Number.isFinite(ceiling) && next >= ceiling && pane.state.hasMore) {
+      void loadOlder()
+    }
+    return pane.scroll
+  }
+
   return {
     kind: 'session',
+    id: paneId,
+    acceptsPrompt: true,
+    get title() {
+      const raw = pane.state?.projections?.values?.title ?? pane.state?.projections?.title ?? pane.state?.header?.title
+      const text = typeof raw === 'string' ? raw : (raw?.title ?? raw?.text ?? '')
+      return cleanInline(text, '')
+    },
     get sessionId() { return pane.sessionId },
     get state() { return pane.state },
     get extra() { return pane.extra },
     get scroll() { return pane.scroll },
-    set scroll(value) {
-      pane.scroll = value
-      if (pane.scroll === 0) {
-        const trimmed = pane.state.trimIfNeeded?.({ scroll: 0, ...trimOptions() })
-        if (trimmed?.length > 0) onTrim?.(trimmed, pane)
-      }
-    },
+    set scroll(value) { setScroll(value) },
+    scrollBy,
     start, stop, retarget, ingest, loadOlder, refreshQueue, refreshProjections,
   }
 }

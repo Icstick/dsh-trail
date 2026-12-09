@@ -1,12 +1,24 @@
 // Read-only Git status, commit log, and diff preview panel.
 // Strictly read-only: only executes read-only git subcommands via execFile
-// (no shell interpolation) and sanitizes all untrusted output before rendering.
-import fs from 'node:fs'
-import path from 'node:path'
+// (no shell interpolation), guards untracked previews via panel-base,
+// and implements the shared non-session Pane seam directly.
 import { execFile } from 'node:child_process'
-import { stripTerminalControls } from '../render/sanitize.mjs'
 import { renderDiffBlock } from './diff.mjs'
-import { clipFlat, clipTo, padTo, visibleWidth } from './width.mjs'
+import { formatFileMention } from './file-reference.mjs'
+import { clipFlat, visibleWidth } from './width.mjs'
+import {
+  MAX_PANEL_FILE_BYTES,
+  MAX_PANEL_PREVIEW_LINES,
+  cleanPanelLine,
+  cleanPanelMultiline,
+  resolveSafePanelPath,
+  readSafeTextFile,
+  normalizePanelKey,
+  popLastGrapheme,
+  extractPrintableFilterInput,
+  createScrollViewport,
+  createPanelFrame,
+} from './panel-base.mjs'
 
 // Titles, section labels and hints for the read-only Git status, log and diff panel.
 const LABELS = Object.freeze({
@@ -26,6 +38,8 @@ const LABELS = Object.freeze({
   commitDetailFailed: '获取提交详情失败',
   badHash: '无效提交哈希',
   copied: v => '已复制: ' + v,
+  copyTooLong: '复制失败：内容超出剪贴板上限',
+  copyUnavailable: '复制失败：剪贴板不可用',
   remoteOnlyLocal: 'Git 面板仅支持本机回环工作区',
   remoteHint: '远端工作区不会执行本地 git 命令 · Esc/q 关闭',
   tabStatus: '状态',
@@ -40,35 +54,25 @@ const LABELS = Object.freeze({
   cleanWorkspace: '工作区干净（无变更）',
   loadingCommits: '正在读取提交记录…',
   noCommits: '暂无提交记录',
-  hintDiff: 'j/k 滚动 · PgUp/PgDn 翻页 · Backspace/h 返回 · y 复制 · q 关闭',
-  hintList: 'Tab 切页 · j/k 移动 · Enter Diff · y 复制 · r 刷新 · s 分屏 · q 关闭',
+  noMatch: '无匹配项（Esc 清除筛选）',
+  hintDiff: 'j/k 滚动 · PgUp/PgDn 翻页 · Backspace/h 返回 · i 插入@ · y 复制 · q 关闭',
+  hintList: 'Tab 切页 · j/k 移动 · Enter Diff · / 筛选 · i 插入@ · y 复制 · r 刷新 · s 分屏',
 })
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'show'])
 const GIT_TIMEOUT_MS = 3000
 const GIT_MAX_BUFFER = 2 * 1024 * 1024
-const MAX_DIFF_LINES = 2000
-const MAX_UNTRACKED_BYTES = 512 * 1024
+const MAX_DIFF_LINES = MAX_PANEL_PREVIEW_LINES
+const MAX_UNTRACKED_BYTES = MAX_PANEL_FILE_BYTES
 const COMMIT_HASH_RE = /^[0-9a-fA-F]{4,64}$/u
 
-const cleanLine = value => stripTerminalControls(value ?? '', { preserveNewlines: false })
-const cleanMultiline = value => stripTerminalControls(value ?? '', { preserveNewlines: true })
-
-// Windows paths are case-insensitive: fold case so C:\Repo and c:\repo agree.
-const foldPathCase = value => (process.platform === 'win32' ? value.toLowerCase() : value)
-
-/** True when `candidate` resolves to `root` itself or to something below it. */
-function isPathInside(root, candidate) {
-  const base = foldPathCase(path.resolve(root))
-  const other = foldPathCase(path.resolve(candidate))
-  return other === base || other.startsWith(base + path.sep)
-}
+let nextGitPaneSeq = 0
 
 /** Decode C-style git quoted paths (e.g. `"a\\tb"` or octal UTF-8 escapes) before sanitizing. */
 function decodeGitPath(raw) {
   const str = String(raw ?? '')
   if (!(str.length >= 2 && str.startsWith('"') && str.endsWith('"'))) {
-    return cleanLine(str)
+    return cleanPanelLine(str)
   }
   const inner = str.slice(1, -1)
   const bytes = []
@@ -95,7 +99,7 @@ function decodeGitPath(raw) {
     }
     i += 1
   }
-  return cleanLine(Buffer.from(bytes).toString('utf8'))
+  return cleanPanelLine(Buffer.from(bytes).toString('utf8'))
 }
 
 function defaultRunGit(args, { cwd = '.' } = {}) {
@@ -148,15 +152,15 @@ export function parsePorcelainV2(stdout) {
   for (const line of lines) {
     if (!line) continue
     if (line.startsWith('# branch.oid ')) {
-      branch.oid = cleanLine(line.slice('# branch.oid '.length).trim())
+      branch.oid = cleanPanelLine(line.slice('# branch.oid '.length).trim())
       continue
     }
     if (line.startsWith('# branch.head ')) {
-      branch.head = cleanLine(line.slice('# branch.head '.length).trim())
+      branch.head = cleanPanelLine(line.slice('# branch.head '.length).trim())
       continue
     }
     if (line.startsWith('# branch.upstream ')) {
-      branch.upstream = cleanLine(line.slice('# branch.upstream '.length).trim())
+      branch.upstream = cleanPanelLine(line.slice('# branch.upstream '.length).trim())
       continue
     }
     if (line.startsWith('# branch.ab ')) {
@@ -221,7 +225,7 @@ export function parsePorcelainV2(stdout) {
       const x = m[1]
       const y = m[2]
       const xy = x + y
-      const score = cleanLine(m[3])
+      const score = cleanPanelLine(m[3])
       const pathPart = m[4]
       const tabIdx = pathPart.indexOf('\t')
       const newPath = decodeGitPath(tabIdx >= 0 ? pathPart.slice(0, tabIdx) : pathPart)
@@ -285,11 +289,11 @@ export function parseGitLog(stdout) {
     if (!line) continue
     const parts = line.split('\x1f')
     if (parts.length < 2) continue
-    const hash = cleanLine(parts[0]).trim()
+    const hash = cleanPanelLine(parts[0]).trim()
     if (!hash) continue
-    const relTime = cleanLine(parts[1] ?? '').trim()
-    const author = cleanLine(parts[2] ?? '').trim()
-    const subject = cleanLine(parts.slice(3).join(' ')).trim()
+    const relTime = cleanPanelLine(parts[1] ?? '').trim()
+    const author = cleanPanelLine(parts[2] ?? '').trim()
+    const subject = cleanPanelLine(parts.slice(3).join(' ')).trim()
     commits.push({ hash, relTime, author, subject })
   }
   return commits
@@ -297,7 +301,7 @@ export function parseGitLog(stdout) {
 
 function formatErrorMessage(err) {
   const detail = String(err?.stderr || err?.message || err || '')
-  return cleanLine(detail).replace(/\s+/gu, ' ').trim()
+  return cleanPanelLine(detail).replace(/\s+/gu, ' ').trim()
 }
 
 function isNotGitRepoError(err) {
@@ -310,44 +314,6 @@ function isEmptyHistoryError(err) {
   return msg.includes('does not have any commits yet')
 }
 
-function normalizeActionKey(normKey, rawKey) {
-  const key = (typeof normKey === 'string' && normKey.length > 0)
-    ? normKey
-    : (typeof rawKey === 'string' ? rawKey : '')
-  if (!key) return ''
-  switch (key) {
-    case '\t':
-    case 'Tab':
-      return 'tab'
-    case '\r':
-    case '\n':
-    case 'Enter':
-      return 'enter'
-    case '\u007f':
-    case '\b':
-    case 'Backspace':
-      return 'backspace'
-    case '\u001b':
-    case 'Esc':
-    case 'Escape':
-      return 'esc'
-    case '\u001b[B':
-    case 'Down':
-      return 'down'
-    case '\u001b[A':
-    case 'Up':
-      return 'up'
-    case '\u001b[5~':
-    case 'PgUp':
-      return 'pgup'
-    case '\u001b[6~':
-    case 'PgDn':
-      return 'pgdn'
-    default:
-      return key
-  }
-}
-
 function capDiffLines(lines) {
   if (lines.length <= MAX_DIFF_LINES) {
     return { rawLines: lines, truncated: false }
@@ -356,13 +322,16 @@ function capDiffLines(lines) {
 }
 
 /**
- * Create a read-only Git panel controller + renderer.
+ * Create a read-only Git panel controller + renderer conforming to the shared
+ * non-session Pane seam.
  */
 export function createGitPanel(options = {}) {
+  const paneId = String(options?.id ?? `git-${++nextGitPaneSeq}`)
   let cwd = String(options?.cwd ?? '.')
   const isLocal = options?.isLocal !== false
   const injectedRunGit = typeof options?.runGit === 'function' ? options.runGit : defaultRunGit
   const onUpdate = typeof options?.onUpdate === 'function' ? options.onUpdate : () => {}
+  const onInsertMention = typeof options?.onInsertMention === 'function' ? options.onInsertMention : null
   const onCopy = typeof options?.onCopy === 'function' ? options.onCopy : null
   const onPromoteSplit = typeof options?.onPromoteSplit === 'function' ? options.onPromoteSplit : null
   const onClose = typeof options?.onClose === 'function' ? options.onClose : null
@@ -380,13 +349,31 @@ export function createGitPanel(options = {}) {
   let commits = []
   let statusCursor = 0
   let commitsCursor = 0
-  let listScroll = 0
+  let filter = ''
+  let filtering = false
   let diff = null
-  let diffScroll = 0
-  let lastBodyHeight = 16
-  let disposed = false
+  let started = false
+  let stopped = false
   let refreshEpoch = 0
   let diffEpoch = 0
+  let pane = null
+
+  const listViewport = createScrollViewport(16)
+  const diffViewport = createScrollViewport(16)
+  const extra = { connected: true, running: false, note: '' }
+
+  const notifyUpdate = () => {
+    if (stopped || !pane) return
+    onUpdate(pane)
+  }
+
+  const emitNotice = (msg, level = 'info') => {
+    if (stopped) return
+    const text = String(msg ?? '')
+    extra.note = text
+    onNotify?.(text, level)
+    notifyUpdate()
+  }
 
   const execGit = async args => {
     if (!isLocal) {
@@ -399,12 +386,60 @@ export function createGitPanel(options = {}) {
     return typeof res === 'string' ? res : String(res?.stdout ?? '')
   }
 
-  const statusEntries = () => [...staged, ...unstaged, ...untracked]
+  const matchStatusEntry = (entry, q) => {
+    if (!q) return true
+    if (entry.path.toLowerCase().includes(q)) return true
+    return Boolean(entry.origPath && entry.origPath.toLowerCase().includes(q))
+  }
+
+  const filteredStatusGroups = () => {
+    const q = filter.trim().toLowerCase()
+    if (!q) {
+      return {
+        staged,
+        unstaged,
+        untracked,
+        all: [...staged, ...unstaged, ...untracked],
+      }
+    }
+    const fStaged = staged.filter(e => matchStatusEntry(e, q))
+    const fUnstaged = unstaged.filter(e => matchStatusEntry(e, q))
+    const fUntracked = untracked.filter(e => matchStatusEntry(e, q))
+    return {
+      staged: fStaged,
+      unstaged: fUnstaged,
+      untracked: fUntracked,
+      all: [...fStaged, ...fUnstaged, ...fUntracked],
+    }
+  }
+
+  const statusEntries = () => filteredStatusGroups().all
+
+  const filteredCommits = () => {
+    const q = filter.trim().toLowerCase()
+    if (!q) return commits
+    return commits.filter(c =>
+      String(c.hash ?? '').toLowerCase().includes(q)
+      || String(c.subject ?? '').toLowerCase().includes(q)
+      || String(c.author ?? '').toLowerCase().includes(q)
+    )
+  }
+
+  const totalListRows = () => {
+    if (tab === 'commits') return filteredCommits().length
+    const groups = filteredStatusGroups()
+    return groups.all.length
+      + (groups.staged.length > 0 ? 1 : 0)
+      + (groups.unstaged.length > 0 ? 1 : 0)
+      + (groups.untracked.length > 0 ? 1 : 0)
+  }
+
+  const totalDiffRows = () => (diff?.rawLines?.length ? diff.rawLines.length + (diff.truncated ? 1 : 0) : 0)
 
   const clampCursors = () => {
     const statusLen = statusEntries().length
     statusCursor = statusLen === 0 ? 0 : Math.max(0, Math.min(statusLen - 1, statusCursor))
-    const commitsLen = commits.length
+    const commitsLen = filteredCommits().length
     commitsCursor = commitsLen === 0 ? 0 : Math.max(0, Math.min(commitsLen - 1, commitsCursor))
   }
 
@@ -424,21 +459,22 @@ export function createGitPanel(options = {}) {
   }
 
   const currentSubtitle = () => {
-    if (!isLocal) return cleanLine(cwd)
-    if (notGitRepo) return cleanLine(cwd)
+    if (!isLocal) return cleanPanelLine(cwd)
+    if (notGitRepo) return cleanPanelLine(cwd)
     if (mode === 'diff' && diff) {
       return `Diff · ${diff.title}`
     }
     if (tab === 'commits') {
-      return LABELS.commitsSummary(commits.length)
+      return LABELS.commitsSummary(filteredCommits().length)
     }
-    return LABELS.statusSummary(staged.length, unstaged.length, untracked.length)
+    const groups = filteredStatusGroups()
+    return LABELS.statusSummary(groups.staged.length, groups.unstaged.length, groups.untracked.length)
   }
 
   const refresh = async () => {
-    if (disposed) return
+    if (stopped) return
     if (!isLocal) {
-      onUpdate()
+      notifyUpdate()
       return
     }
     const myEpoch = ++refreshEpoch
@@ -447,7 +483,7 @@ export function createGitPanel(options = {}) {
       execGit(['status', '--porcelain=v2', '--branch']),
       execGit(['log', '-n', '20', '--pretty=format:%h%x1f%cr%x1f%an%x1f%s']),
     ])
-    if (disposed || myEpoch !== refreshEpoch) return
+    if (stopped || myEpoch !== refreshEpoch) return
 
     loading = false
     if (statusRes.status === 'rejected') {
@@ -459,7 +495,7 @@ export function createGitPanel(options = {}) {
       untracked = []
       commits = []
       clampCursors()
-      onUpdate()
+      notifyUpdate()
       return
     }
 
@@ -479,87 +515,35 @@ export function createGitPanel(options = {}) {
       commits = []
     }
     clampCursors()
-    onUpdate()
+    notifyUpdate()
   }
 
   const loadUntrackedDiff = entry => {
-    const safePath = cleanLine(entry.path)
-    const root = path.resolve(cwd)
-    const target = path.resolve(root, entry.path)
-    const outOfBounds = () => ({
+    const safePath = cleanPanelLine(entry.path)
+    const makeDiffError = errMsg => ({
       title: safePath,
       sourceType: 'untracked',
       copyValue: safePath,
       rawLines: [],
       truncated: false,
-      error: LABELS.pathOutside,
+      error: errMsg,
     })
-    if (!isPathInside(root, target)) return outOfBounds()
-    // The lexical check above cannot see through symlinks: an entry that looks inside the
-    // repository may resolve outside it. Re-check the real paths. If resolution fails
-    // (ENOENT and friends) fall through to statSync below, which reports the same error.
-    try {
-      if (!isPathInside(fs.realpathSync(root), fs.realpathSync(target))) return outOfBounds()
-    } catch {
-      /* unresolvable path: handled by the statSync error branch below */
-    }
-    let stat
-    try {
-      stat = fs.statSync(target)
-    } catch (err) {
-      return {
-        title: safePath,
-        sourceType: 'untracked',
-        copyValue: safePath,
-        rawLines: [],
-        truncated: false,
-        error: formatErrorMessage(err) || LABELS.readFileFailed,
+
+    const resolved = resolveSafePanelPath(cwd, entry.path)
+    if (!resolved) return makeDiffError(LABELS.pathOutside)
+
+    const fileRes = readSafeTextFile(resolved.target, { maxBytes: MAX_UNTRACKED_BYTES })
+    if (!fileRes.ok) {
+      if (fileRes.reason === 'not-file') return makeDiffError(LABELS.notRegularFile)
+      if (fileRes.reason === 'too-large') return makeDiffError(LABELS.fileTooLarge)
+      if (fileRes.reason === 'binary') return makeDiffError(LABELS.binaryFile)
+      if (fileRes.reason === 'stat-error') {
+        return makeDiffError(formatErrorMessage(fileRes.error) || LABELS.readFileFailed)
       }
+      return makeDiffError(formatErrorMessage(fileRes.error) || LABELS.readFileError)
     }
-    if (!stat.isFile()) {
-      return {
-        title: safePath,
-        sourceType: 'untracked',
-        copyValue: safePath,
-        rawLines: [],
-        truncated: false,
-        error: LABELS.notRegularFile,
-      }
-    }
-    if (stat.size > MAX_UNTRACKED_BYTES) {
-      return {
-        title: safePath,
-        sourceType: 'untracked',
-        copyValue: safePath,
-        rawLines: [],
-        truncated: false,
-        error: LABELS.fileTooLarge,
-      }
-    }
-    let buf
-    try {
-      buf = fs.readFileSync(target)
-    } catch (err) {
-      return {
-        title: safePath,
-        sourceType: 'untracked',
-        copyValue: safePath,
-        rawLines: [],
-        truncated: false,
-        error: formatErrorMessage(err) || LABELS.readFileError,
-      }
-    }
-    if (buf.includes(0)) {
-      return {
-        title: safePath,
-        sourceType: 'untracked',
-        copyValue: safePath,
-        rawLines: [],
-        truncated: false,
-        error: LABELS.binaryFile,
-      }
-    }
-    const cleanText = cleanMultiline(buf.toString('utf8')).replace(/\r\n?/gu, '\n')
+
+    const cleanText = cleanPanelMultiline(fileRes.text).replace(/\r\n?/gu, '\n')
     const rawFileLines = cleanText.length === 0 ? [] : cleanText.split('\n')
     if (rawFileLines.length > 0 && rawFileLines[rawFileLines.length - 1] === '') {
       rawFileLines.pop()
@@ -584,9 +568,9 @@ export function createGitPanel(options = {}) {
   }
 
   const openDiff = async () => {
-    if (disposed || !isLocal || notGitRepo) return
+    if (stopped || !isLocal || notGitRepo) return
     const myEpoch = ++diffEpoch
-    diffScroll = 0
+    diffViewport.reset()
 
     if (tab === 'status') {
       const entry = statusEntries()[statusCursor]
@@ -594,10 +578,10 @@ export function createGitPanel(options = {}) {
       mode = 'diff'
       if (entry.section === 'untracked') {
         diff = loadUntrackedDiff(entry)
-        onUpdate()
+        notifyUpdate()
         return
       }
-      const safePath = cleanLine(entry.path)
+      const safePath = cleanPanelLine(entry.path)
       diff = {
         title: safePath,
         sourceType: entry.section,
@@ -607,14 +591,14 @@ export function createGitPanel(options = {}) {
         error: '',
         loading: true,
       }
-      onUpdate()
+      notifyUpdate()
       try {
         const args = entry.section === 'staged'
           ? ['diff', '--cached', '--', entry.path]
           : ['diff', '--', entry.path]
         const out = await execGit(args)
-        if (disposed || myEpoch !== diffEpoch) return
-        const normalized = cleanMultiline(out).replace(/\r\n?/gu, '\n')
+        if (stopped || myEpoch !== diffEpoch) return
+        const normalized = cleanPanelMultiline(out).replace(/\r\n?/gu, '\n')
         const lines = normalized.length === 0 ? [] : normalized.split('\n')
         if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
         const capped = capDiffLines(lines)
@@ -627,7 +611,7 @@ export function createGitPanel(options = {}) {
           error: '',
         }
       } catch (err) {
-        if (disposed || myEpoch !== diffEpoch) return
+        if (stopped || myEpoch !== diffEpoch) return
         diff = {
           title: safePath,
           sourceType: entry.section,
@@ -637,23 +621,23 @@ export function createGitPanel(options = {}) {
           error: formatErrorMessage(err) || LABELS.diffFailed,
         }
       }
-      onUpdate()
+      notifyUpdate()
       return
     }
 
-    const commit = commits[commitsCursor]
+    const commit = filteredCommits()[commitsCursor]
     if (!commit) return
     if (!COMMIT_HASH_RE.test(commit.hash)) {
       diff = {
-        title: cleanLine(commit.hash),
+        title: cleanPanelLine(commit.hash),
         sourceType: 'commit',
-        copyValue: cleanLine(commit.hash),
+        copyValue: cleanPanelLine(commit.hash),
         rawLines: [],
         truncated: false,
         error: LABELS.badHash,
       }
       mode = 'diff'
-      onUpdate()
+      notifyUpdate()
       return
     }
 
@@ -667,11 +651,11 @@ export function createGitPanel(options = {}) {
       error: '',
       loading: true,
     }
-    onUpdate()
+    notifyUpdate()
     try {
       const out = await execGit(['show', '--stat', '--patch', commit.hash])
-      if (disposed || myEpoch !== diffEpoch) return
-      const normalized = cleanMultiline(out).replace(/\r\n?/gu, '\n')
+      if (stopped || myEpoch !== diffEpoch) return
+      const normalized = cleanPanelMultiline(out).replace(/\r\n?/gu, '\n')
       const lines = normalized.length === 0 ? [] : normalized.split('\n')
       if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
       const capped = capDiffLines(lines)
@@ -684,7 +668,7 @@ export function createGitPanel(options = {}) {
         error: '',
       }
     } catch (err) {
-      if (disposed || myEpoch !== diffEpoch) return
+      if (stopped || myEpoch !== diffEpoch) return
       diff = {
         title: `${commit.hash} ${commit.subject}`.trim(),
         sourceType: 'commit',
@@ -694,7 +678,7 @@ export function createGitPanel(options = {}) {
         error: formatErrorMessage(err) || LABELS.commitDetailFailed,
       }
     }
-    onUpdate()
+    notifyUpdate()
   }
 
   const leaveDiff = () => {
@@ -702,48 +686,48 @@ export function createGitPanel(options = {}) {
     diffEpoch += 1
     mode = 'list'
     diff = null
-    diffScroll = 0
-    onUpdate()
+    diffViewport.reset()
+    notifyUpdate()
     return true
   }
 
   const moveSelection = delta => {
     const step = Math.trunc(Number(delta) || 0)
     if (mode === 'diff') {
-      const total = diff?.rawLines?.length ? diff.rawLines.length + (diff.truncated ? 1 : 0) : 0
-      const maxScroll = Math.max(0, total - lastBodyHeight)
-      diffScroll = Math.max(0, Math.min(maxScroll, diffScroll + step))
-      onUpdate()
+      diffViewport.scrollContentBy(-step, totalDiffRows())
+      notifyUpdate()
       return
     }
+    listViewport.requestFollowCursor()
     if (tab === 'status') {
       const len = statusEntries().length
       if (len === 0) return
       statusCursor = Math.max(0, Math.min(len - 1, statusCursor + step))
     } else {
-      const len = commits.length
+      const len = filteredCommits().length
       if (len === 0) return
       commitsCursor = Math.max(0, Math.min(len - 1, commitsCursor + step))
     }
-    onUpdate()
+    notifyUpdate()
   }
 
   const jumpEdge = toBottom => {
     if (mode === 'diff') {
-      const total = diff?.rawLines?.length ? diff.rawLines.length + (diff.truncated ? 1 : 0) : 0
-      const maxScroll = Math.max(0, total - lastBodyHeight)
-      diffScroll = toBottom ? maxScroll : 0
-      onUpdate()
+      const total = totalDiffRows()
+      const maxScroll = Math.max(0, total - diffViewport.lastViewportRows)
+      diffViewport.setFreeScroll(toBottom ? maxScroll : 0, total)
+      notifyUpdate()
       return
     }
+    listViewport.requestFollowCursor()
     if (tab === 'status') {
       const len = statusEntries().length
       statusCursor = toBottom ? Math.max(0, len - 1) : 0
     } else {
-      const len = commits.length
+      const len = filteredCommits().length
       commitsCursor = toBottom ? Math.max(0, len - 1) : 0
     }
-    onUpdate()
+    notifyUpdate()
   }
 
   const copySelected = () => {
@@ -753,17 +737,98 @@ export function createGitPanel(options = {}) {
     } else if (tab === 'status') {
       value = statusEntries()[statusCursor]?.path ?? ''
     } else {
-      value = commits[commitsCursor]?.hash ?? ''
+      value = filteredCommits()[commitsCursor]?.hash ?? ''
     }
     if (!value) return false
-    onCopy?.(value)
-    onNotify?.(LABELS.copied(value), 'info')
+    const copyRes = onCopy?.(value)
+    if (copyRes && copyRes.ok === false) {
+      const msg = copyRes.reason === 'too-long'
+        ? LABELS.copyTooLong
+        : LABELS.copyUnavailable
+      emitNotice(msg, 'warn')
+      return true
+    }
+    emitNotice(LABELS.copied(value), 'info')
     return true
   }
 
+  const insertSelectedMention = () => {
+    let targetPath = ''
+    if (mode === 'diff' && diff && diff.sourceType !== 'commit' && diff.copyValue) {
+      targetPath = diff.copyValue
+    } else if (tab === 'status') {
+      targetPath = statusEntries()[statusCursor]?.path ?? ''
+    }
+    if (!targetPath) return false
+    const mention = formatFileMention(targetPath, 'file', { osSep: '/', trailingSpace: true })
+    if (!mention) return false
+    onInsertMention?.(mention, targetPath)
+    return true
+  }
+
+  const handleFilterKey = (key, rawKey) => {
+    if (key === 'esc') {
+      filtering = false
+      filter = ''
+      statusCursor = 0
+      commitsCursor = 0
+      listViewport.reset()
+      clampCursors()
+      notifyUpdate()
+      return true
+    }
+    if (key === 'enter') {
+      filtering = false
+      notifyUpdate()
+      return true
+    }
+    if (key === 'backspace') {
+      if (filter.length > 0) {
+        filter = popLastGrapheme(filter)
+        statusCursor = 0
+        commitsCursor = 0
+        listViewport.reset()
+        clampCursors()
+        notifyUpdate()
+      }
+      return true
+    }
+    if (key === 'up') {
+      moveSelection(-1)
+      return true
+    }
+    if (key === 'down') {
+      moveSelection(1)
+      return true
+    }
+    if (key === 'pgup') {
+      moveSelection(-Math.max(1, listViewport.lastViewportRows - 1))
+      return true
+    }
+    if (key === 'pgdn') {
+      moveSelection(Math.max(1, listViewport.lastViewportRows - 1))
+      return true
+    }
+    const clean = extractPrintableFilterInput(key, rawKey)
+    if (clean) {
+      filter += clean
+      statusCursor = 0
+      commitsCursor = 0
+      listViewport.reset()
+      clampCursors()
+      notifyUpdate()
+      return true
+    }
+    return false
+  }
+
   const handleKey = (normKey, rawKey) => {
-    const key = normalizeActionKey(normKey, rawKey)
+    const key = normalizePanelKey(normKey, rawKey)
     if (!key) return false
+
+    if (filtering && isLocal && mode === 'list') {
+      return handleFilterKey(key, rawKey)
+    }
 
     if (key === 'esc' || key === 'q') {
       if (mode === 'diff') return leaveDiff()
@@ -779,13 +844,23 @@ export function createGitPanel(options = {}) {
     if (key === 'tab') {
       if (mode === 'diff') return false
       tab = tab === 'status' ? 'commits' : 'status'
-      listScroll = 0
-      onUpdate()
+      filtering = false
+      listViewport.reset()
+      clampCursors()
+      notifyUpdate()
+      return true
+    }
+    if (key === '/' && mode === 'list') {
+      filtering = true
+      notifyUpdate()
       return true
     }
     if (key === 'r') {
       void refresh()
       return true
+    }
+    if (key === 'i') {
+      return insertSelectedMention()
     }
     if (key === 'y') {
       return copySelected()
@@ -808,7 +883,8 @@ export function createGitPanel(options = {}) {
       moveSelection(-1)
       return true
     }
-    const pageStep = Math.max(1, lastBodyHeight - 1)
+    const activeViewport = mode === 'diff' ? diffViewport : listViewport
+    const pageStep = Math.max(1, activeViewport.lastViewportRows - 1)
     if (key === 'pgdn') {
       moveSelection(pageStep)
       return true
@@ -817,115 +893,104 @@ export function createGitPanel(options = {}) {
       moveSelection(-pageStep)
       return true
     }
-    if (key === 'g') {
+    if (key === 'g' || key === 'home') {
       jumpEdge(false)
       return true
     }
-    if (key === 'G') {
+    if (key === 'G' || key === 'end') {
       jumpEdge(true)
       return true
     }
     return false
   }
 
-  const renderLines = (width, palette = null, { height = 24, focused = true } = {}) => {
-    const safeW = Math.max(1, Math.floor(Number(width) || 80))
+  const renderLines = (width = 80, palette = null, { height = 24, focused = true } = {}) => {
     const safeH = Math.max(1, Math.floor(Number(height) || 24))
-    const C = palette && palette.reset ? palette : null
-    const reset = C ? C.reset : ''
-    const muted = C ? (C.systemMuted || C.dim || '') : ''
-    const accent = C ? (C.accent || C.info || C.bold || '') : ''
-    const heading = C ? (C.heading || C.bold || '') : ''
-    const success = C ? (C.success || '') : ''
-    const warning = C ? (C.warning || C.tool || '') : ''
-    const errCol = C ? (C.error || '') : ''
-    const borderCol = C ? (C.border || C.dim || '') : ''
-    const selBg = C ? (C.selectionBg || C.status || '') : ''
-    const selFg = C ? (C.selectionFg || '') : ''
-
-    const fit = text => (visibleWidth(text) > safeW ? clipTo(text, safeW, { ellipsis: '\u2026' }) : text)
-    const paint = (col, text) => (C && col ? col + text + reset : text)
+    const frame = createPanelFrame(width, palette, { focused })
+    const { safeW, colors, fit, paint } = frame
+    const { mutedCol, accentCol, headingCol, successCol, warnCol, errCol } = colors
 
     const title = currentTitle()
     const subtitle = currentSubtitle()
 
     if (!isLocal) {
       const remoteLines = [
-        fit(paint(heading, LABELS.titleRemote)),
+        frame.header(LABELS.titleRemote, headingCol),
       ]
-      if (safeH >= 3) remoteLines.push(fit(paint(borderCol, '─'.repeat(safeW))))
-      if (safeH >= 4) remoteLines.push(fit('  ' + paint(warning, LABELS.remoteOnlyLocal)))
-      if (safeH >= 5) remoteLines.push(fit('  ' + paint(muted, LABELS.remoteHint)))
+      if (safeH >= 3) remoteLines.push(frame.divider())
+      if (safeH >= 4) remoteLines.push(fit('  ' + paint(warnCol, LABELS.remoteOnlyLocal)))
+      if (safeH >= 5) remoteLines.push(fit('  ' + paint(mutedCol, LABELS.remoteHint)))
       return { lines: remoteLines.slice(0, safeH), scroll: 0, title, subtitle }
     }
 
     const headerLines = []
     if (mode === 'diff' && diff) {
       const truncTag = diff.truncated ? ' [' + LABELS.truncTag + ']' : ''
-      const headText = `← Diff: ${diff.title}${truncTag}`
-      headerLines.push(fit(paint(heading, headText)))
+      headerLines.push(frame.header(`← Diff: ${diff.title}${truncTag}`, headingCol))
     } else {
       const statusTab = tab === 'status'
-        ? paint(accent, '[' + LABELS.tabStatus + ']')
-        : paint(muted, ' ' + LABELS.tabStatus + ' ')
+        ? paint(accentCol, '[' + LABELS.tabStatus + ']')
+        : paint(mutedCol, ' ' + LABELS.tabStatus + ' ')
       const commitsTab = tab === 'commits'
-        ? paint(accent, '[' + LABELS.tabCommits + ']')
-        : paint(muted, ' ' + LABELS.tabCommits + ' ')
+        ? paint(accentCol, '[' + LABELS.tabCommits + ']')
+        : paint(mutedCol, ' ' + LABELS.tabCommits + ' ')
       const branchPart = notGitRepo
-        ? paint(warning, LABELS.notRepoTag)
-        : paint(heading, branchSummary() || '(no branch)')
-      const upstreamPart = (!notGitRepo && branch.upstream) ? ' ' + paint(muted, `-> ${branch.upstream}`) : ''
+        ? paint(warnCol, LABELS.notRepoTag)
+        : paint(headingCol, branchSummary() || '(no branch)')
+      const upstreamPart = (!notGitRepo && branch.upstream) ? ' ' + paint(mutedCol, `-> ${branch.upstream}`) : ''
       headerLines.push(fit(`${statusTab} ${commitsTab}  ${branchPart}${upstreamPart}`))
+      if ((filtering || filter) && safeH >= 4) {
+        const matchCount = tab === 'status' ? statusEntries().length : filteredCommits().length
+        headerLines.push(frame.filterBar(filter, filtering, matchCount))
+      }
     }
 
-    if (safeH >= 4) {
-      headerLines.push(fit(paint(borderCol, '─'.repeat(safeW))))
+    if (safeH >= headerLines.length + 3) {
+      headerLines.push(frame.divider())
     }
 
-    const showFooter = safeH >= 5
+    const showFooter = safeH >= headerLines.length + 2
     const footerLines = showFooter
-      ? [
-          fit(paint(
-            muted,
-            mode === 'diff'
-              ? LABELS.hintDiff
-              : LABELS.hintList,
-          )),
-        ]
+      ? [frame.footer(mode === 'diff' ? LABELS.hintDiff : LABELS.hintList)]
       : []
 
     const bodyH = Math.max(1, safeH - headerLines.length - footerLines.length)
-    lastBodyHeight = bodyH
+    listViewport.setViewportRows(bodyH)
+    diffViewport.setViewportRows(bodyH)
 
     let bodyLines = []
     let activeScroll = 0
+    const query = filter.trim()
 
     if (notGitRepo) {
-      bodyLines = [fit('  ' + paint(warning, LABELS.notRepoBody))]
+      bodyLines = [fit('  ' + paint(warnCol, LABELS.notRepoBody))]
     } else if (error) {
       bodyLines = [fit('  ' + paint(errCol, error))]
     } else if (mode === 'diff') {
       if (diff?.loading) {
-        bodyLines = [fit('  ' + paint(muted, LABELS.loadingDiff))]
+        bodyLines = [fit('  ' + paint(mutedCol, LABELS.loadingDiff))]
       } else if (diff?.error) {
         bodyLines = [fit('  ' + paint(errCol, diff.error))]
       } else if (!diff || diff.rawLines.length === 0) {
-        bodyLines = [fit('  ' + paint(muted, LABELS.noTextDiff))]
+        bodyLines = [fit('  ' + paint(mutedCol, LABELS.noTextDiff))]
       } else {
         const renderedDiff = renderDiffBlock(diff.rawLines, { palette, width: safeW }).map(item => item.line)
         if (diff.truncated) {
-          renderedDiff.push(paint(muted, LABELS.truncatedNotice(MAX_DIFF_LINES)))
+          renderedDiff.push(paint(mutedCol, LABELS.truncatedNotice(MAX_DIFF_LINES)))
         }
-        const maxScroll = Math.max(0, renderedDiff.length - bodyH)
-        diffScroll = Math.max(0, Math.min(maxScroll, diffScroll))
-        activeScroll = diffScroll
-        bodyLines = renderedDiff.slice(diffScroll, diffScroll + bodyH).map(fit)
+        activeScroll = diffViewport.clampContent(renderedDiff.length, bodyH)
+        bodyLines = renderedDiff.slice(activeScroll, activeScroll + bodyH).map(fit)
       }
     } else if (tab === 'status') {
-      const entries = statusEntries()
+      const groups = filteredStatusGroups()
+      const entries = groups.all
+      const rawTotal = staged.length + unstaged.length + untracked.length
       if (entries.length === 0) {
-        bodyLines = [fit('  ' + paint(muted, loading ? LABELS.loadingStatus : LABELS.cleanWorkspace))]
-        listScroll = 0
+        const emptyMsg = rawTotal > 0 && query
+          ? LABELS.noMatch
+          : (loading ? LABELS.loadingStatus : LABELS.cleanWorkspace)
+        bodyLines = [fit('  ' + paint(mutedCol, emptyMsg))]
+        listViewport.reset()
       } else {
         const rows = []
         const cursorRowByEntry = []
@@ -933,8 +998,8 @@ export function createGitPanel(options = {}) {
           if (list.length === 0) return
           const headerRowIdx = rows.length
           rows.push({
-            text: fit(paint(heading, `${label} (${list.length})`)),
-            entryIndex: -1,
+            kind: 'header',
+            text: fit(paint(headingCol, `${label} (${list.length})`)),
             headerRowIdx,
           })
           for (const entry of list) {
@@ -947,49 +1012,54 @@ export function createGitPanel(options = {}) {
             const rawPath = entry.origPath ? `${entry.origPath} -> ${entry.path}` : entry.path
             const maxPathW = Math.max(4, safeW - 6)
             const pathText = clipFlat(rawPath, maxPathW)
-            let lineText
-            if (isSel && focused && C && (selBg || selFg)) {
-              const plainRow = padTo(`${marker}${badge}  ${pathText}`, safeW)
-              lineText = selBg + selFg + plainRow + reset
-            } else {
-              const badgeStr = paint(badgeColor, badge)
-              const pathStr = isSel ? paint(accent, pathText) : pathText
-              lineText = fit(`${marker}${badgeStr}  ${pathStr}`)
-            }
-            rows.push({ text: lineText, entryIndex: entryIdx, headerRowIdx })
+            const badgeStr = paint(badgeColor, badge)
+            const pathStr = isSel ? paint(accentCol, pathText) : pathText
+            rows.push({
+              kind: 'entry',
+              text: frame.listRow({
+                marker,
+                plainRow: `${marker}${badge}  ${pathText}`,
+                styledBody: `${badgeStr}  ${pathStr}`,
+                selected: isSel,
+                query,
+                highlightSelectedOnlyWhenFocused: true,
+              }),
+            })
           }
         }
-        pushGroup('Staged', staged, success)
-        pushGroup('Unstaged', unstaged, warning)
-        pushGroup('Untracked', untracked, accent)
+        pushGroup('Staged', groups.staged, successCol)
+        pushGroup('Unstaged', groups.unstaged, warnCol)
+        pushGroup('Untracked', groups.untracked, accentCol)
 
         const selectedMeta = cursorRowByEntry[statusCursor] ?? { rowIdx: 0, headerRowIdx: 0 }
-        if (selectedMeta.rowIdx < listScroll) {
-          listScroll = selectedMeta.headerRowIdx === selectedMeta.rowIdx - 1
-            ? selectedMeta.headerRowIdx
-            : selectedMeta.rowIdx
-        } else if (selectedMeta.rowIdx >= listScroll + bodyH) {
-          listScroll = selectedMeta.rowIdx - bodyH + 1
-        }
-        const maxScroll = Math.max(0, rows.length - bodyH)
-        listScroll = Math.max(0, Math.min(maxScroll, listScroll))
-        activeScroll = listScroll
-        bodyLines = rows.slice(listScroll, listScroll + bodyH).map(r => r.text)
+        const win = listViewport.syncListWindow({
+          totalRows: rows.length,
+          viewportRows: bodyH,
+          selectedRow: selectedMeta.rowIdx,
+          headerRow: selectedMeta.headerRowIdx,
+        })
+        activeScroll = win.scroll
+        bodyLines = rows.slice(win.start, win.end).map(r => r.text)
       }
     } else {
-      if (commits.length === 0) {
-        bodyLines = [fit('  ' + paint(muted, loading ? LABELS.loadingCommits : LABELS.noCommits))]
-        listScroll = 0
+      const visibleList = filteredCommits()
+      if (visibleList.length === 0) {
+        const emptyMsg = commits.length > 0 && query
+          ? LABELS.noMatch
+          : (loading ? LABELS.loadingCommits : LABELS.noCommits)
+        bodyLines = [fit('  ' + paint(mutedCol, emptyMsg))]
+        listViewport.reset()
       } else {
-        if (commitsCursor < listScroll) listScroll = commitsCursor
-        else if (commitsCursor >= listScroll + bodyH) listScroll = commitsCursor - bodyH + 1
-        const maxScroll = Math.max(0, commits.length - bodyH)
-        listScroll = Math.max(0, Math.min(maxScroll, listScroll))
-        activeScroll = listScroll
+        const win = listViewport.syncListWindow({
+          totalRows: visibleList.length,
+          viewportRows: bodyH,
+          selectedRow: commitsCursor,
+        })
+        activeScroll = win.scroll
 
-        const visibleCommits = commits.slice(listScroll, listScroll + bodyH)
-        bodyLines = visibleCommits.map((commit, offset) => {
-          const idx = listScroll + offset
+        const slice = visibleList.slice(win.start, win.end)
+        bodyLines = slice.map((commit, offset) => {
+          const idx = win.start + offset
           const isSel = idx === commitsCursor
           const marker = isSel ? (focused ? '▸ ' : '› ') : '  '
           const hash = commit.hash
@@ -1000,18 +1070,26 @@ export function createGitPanel(options = {}) {
           const subjBudget = Math.max(4, safeW - fixedW - metaBudget)
           const subj = clipFlat(commit.subject, subjBudget)
           const clippedMeta = metaBudget > 0 ? clipFlat(metaPart, metaBudget) : ''
-          if (isSel && focused && C && (selBg || selFg)) {
-            const plainRow = padTo(`${marker}${hash}  ${subj}${clippedMeta ? ' ' + clippedMeta : ''}`, safeW)
-            return selBg + selFg + plainRow + reset
-          }
-          return fit(
-            `${marker}${paint(accent, hash)}  ${subj}${clippedMeta ? ' ' + paint(muted, clippedMeta) : ''}`,
-          )
+          const plainRow = `${marker}${hash}  ${subj}${clippedMeta ? ' ' + clippedMeta : ''}`
+          const styledBody = `${paint(accentCol, hash)}  ${subj}${clippedMeta ? ' ' + paint(mutedCol, clippedMeta) : ''}`
+          return frame.listRow({
+            marker,
+            plainRow,
+            styledBody,
+            selected: isSel,
+            query,
+            highlightSelectedOnlyWhenFocused: true,
+          })
         })
       }
     }
 
-    const lines = [...headerLines, ...bodyLines, ...footerLines].slice(0, safeH).map(fit)
+    const lines = frame.assemble({
+      headerLines,
+      bodyLines,
+      footerLines,
+      height: safeH,
+    })
     return { lines, scroll: activeScroll, title, subtitle }
   }
 
@@ -1020,40 +1098,76 @@ export function createGitPanel(options = {}) {
     mode = 'list'
     diff = null
     diffEpoch += 1
+    filter = ''
+    filtering = false
     statusCursor = 0
     commitsCursor = 0
-    listScroll = 0
-    diffScroll = 0
+    listViewport.reset()
+    diffViewport.reset()
+    if (stopped) return
     if (isLocal) {
       void refresh()
     } else {
-      onUpdate()
+      notifyUpdate()
     }
   }
 
-  const dispose = () => {
-    disposed = true
+  const stop = () => {
+    started = false
+    stopped = true
     refreshEpoch += 1
     diffEpoch += 1
   }
 
-  const shouldAutoLoad = options?.autoLoad !== false
-  if (isLocal && shouldAutoLoad) {
-    void refresh()
+  const start = () => {
+    if (started && !stopped) return Promise.resolve()
+    stopped = false
+    started = true
+    return refresh()
   }
 
-  return {
+  const scrollBy = delta => {
+    if (mode === 'diff') {
+      return diffViewport.scrollContentBy(delta, totalDiffRows())
+    }
+    return listViewport.scrollListBy(delta, totalListRows())
+  }
+
+  pane = {
+    kind: 'git',
+    id: paneId,
+    sessionId: null,
+    acceptsPrompt: false,
+    state: null,
+    extra,
     get cwd() { return cwd },
     get isLocal() { return isLocal },
     get tab() { return tab },
     get mode() { return mode },
+    get filter() { return filter },
+    get filtering() { return filtering },
     get branch() { return { ...branch } },
     get staged() { return staged },
     get unstaged() { return unstaged },
     get untracked() { return untracked },
     get commits() { return commits },
+    get filteredCommits() { return filteredCommits() },
+    get entries() { return statusEntries() },
     get statusCursor() { return statusCursor },
     get commitsCursor() { return commitsCursor },
+    get scroll() {
+      return mode === 'diff' ? diffViewport.scroll : listViewport.scroll
+    },
+    set scroll(value) {
+      const n = Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0
+      if (mode === 'diff') {
+        diffViewport.setFreeScroll(n, totalDiffRows())
+      } else {
+        listViewport.setFreeScroll(n, totalListRows())
+      }
+    },
+    get title() { return currentTitle() },
+    get subtitle() { return currentSubtitle() },
     getTitle: currentTitle,
     getSubtitle: currentSubtitle,
     refresh,
@@ -1062,6 +1176,17 @@ export function createGitPanel(options = {}) {
     renderLines,
     handleKey,
     setCwd,
-    dispose,
+    scrollBy,
+    start,
+    stop,
+    dispose: stop,
   }
+
+  const shouldAutoLoad = options?.autoLoad !== false
+  if (isLocal && shouldAutoLoad) {
+    started = true
+    void refresh()
+  }
+
+  return pane
 }

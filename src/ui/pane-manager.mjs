@@ -11,7 +11,9 @@ import {
 
 /** Single canonical predicate for Session vs non-Session (files/git) Panes. */
 export function isSessionPane(pane) {
-  return Boolean(pane) && (pane.kind === undefined || pane.kind === 'session')
+  return Boolean(pane)
+    && pane.acceptsPrompt !== false
+    && (pane.kind === undefined || pane.kind === 'session')
 }
 
 /** Single canonical predicate for non-Session tool Panes. */

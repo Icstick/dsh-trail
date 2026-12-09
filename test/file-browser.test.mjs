@@ -4,7 +4,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createFileBrowser, MAX_PREVIEW_BYTES, MAX_PREVIEW_LINES } from '../src/ui/file-browser.mjs'
-import { createFilePane } from '../src/ui/file-pane.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
@@ -286,7 +285,7 @@ test('remote mode uses fileReferences/list only, shows remote badge, and refuses
   assert.equal(copied[0], 'docs/my guide.md')
 })
 
-test('createFilePane implements non-session Pane contract and syncs scroll & setCwd', () => {
+test('createFileBrowser implements non-session Pane contract directly with scrollBy, setCwd, and re-entrant start/stop', () => {
   const rootA = makeTempDir('dsh-pane-a-')
   const rootB = makeTempDir('dsh-pane-b-')
   try {
@@ -298,7 +297,7 @@ test('createFilePane implements non-session Pane contract and syncs scroll & set
     let updates = 0
     let splitPromoted = 0
     let closed = 0
-    const pane = createFilePane({
+    const pane = createFileBrowser({
       id: 'files-test',
       cwd: rootA,
       onUpdate: p => {
@@ -312,16 +311,25 @@ test('createFilePane implements non-session Pane contract and syncs scroll & set
     assert.equal(pane.kind, 'files')
     assert.equal(pane.id, 'files-test')
     assert.equal(pane.sessionId, null)
+    assert.equal(pane.acceptsPrompt, false)
     assert.equal(pane.cwd, rootA)
     assert.equal(pane.state, null)
     assert.deepEqual(pane.extra, { connected: true, running: false, note: '' })
     assert.equal(pane.scroll, 0)
     assert.ok(pane.title.includes('文件浏览'))
 
+    // Re-entrant start()
+    pane.start()
     pane.start()
     const first = pane.renderLines(80, pal, { height: 10 })
     assert.equal(first.scroll, 0)
     assert.equal(pane.scroll, 0)
+
+    // Wheel scrollBy moves viewport freely without moving cursor
+    assert.equal(pane.scrollBy(-4), 4)
+    const scrolled = pane.renderLines(80, pal, { height: 10 })
+    assert.equal(scrolled.scroll, 4)
+    assert.equal(pane.cursor, 0)
 
     assert.equal(pane.handleKey('G'), true)
     const bottom = pane.renderLines(80, pal, { height: 10 })
@@ -340,6 +348,10 @@ test('createFilePane implements non-session Pane contract and syncs scroll & set
     assert.equal(pane.handleKey('q'), true)
     assert.equal(closed, 1)
     assert.ok(updates > 0)
+
+    pane.stop()
+    pane.start()
+    assert.equal(pane.entries.length, 1)
     pane.stop()
   } finally {
     fs.rmSync(rootA, { recursive: true, force: true })

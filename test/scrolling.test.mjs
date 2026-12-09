@@ -151,3 +151,29 @@ test('triggers loadOlder only when lines > 0 and scroll reaches max with hasMore
   noMoreScroll.scrollBy(20)
   assert.equal(noMorePane.loadCalls, 0)
 })
+
+test('scrollBy delegates non-prompt Panes directly to pane.scrollBy without screen metric clamping', () => {
+  const calls = []
+  let redraws = 0
+  const toolPane = {
+    kind: 'git',
+    acceptsPrompt: false,
+    scroll: 0,
+    scrollBy(delta) {
+      calls.push(delta)
+      this.scroll = Math.max(0, this.scroll - delta)
+      return this.scroll
+    },
+  }
+  const { scrollBy } = createScrolling({
+    panes: [{ scroll: 0, state: { hasMore: false } }, toolPane],
+    screen: { paneMetrics: [{ total: 10, bodyRows: 10 }, { total: 10, bodyRows: 10 }] },
+    getFocus: () => 1,
+    isSplit: () => true,
+    redraw: () => { redraws += 1 },
+  })
+  scrollBy(-3)
+  assert.deepEqual(calls, [-3])
+  assert.equal(toolPane.scroll, 3)
+  assert.equal(redraws, 1)
+})

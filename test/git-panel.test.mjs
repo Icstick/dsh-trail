@@ -5,7 +5,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createGitPanel, parsePorcelainV2, parseGitLog } from '../src/ui/git-panel.mjs'
-import { createGitPane } from '../src/ui/git-pane.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 import { stripAnsi, visibleWidth } from '../src/ui/width.mjs'
 
@@ -272,7 +271,7 @@ describe('createGitPanel remote and security guards', () => {
   })
 })
 
-describe('createGitPanel & createGitPane real git repository integration', () => {
+describe('createGitPanel real git repository integration & Pane contract', () => {
   it('loads branch, status groups, 20 commits, colored diff, tab toggle, refresh, copy, non-git dir, and pane adapter', async () => {
     const repoDir = makeTempDir('dsh-trail-git-repo-')
     const nonGitDir = makeTempDir('dsh-trail-nongit-')
@@ -390,11 +389,12 @@ describe('createGitPanel & createGitPane real git repository integration', () =>
       assert.ok(nonGitFrame.title.includes('非仓库'))
       assert.ok(nonGitFrame.lines.map(stripAnsi).join('\n').includes('当前目录不是 Git 仓库'))
 
-      // createGitPane contract test
+      // createGitPanel Pane contract test
       let paneUpdates = 0
-      const pane = createGitPane({
+      const pane = createGitPanel({
         id: 'git-test-pane',
         cwd: repoDir,
+        autoLoad: false,
         onUpdate: p => {
           paneUpdates += 1
           assert.equal(p, pane)
@@ -403,13 +403,18 @@ describe('createGitPanel & createGitPane real git repository integration', () =>
       assert.equal(pane.kind, 'git')
       assert.equal(pane.id, 'git-test-pane')
       assert.equal(pane.sessionId, null)
+      assert.equal(pane.acceptsPrompt, false)
       assert.equal(pane.cwd, repoDir)
       assert.equal(pane.state, null)
       assert.deepEqual(pane.extra, { connected: true, running: false, note: '' })
       assert.equal(pane.scroll, 0)
 
       await pane.start()
-      assert.ok(paneUpdates >= 1)
+      const updatesAfterFirstStart = paneUpdates
+      assert.ok(updatesAfterFirstStart >= 1)
+      // Re-entrant start() while already started does not fire duplicate refresh
+      await pane.start()
+      assert.equal(paneUpdates, updatesAfterFirstStart)
       assert.ok(pane.title.startsWith('Git · '))
       const paneFrame = pane.renderLines(70, COLOR_PALETTE, { height: 15, focused: true })
       assert.ok(Array.isArray(paneFrame.lines))
@@ -425,9 +430,132 @@ describe('createGitPanel & createGitPane real git repository integration', () =>
       pane.stop()
       await pane.refresh()
       assert.equal(paneUpdates, countBeforeStop)
+
+      // Restartable after stop()
+      pane.setCwd(repoDir)
+      await pane.start()
+      assert.ok(pane.title.startsWith('Git · '))
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true })
       fs.rmSync(nonGitDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('createGitPanel decision 4C alignment (i mention, / inline filter, copy verdict, scrollBy)', () => {
+  it('supports i mention insertion in status & file diff, / real-time filter on status & commits, copy { ok } notices, and scrollBy', async () => {
+    const mentions = []
+    const notices = []
+    let copyVerdict = { ok: true }
+    const panel = createGitPanel({
+      cwd: '.',
+      autoLoad: false,
+      runGit: async args => {
+        if (args[0] === 'status') {
+          return [
+            '# branch.head main',
+            '1 M. N... 100644 100644 100644 a b src/app.mjs',
+            '1 .M N... 100644 100644 100644 a b "docs/my guide.md"',
+            '1 .M N... 100644 100644 100644 a b src/other.mjs',
+            ...Array.from({ length: 15 }, (_, idx) => `1 .M N... 100644 100644 100644 a b src/extra-${idx}.mjs`),
+          ].join('\n')
+        }
+        if (args[0] === 'log') {
+          return [
+            'aaaa1111\x1f1m ago\x1fAlice\x1ffeat: alpha filter',
+            'bbbb2222\x1f2m ago\x1fBob\x1ffix: beta bug',
+          ].join('\n')
+        }
+        if (args[0] === 'diff') {
+          return [
+            '--- a/docs/my guide.md',
+            '+++ b/docs/my guide.md',
+            '@@ -1,1 +1,2 @@',
+            ' line 1',
+            '+line 2',
+          ].join('\n')
+        }
+        if (args[0] === 'show') {
+          return 'commit aaaa1111\n+alpha\n'
+        }
+        throw new Error('Unexpected git command')
+      },
+      onInsertMention: (mention, relPath) => mentions.push({ mention, relPath }),
+      onCopy: () => copyVerdict,
+      onNotify: (msg, level) => notices.push({ msg, level }),
+    })
+
+    await panel.refresh()
+
+    // '/' inline filter on status tab
+    assert.equal(panel.handleKey('/'), true)
+    assert.equal(panel.filtering, true)
+    for (const ch of 'guide') assert.equal(panel.handleKey(ch, ch), true)
+    assert.equal(panel.filter, 'guide')
+    assert.equal(panel.entries.length, 1)
+    assert.equal(panel.entries[0].path, 'docs/my guide.md')
+
+    const filteredPlain = panel.renderLines(80, COLOR_PALETTE, { height: 12 }).lines.map(stripAnsi).join('\n')
+    assert.ok(filteredPlain.includes('/ guide▏  (1)'))
+    assert.ok(filteredPlain.includes('docs/my guide.md'))
+
+    // Enter leaves filter input while preserving filter; 'i' inserts quoted @mention
+    assert.equal(panel.handleKey('\r'), true)
+    assert.equal(panel.filtering, false)
+    assert.equal(panel.handleKey('i'), true)
+    assert.deepEqual(mentions.at(-1), { mention: '@"docs/my guide.md" ', relPath: 'docs/my guide.md' })
+
+    // Open diff from filtered status entry and press 'i' inside diff mode
+    await panel.openDiff()
+    assert.equal(panel.mode, 'diff')
+    assert.equal(panel.handleKey('i'), true)
+    assert.deepEqual(mentions.at(-1), { mention: '@"docs/my guide.md" ', relPath: 'docs/my guide.md' })
+    panel.leaveDiff()
+
+    // Esc inside filter mode clears filter
+    assert.equal(panel.handleKey('/'), true)
+    assert.equal(panel.handleKey('\u001b'), true)
+    assert.equal(panel.filtering, false)
+    assert.equal(panel.filter, '')
+    assert.equal(panel.entries.length, 18)
+
+    // '/' filter with no match renders empty-match hint
+    assert.equal(panel.handleKey('/'), true)
+    for (const ch of 'zzz') assert.equal(panel.handleKey(ch, ch), true)
+    assert.equal(panel.entries.length, 0)
+    const noMatchPlain = panel.renderLines(80, COLOR_PALETTE, { height: 12 }).lines.map(stripAnsi).join('\n')
+    assert.ok(noMatchPlain.includes('无匹配项'))
+    assert.equal(panel.handleKey('\u001b'), true)
+
+    // Copy verdict { ok: false } reports specific warning instead of success toast
+    copyVerdict = { ok: false, reason: 'too-long' }
+    assert.equal(panel.handleKey('y'), true)
+    assert.deepEqual(notices.at(-1), { msg: '复制失败：内容超出剪贴板上限', level: 'warn' })
+
+    copyVerdict = { ok: false, reason: 'unavailable' }
+    assert.equal(panel.handleKey('y'), true)
+    assert.deepEqual(notices.at(-1), { msg: '复制失败：剪贴板不可用', level: 'warn' })
+
+    copyVerdict = { ok: true }
+    assert.equal(panel.handleKey('y'), true)
+    assert.deepEqual(notices.at(-1), { msg: '已复制: src/app.mjs', level: 'info' })
+
+    // Free wheel scrollBy in list mode does not snap back to cursor
+    panel.renderLines(80, COLOR_PALETTE, { height: 10 })
+    assert.equal(panel.scrollBy(-4), 4)
+    const afterWheel = panel.renderLines(80, COLOR_PALETTE, { height: 10 })
+    assert.equal(afterWheel.scroll, 4)
+
+    // Commits tab supports '/' filtering and refuses 'i' (commits are not file mentions)
+    assert.equal(panel.handleKey('\t'), true)
+    assert.equal(panel.tab, 'commits')
+    assert.equal(panel.handleKey('i'), false)
+    assert.equal(panel.handleKey('/'), true)
+    for (const ch of 'beta') assert.equal(panel.handleKey(ch, ch), true)
+    assert.equal(panel.filteredCommits.length, 1)
+    assert.equal(panel.filteredCommits[0].hash, 'bbbb2222')
+    assert.equal(panel.handleKey('\r'), true)
+    await panel.openDiff()
+    assert.equal(panel.handleKey('i'), false)
   })
 })

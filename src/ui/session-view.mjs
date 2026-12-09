@@ -53,8 +53,8 @@ import { createPromptHistory } from './prompt-history.mjs'
 import { createCompletionLayer } from './completion-layer.mjs'
 import { createSplitController } from './session-split.mjs'
 import { createFrameScheduler } from './frame-scheduler.mjs'
-import { createFilePane } from './file-pane.mjs'
-import { createGitPane } from './git-pane.mjs'
+import { createFileBrowser } from './file-browser.mjs'
+import { createGitPanel } from './git-panel.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 
 // The transport puts a 15s deadline on every Host call (src/connect/rpc.mjs). A
@@ -446,7 +446,7 @@ export async function openSession({
   }
 
   const makeFilePane = (subpath = '') => {
-    const p = createFilePane({
+    const p = createFileBrowser({
       cwd: panelCwd(),
       isLocal: resolvedIsLocalHost,
       rpc,
@@ -469,10 +469,12 @@ export async function openSession({
   }
 
   const makeGitPane = () => {
-    const p = createGitPane({
+    const p = createGitPanel({
       cwd: panelCwd(),
       isLocal: resolvedIsLocalHost,
+      autoLoad: false,
       onUpdate: () => requestUrgentRedraw(),
+      onInsertMention: mention => insertMentionIntoComposer(mention),
       // The verdict goes back to the pane: the panel's own "已复制" notice is
       // gated on it, so a failed copy must not read as a success.
       onCopy: text => copyWithFallback(text, { stream }),
@@ -793,26 +795,10 @@ export async function openSession({
   const scrollBy = (lines, targetIndex = null) => {
     const activePanel = panes.activePanel
     if (activePanel) {
-      if (activePanel.kind === 'git') {
-        const steps = Math.max(1, Math.min(5, Math.abs(Math.trunc(lines))))
-        const key = lines > 0 ? '\u001b[A' : '\u001b[B'
-        for (let i = 0; i < steps; i += 1) activePanel.handleKey(key, key)
+      if (typeof activePanel.scrollBy === 'function') {
+        activePanel.scrollBy(lines)
       } else {
         activePanel.scroll = Math.max(0, (activePanel.scroll ?? 0) - lines)
-      }
-      redraw()
-      return
-    }
-    const paneList = panes.panes
-    const idx = (typeof targetIndex === 'number' && paneList[targetIndex]) ? targetIndex : panes.focus
-    const target = paneList[idx]
-    if (target && !isSessionPane(target)) {
-      if (target.kind === 'git') {
-        const steps = Math.max(1, Math.min(5, Math.abs(Math.trunc(lines))))
-        const key = lines > 0 ? '\u001b[A' : '\u001b[B'
-        for (let i = 0; i < steps; i += 1) target.handleKey(key, key)
-      } else {
-        target.scroll = Math.max(0, (target.scroll ?? 0) - lines)
       }
       redraw()
       return

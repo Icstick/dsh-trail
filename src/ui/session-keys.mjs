@@ -10,7 +10,6 @@ import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { findToggleTarget, toggleThinkingFold, toggleUnitFold } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { findPasteEscape } from './bottom.mjs'
-import { isToolPane } from './pane-manager.mjs'
 
 // Notes shown by the split and fold keys.
 const LABELS = Object.freeze({
@@ -195,7 +194,7 @@ export function attachKeys(ctx, input = process.stdin) {
 
       const activePanel = panes.activePanel ?? null
       const focusedPane = panes.focusedPane
-      const targetTool = activePanel ?? (isToolPane(focusedPane) ? focusedPane : null)
+      const targetTool = activePanel ?? (typeof focusedPane?.handleKey === 'function' ? focusedPane : null)
       if (targetTool) {
         const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
         if (mouse) {

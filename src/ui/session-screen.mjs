@@ -10,7 +10,6 @@ import { dimPalette } from './dim.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { DEFAULTS as DETAIL_DEFAULTS } from './detail.mjs'
 import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
-import { isToolPane } from './pane-manager.mjs'
 
 // Wording for split-pane chrome, the composer placeholder and toast notes.
 const LABELS = Object.freeze({
@@ -101,8 +100,11 @@ export function createScreenView(ctx) {
     return c
   }
 
+  const isPromptPane = pane =>
+    Boolean(pane) && pane.acceptsPrompt !== false && typeof pane.renderLines !== 'function'
+
   const paneTitle = pane => {
-    if (isToolPane(pane)) return cleanInline(String(pane?.title ?? ''))
+    if (!isPromptPane(pane) || !pane?.state) return cleanInline(String(pane?.title ?? ''))
     const t = titleOf(pane?.state)
     return t && t !== '(untitled)' ? t : String(pane?.state?.header?.title ?? '')
   }
@@ -134,7 +136,7 @@ export function createScreenView(ctx) {
     // The side panel only earns its space when there is one pane and a wide
     // terminal; splitting already spends the width on a second transcript.
     const topBarRows = curStatusBarLayout() === 'B' ? 2 : 1
-    const singleSession = visible.length === 1 && !isToolPane(visible[0])
+    const singleSession = visible.length === 1 && isPromptPane(visible[0])
     const panel = singleSession && statusState
       ? sidePanel(statusState, statusExtra, width, {
         palette: pal,
@@ -330,8 +332,8 @@ export function createScreenView(ctx) {
       return
     }
 
-    const effectiveOuterBorder = Boolean(borderOn) && columns >= 30 && rows >= 8
-    const innerBodyRows = Math.max(1, totalBodyRows - (effectiveOuterBorder ? 2 : 0))
+    // `totalBodyRows` already accounts for `rows` having stripped the outer border.
+    const innerBodyRows = Math.max(1, totalBodyRows)
     const horizHeights = (visible.length > 1 && panes.orientation === 'horizontal')
       ? computeHorizontalPaneHeights(innerBodyRows, visible.length, ratio)
       : null
@@ -348,7 +350,7 @@ export function createScreenView(ctx) {
           paneBodyRows = innerBodyRows >= 2 ? innerBodyRows - 1 : innerBodyRows
         }
       }
-      if (isToolPane(pane)) {
+      if (!isPromptPane(pane)) {
         const res = typeof pane.renderLines === 'function'
           ? pane.renderLines(paneWidth, bodyPal ?? pal, { height: paneBodyRows, focused: isFocused })
           : { lines: [], scroll: 0 }
@@ -486,7 +488,7 @@ export function createScreenView(ctx) {
   /** Units of the focused pane that drew something, with the width they drew at. */
   const visibleUnits = () => {
     const pane = panes.focusedPane
-    if (!pane || !pane.state || isToolPane(pane)) return { pane: null, each: 20, units: [] }
+    if (!pane || !pane.state || !isPromptPane(pane)) return { pane: null, each: 20, units: [] }
     const { each, widths, visible } = bodyWidth()
     const visibleIdx = visible.indexOf(pane)
     const wrapW = wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
@@ -508,7 +510,7 @@ export function createScreenView(ctx) {
   /** Put unit `index` at the top of the viewport. */
   const scrollToUnit = (units, index, wrapWidth = null) => {
     const pane = panes.focusedPane
-    if (!pane || !pane.state || isToolPane(pane)) return false
+    if (!pane || !pane.state || !isPromptPane(pane)) return false
     const { each, widths, visible } = bodyWidth()
     const visibleIdx = visible.indexOf(pane)
     const wrapW = wrapWidth ?? wrapWidthFor(visibleIdx >= 0 ? visibleIdx : 0, widths, visible, each)
@@ -552,7 +554,7 @@ export function createScreenView(ctx) {
 
   const jumpToSeq = seq => {
     const focused = panes.focusedPane
-    const pane = (focused && focused.state && !isToolPane(focused)) ? focused : curSessionPane()
+    const pane = (focused && focused.state && isPromptPane(focused)) ? focused : curSessionPane()
     if (!pane || !pane.state) return false
     const { each, widths, visible } = bodyWidth()
     const visibleIdx = visible.indexOf(pane)

@@ -2,7 +2,12 @@
 // fake follow and a fake clock, so the backoff cannot slow the suite down.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { createPane } from '../src/ui/pane.mjs'
+import { createFileBrowser } from '../src/ui/file-browser.mjs'
+import { createGitPanel } from '../src/ui/git-panel.mjs'
 import { runSessionCommand } from '../src/ui/cmd-session.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 import { Screen } from '../src/ui/screen.mjs'
@@ -411,4 +416,114 @@ test('createScreenView paneTitle reads unwrapped projections.title and currentCa
   assert.equal(titles.at(-1), 'dsh-trail · Renamed Live')
   const trueOut = chunks.join('')
   assert.equal(/\x1b\[38;2;/.test(trueOut), true, 'currentCap picks up truecolor from updated AppearanceStore')
+})
+
+test('Pane 3-adapter contract: session, files, and git share seam fields, scrollBy, re-entrant start/stop, and pane.mjs stays rendering-free', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pane-contract-'))
+  try {
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'hello\n', 'utf8')
+    let followStarts = 0
+    let gitCalls = 0
+
+    const sessionPane = createPane({
+      id: 'sess-contract',
+      sessionId: 's-contract',
+      follow: async function* (opts) {
+        followStarts += 1
+        await new Promise(resolve => opts.signal.addEventListener('abort', resolve, { once: true }))
+      },
+      rpc: async () => ({}),
+      wait: async () => {},
+    })
+    const filesPane = createFileBrowser({ id: 'files-contract', cwd: dir })
+    const gitPane = createGitPanel({
+      id: 'git-contract',
+      cwd: dir,
+      autoLoad: false,
+      runGit: async args => {
+        gitCalls += 1
+        if (args[0] === 'status') return '# branch.head main\n? a.txt\n'
+        return ''
+      },
+    })
+
+    const adapters = [sessionPane, filesPane, gitPane]
+    for (const adapter of adapters) {
+      assert.equal(typeof adapter.kind, 'string')
+      assert.equal(typeof adapter.id, 'string')
+      assert.ok(adapter.id.length > 0)
+      assert.equal(typeof adapter.title, 'string')
+      assert.equal(typeof adapter.acceptsPrompt, 'boolean')
+      assert.equal(typeof adapter.scroll, 'number')
+      assert.equal(typeof adapter.scrollBy, 'function')
+      assert.equal(typeof adapter.start, 'function')
+      assert.equal(typeof adapter.stop, 'function')
+      assert.equal(typeof adapter.extra, 'object')
+    }
+
+    assert.equal(sessionPane.kind, 'session')
+    assert.equal(sessionPane.acceptsPrompt, true)
+    assert.equal(sessionPane.sessionId, 's-contract')
+    assert.equal(sessionPane.renderLines, undefined, 'ADR-0003: pane.mjs remains rendering-free')
+
+    assert.equal(filesPane.kind, 'files')
+    assert.equal(filesPane.acceptsPrompt, false)
+    assert.equal(filesPane.sessionId, null)
+
+    assert.equal(gitPane.kind, 'git')
+    assert.equal(gitPane.acceptsPrompt, false)
+    assert.equal(gitPane.sessionId, null)
+
+    // Session pane title reflects state without rendering imports
+    sessionPane.ingest({
+      type: 'snapshot',
+      header: { id: 's-contract', title: 'Contract Title' },
+      cursor: 1,
+      hasMore: false,
+      records: [],
+    })
+    assert.equal(sessionPane.title, 'Contract Title')
+
+    // Re-entrant start/stop/restart on session pane
+    sessionPane.start()
+    sessionPane.start()
+    await flush()
+    assert.equal(followStarts, 1, 're-entrant start() does not spawn duplicate follow loops')
+    sessionPane.stop()
+    sessionPane.start()
+    await flush()
+    assert.equal(followStarts, 2, 'start() after stop() restarts cleanly')
+    sessionPane.stop()
+
+    // scrollBy on session pane clamps against max and triggers loadOlder at top
+    let paged = 0
+    const pagePane = createPane({
+      sessionId: 's-page-contract',
+      follow: async function* () {},
+      rpc: async method => {
+        if (method === 'session/page') paged += 1
+        return { records: [], hasMore: false }
+      },
+    })
+    pagePane.ingest({ type: 'snapshot', header: { id: 's-page-contract' }, cursor: 2, hasMore: true, records: [] })
+    assert.equal(pagePane.scrollBy(5, { max: 5 }), 5)
+    assert.equal(paged, 1)
+    assert.equal(pagePane.scrollBy(-3, { max: 5 }), 2)
+
+    // Re-entrant start/stop/restart on git pane
+    await gitPane.start()
+    await gitPane.start()
+    assert.equal(gitCalls, 2, 're-entrant start() runs one status+log pair')
+    gitPane.stop()
+    await gitPane.start()
+    assert.equal(gitCalls, 4, 'start() after stop() refreshes cleanly')
+    gitPane.stop()
+
+    // ADR-0003 static purity guard: pane.mjs never imports view* or render-* modules
+    const paneSource = fs.readFileSync(path.resolve('src/ui/pane.mjs'), 'utf8')
+    assert.equal(/from ['"]\.\/view/.test(paneSource), false)
+    assert.equal(/from ['"]\.\/render-/.test(paneSource), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
