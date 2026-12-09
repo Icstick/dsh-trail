@@ -1,6 +1,5 @@
-// Sending and cancelling a turn. Both need the focused pane, the composer state
-// and the status note; those arrive through a context whose focus/state/extra
-// are getters so they always reflect the current pane.
+// Sending and cancelling a turn. Both need the focused pane via PaneManager,
+// the composer state, and AppearanceStore for slash commands.
 import { randomUUID } from 'node:crypto'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat } from './width.mjs'
@@ -9,6 +8,7 @@ import { applyCompletion } from './commands.mjs'
 
 // Status notes shown after a send, a cancel or a queue edit.
 const LABELS = Object.freeze({
+  editSwitchedDropped: '已切换会话，丢弃这次排队项编辑',
   queueRewritten: '已改写排队项',
   queueGone: '这条已经不在队列里了（大概已经开始跑了）',
   rewriteFailed: '改写失败：',
@@ -24,15 +24,19 @@ const LABELS = Object.freeze({
 })
 
 export function createActions(ctx) {
-  const { rpc, ui, panes, details, noteTimer, redraw, restore, openInPane, workspaces, keymap, jumpToSeq, jumpSearch } = ctx
-
-  const isSessionPane = p => Boolean(p) && (p.kind === undefined || p.kind === 'session')
-  const getTargetSessionPane = () => {
-    if (typeof ctx.activeSessionPane === 'function') return ctx.activeSessionPane()
-    const cur = panes[ctx.focus]
-    if (isSessionPane(cur)) return cur
-    return panes.find(isSessionPane) ?? cur
-  }
+  const {
+    rpc,
+    ui,
+    panes,
+    appearance,
+    noteTimer,
+    redraw,
+    restore,
+    workspaces,
+    keymap,
+    jumpToSeq,
+    jumpSearch,
+  } = ctx
 
   const setInput = value => {
     const next = String(value ?? '')
@@ -42,9 +46,9 @@ export function createActions(ctx) {
 
   const showNote = (text, level = 'info') => {
     if (ctx.toast?.show) {
-      ctx.toast.show(text, { level, paneIndex: ctx.focus })
-    } else {
-      ctx.extra.note = text
+      ctx.toast.show(text, { level, paneIndex: panes.focus })
+    } else if (panes.extra) {
+      panes.extra.note = text
       noteTimer?.()
     }
   }
@@ -64,14 +68,14 @@ export function createActions(ctx) {
       const replacement = ui.input.trim()
       ui.editing = null
       setInput('')
-      const targetPane = getTargetSessionPane()
+      const targetPane = panes.activeSessionPane()
       // The edit was borrowed from one session's queue. If the focused pane moved
       // on, sending it would rewrite (or fail to find) an item in another session's
       // queue and report it as "already running" -- drop it here instead.
       const movedOn = editingSessionId != null && String(editingSessionId) !== ''
         && String(editingSessionId) !== String(targetPane?.sessionId ?? '')
       if (movedOn) {
-        showNote('已切换会话，丢弃这次排队项编辑', 'warn')
+        showNote(LABELS.editSwitchedDropped, 'warn')
         redraw()
         return
       }
@@ -118,18 +122,23 @@ export function createActions(ctx) {
       redraw(); return
     }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
-    const targetSessionPane = getTargetSessionPane()
+    const targetSessionPane = panes.activeSessionPane()
     if (await runCommand(text, {
-      state: ctx.state, details, rpc, ui, extra: ctx.extra, noteTimer, redraw,
+      state: panes.state,
+      extra: panes.extra,
+      panes,
+      appearance,
+      rpc,
+      ui,
+      noteTimer,
+      redraw,
       toast: ctx.toast,
-      syntaxHighlight: ctx.syntaxHighlight,
-      codeBlockPrefix: ctx.codeBlockPrefix,
       sessionId: targetSessionPane?.sessionId,
-      paneIndex: ctx.focus,
-      workspaces, keymap, jumpToSeq, jumpSearch,
-      // Commands that produce a Session (fork) open it in the pane they came from.
-      openInPane: nextId => openInPane(targetSessionPane)(nextId),
-      openSplit: ctx.openSplit,
+      paneIndex: panes.focus,
+      workspaces,
+      keymap,
+      jumpToSeq,
+      jumpSearch,
       openSplitPicker: ctx.openSplitPicker,
       openSplitNew: ctx.openSplitNew,
       openRecentSwitcher: ctx.openRecentSwitcher,
@@ -137,28 +146,7 @@ export function createActions(ctx) {
       openGitView: ctx.openGitView,
       openFilesSplit: ctx.openFilesSplit,
       openGitSplit: ctx.openGitSplit,
-      setTheme: ctx.setTheme,
-      getThemeName: ctx.getThemeName,
-      setArtPack: ctx.setArtPack,
-      getArtPack: ctx.getArtPack,
-      setContrast: ctx.setContrast,
-      getContrast: ctx.getContrast,
-      palette: typeof ctx.getPalette === 'function' ? ctx.getPalette() : ctx.palette,
-      capability: typeof ctx.getCapability === 'function' ? ctx.getCapability() : ctx.capability,
-      width: typeof ctx.getWidth === 'function' ? ctx.getWidth() : ctx.width,
-      setOuterBorder: ctx.setOuterBorder,
-      getStatusBarLayout: ctx.getStatusBarLayout,
-      setStatusBarLayout: ctx.setStatusBarLayout,
-      getProcessStyle: ctx.getProcessStyle,
-      setProcessStyle: ctx.setProcessStyle,
-      getShowSessionId: ctx.getShowSessionId,
-      setShowSessionId: ctx.setShowSessionId,
-      getShowBranch: ctx.getShowBranch,
-      setShowBranch: ctx.setShowBranch,
-      getShowSparkline: ctx.getShowSparkline,
-      setShowSparkline: ctx.setShowSparkline,
-      getMascotMode: ctx.getMascotMode,
-      setMascotMode: ctx.setMascotMode,
+      getWidth: ctx.getWidth,
       copy: ctx.copy,
       stream: ctx.stream,
       osc52Available: ctx.osc52Available,
@@ -171,7 +159,7 @@ export function createActions(ctx) {
     })) return
     if (mode === 'steer') ui.steer = false
     redraw()
-    const targetPane = getTargetSessionPane()
+    const targetPane = panes.activeSessionPane()
     const targetSessionId = targetPane.sessionId
     const targetExtra = targetPane.extra
     try {
@@ -191,9 +179,9 @@ export function createActions(ctx) {
   }
 
   const cancel = async () => {
-    if (!ctx.extra.running) { showNote(LABELS.nothingRunning, 'info'); redraw(); return }
+    if (!panes.extra?.running) { showNote(LABELS.nothingRunning, 'info'); redraw(); return }
     try {
-      await rpc('session/cancel', { request: { sessionId: getTargetSessionPane().sessionId } })
+      await rpc('session/cancel', { request: { sessionId: panes.activeSessionPane().sessionId } })
       showNote(LABELS.cancelRequested, 'info')
     } catch (error) {
       showNote(LABELS.cancelFailed + formatErr(error), 'error')

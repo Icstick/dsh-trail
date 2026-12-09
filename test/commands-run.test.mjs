@@ -4,17 +4,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runCommand, formatNoteError, notifyNote, extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks } from '../src/ui/commands-run.mjs'
 import { buildUnits } from '../src/ui/view.mjs'
-import { createDetails, CATEGORIES } from '../src/ui/detail.mjs'
+import { CATEGORIES } from '../src/ui/detail.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 import { listLines } from '../src/ui/list-layer.mjs'
 import { buildSessionIndex, filterSessions } from '../src/ui/session-index.mjs'
 
 const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
-  const seen = { redraws: 0, exits: 0, timers: 0, opened: [] }
+  const seen = { redraws: 0, exits: 0, timers: 0, opened: [], splitOpened: [] }
   const calls = []
+  const appearance = createAppearanceStore({ env: {} })
   const ctx = {
     state: { projections },
-    details: createDetails(),
+    appearance,
+    details: appearance.details,
     rpc: async (method, args) => {
       calls.push({ method, args })
       return overrides[method] ?? rpcResult
@@ -23,7 +26,11 @@ const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
     extra: { note: '' },
     noteTimer: () => { seen.timers += 1 },
     redraw: () => { seen.redraws += 1 },
-    openInPane: id => { seen.opened.push(id) },
+    panes: {
+      activeSessionPane: () => ({ sessionId: ctx.sessionId }),
+      retargetPane: (_target, id) => { seen.opened.push(id) },
+      openSplit: id => { seen.splitOpened.push(id) },
+    },
     exit: () => { seen.exits += 1 },
     quit: () => { seen.exits += 1 },
     sessionId: 'session-test',
@@ -1091,12 +1098,10 @@ test('/new opens workspace picker when workspaces are registered, supports /new 
   assert.ok(ctx.ui.list.rows.some(r => r.label.includes('@路径')))
 })
 test('/sessions supports keystroke s to open in split pane and /home triggers goHome', async () => {
-  const splitOpened = []
   let wentHome = 0
-  const { ctx } = setup({}, {
+  const { ctx, seen } = setup({}, {
     items: [row('session-1', 'D:/a', 'First', 2), row('session-2', 'D:/b', 'Second', 1)],
   })
-  ctx.openSplit = id => { splitOpened.push(id) }
   ctx.goHome = () => { wentHome += 1 }
 
   await runCommand('/sessions', ctx)
@@ -1105,7 +1110,7 @@ test('/sessions supports keystroke s to open in split pane and /home triggers go
   const firstRow = ctx.ui.list.rows.find(r => r.label.includes('First'))
   assert.ok(firstRow?.keystrokes?.s)
   firstRow.keystrokes.s()
-  assert.deepEqual(splitOpened, ['session-1'])
+  assert.deepEqual(seen.splitOpened, ['session-1'])
   assert.equal(ctx.ui.list, null)
 
   assert.equal(await runCommand('/home', ctx), true)
@@ -1114,13 +1119,11 @@ test('/sessions supports keystroke s to open in split pane and /home triggers go
 
 test('/split supports picker, new, and keyword lookup', async () => {
   const pickerCalls = []
-  const splitOpened = []
-  const { ctx, calls } = setup({}, {
+  const { ctx, seen, calls } = setup({}, {
     items: [row('session-alpha', 'D:/a', '前端样式修复', 2), row('session-beta', 'D:/b', '后端连接重构', 1)],
   }, {
     'session/create': { sessionId: 'session-split-new' },
   })
-  ctx.openSplit = id => { splitOpened.push(id) }
   ctx.openSplitPicker = ori => { pickerCalls.push(ori) }
 
   await runCommand('/split', ctx)
@@ -1129,18 +1132,17 @@ test('/split supports picker, new, and keyword lookup', async () => {
 
   await runCommand('/split new', ctx)
   assert.ok(calls.some(c => c.method === 'session/create'))
-  assert.deepEqual(splitOpened, ['session-split-new'])
+  assert.deepEqual(seen.splitOpened, ['session-split-new'])
 
   await runCommand('/split 后端', ctx)
-  assert.deepEqual(splitOpened, ['session-split-new', 'session-beta'])
+  assert.deepEqual(seen.splitOpened, ['session-split-new', 'session-beta'])
 })
 
 test('/find searches loaded events and jumps to seq on Enter, and /theme + /border + /export work cleanly', async () => {
   const jumped = []
-  const themes = []
-  let borderState = false
   const written = []
   const { ctx } = setup()
+  ctx.appearance.setOuterBorder(false)
   ctx.state.header = { id: 'session-find01', title: '测试导出', cwd: 'D:/proj' }
   ctx.state.events = [
     { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '请检查路由错误' }] } },
@@ -1148,12 +1150,6 @@ test('/find searches loaded events and jumps to seq on Enter, and /theme + /bord
     { seq: 3, type: 'tool/call', data: { name: 'read_file', arguments: { path: 'src/main.mjs' } } },
   ]
   ctx.jumpToSeq = seq => { jumped.push(seq); return true }
-  ctx.setTheme = name => { themes.push(name) }
-  ctx.getThemeName = () => themes[themes.length - 1] ?? 'midnight'
-  ctx.setOuterBorder = val => {
-    borderState = typeof val === 'boolean' ? val : !borderState
-    return borderState
-  }
   ctx.writeFile = (p, content) => { written.push({ path: p, content }) }
 
   await runCommand('/find 路由', ctx)
@@ -1165,16 +1161,16 @@ test('/find searches loaded events and jumps to seq on Enter, and /theme + /bord
   assert.equal(ctx.ui.list, null)
 
   await runCommand('/theme nord-mist', ctx)
-  assert.deepEqual(themes, ['nord-mist'])
+  assert.equal(ctx.appearance.themeName, 'nord-mist')
   await runCommand('/theme', ctx)
   assert.equal(ctx.ui.list.rows.length, 6)
   ctx.ui.list.rows[2].onEnter()
-  assert.equal(themes[1], 'catppuccin-mocha')
+  assert.equal(ctx.appearance.themeName, 'catppuccin-mocha')
 
   await runCommand('/border on', ctx)
-  assert.equal(borderState, true)
+  assert.equal(ctx.appearance.outerBorder, true)
   await runCommand('/border', ctx)
-  assert.equal(borderState, false)
+  assert.equal(ctx.appearance.outerBorder, false)
 
   await runCommand('/export notes.md --tools', ctx)
   assert.equal(written.length, 1)
@@ -1190,7 +1186,6 @@ test('M3 commands: /find highlight+clear+--next/--prev, /copy channel reporting,
   const jumpSearchCalls = []
   const recentCalls = []
   const written = []
-  let mascotMode = 'idle'
 
   ctx.state.events = [
     { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '排查 route 问题' }] } },
@@ -1206,8 +1201,6 @@ test('M3 commands: /find highlight+clear+--next/--prev, /copy channel reporting,
   ctx.jumpSearch = d => { jumpSearchCalls.push(d); return true }
   ctx.openRecentSwitcher = async () => { recentCalls.push(true) }
   ctx.writeFile = (p, content) => { written.push({ path: p, content }) }
-  ctx.getMascotMode = () => mascotMode
-  ctx.setMascotMode = m => { mascotMode = m }
 
   // 1. /find matches tool/ptc-dispatch + turn/error + sets ui.search, --next/--prev delegates, empty /find clears
   await runCommand('/find route', ctx)
@@ -1254,14 +1247,14 @@ test('M3 commands: /find highlight+clear+--next/--prev, /copy channel reporting,
   assert.ok(ctx.ui.list)
   assert.equal(ctx.ui.list.rows.length, 5)
   ctx.ui.list.rows[2].onEnter()
-  assert.equal(mascotMode, 'slacking')
+  assert.equal(ctx.appearance.mascotMode, 'slacking')
 
   await runCommand('/mascot preview duo', ctx)
   assert.ok(Array.isArray(ctx.ui.popupOverride))
   assert.ok(ctx.ui.popupOverride[0].includes('双人互动'))
 
   await runCommand('/mascot auto', ctx)
-  assert.equal(mascotMode, 'auto')
+  assert.equal(ctx.appearance.mascotMode, 'auto')
   await runCommand('/mascot invalid', ctx)
   assert.match(ctx.extra.note, /用法：\/mascot/)
 })
@@ -1387,38 +1380,6 @@ test('/layout, /style, /events, and /help live appearance commands validate args
   const toasts = []
   ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
 
-  let curLayout = 'C'
-  let curStyle = 2
-  let curId = true
-  let curBranch = true
-  let curSpark = true
-
-  ctx.getStatusBarLayout = () => curLayout
-  ctx.setStatusBarLayout = val => {
-    curLayout = val === 'B' ? 'B' : 'C'
-    return curLayout
-  }
-  ctx.getProcessStyle = () => curStyle
-  ctx.setProcessStyle = val => {
-    curStyle = [1, 2, 3].includes(val) ? val : 2
-    return curStyle
-  }
-  ctx.getShowSessionId = () => curId
-  ctx.setShowSessionId = v => {
-    curId = typeof v === 'boolean' ? v : !curId
-    return curId
-  }
-  ctx.getShowBranch = () => curBranch
-  ctx.setShowBranch = v => {
-    curBranch = typeof v === 'boolean' ? v : !curBranch
-    return curBranch
-  }
-  ctx.getShowSparkline = () => curSpark
-  ctx.setShowSparkline = v => {
-    curSpark = typeof v === 'boolean' ? v : !curSpark
-    return curSpark
-  }
-
   // /help documents /layout, /style, and /copy CLI fallback
   assert.equal(await runCommand('/help', ctx), true)
   const helpLabels = ctx.ui.list.rows.map(r => r.label).join('\n')
@@ -1429,32 +1390,32 @@ test('/layout, /style, /events, and /help live appearance commands validate args
 
   // Direct /layout variants and aliases
   assert.equal(await runCommand('/layout B', ctx), true)
-  assert.equal(curLayout, 'B')
+  assert.equal(ctx.appearance.statusBarLayout, 'B')
   assert.equal(toasts.at(-1).opts.level, 'success')
 
   assert.equal(await runCommand('/layout split-anchor', ctx), true)
-  assert.equal(curLayout, 'C')
+  assert.equal(ctx.appearance.statusBarLayout, 'C')
 
   assert.equal(await runCommand('/layout top-double', ctx), true)
-  assert.equal(curLayout, 'B')
+  assert.equal(ctx.appearance.statusBarLayout, 'B')
 
   assert.equal(await runCommand('/layout id off', ctx), true)
-  assert.equal(curId, false)
+  assert.equal(ctx.appearance.showSessionId, false)
   assert.equal(await runCommand('/layout id', ctx), true)
-  assert.equal(curId, true)
+  assert.equal(ctx.appearance.showSessionId, true)
   assert.equal(await runCommand('/layout branch off', ctx), true)
-  assert.equal(curBranch, false)
+  assert.equal(ctx.appearance.showBranch, false)
   assert.equal(await runCommand('/layout spark off', ctx), true)
-  assert.equal(curSpark, false)
+  assert.equal(ctx.appearance.showSparkline, false)
   assert.equal(await runCommand('/layout spark on', ctx), true)
-  assert.equal(curSpark, true)
+  assert.equal(ctx.appearance.showSparkline, true)
 
   // Invalid /layout args warn without mutating state
   assert.equal(await runCommand('/layout bogus', ctx), true)
-  assert.equal(curLayout, 'B')
+  assert.equal(ctx.appearance.statusBarLayout, 'B')
   assert.equal(toasts.at(-1).opts.level, 'warn')
   assert.equal(await runCommand('/layout id maybe', ctx), true)
-  assert.equal(curId, true)
+  assert.equal(ctx.appearance.showSessionId, true)
   assert.equal(toasts.at(-1).opts.level, 'warn')
 
   // Bare /layout opens interactive picker
@@ -1462,30 +1423,30 @@ test('/layout, /style, /events, and /help live appearance commands validate args
   assert.ok(ctx.ui.list)
   assert.equal(ctx.ui.list.rows.length, 5)
   ctx.ui.list.rows[0].onEnter() // switch back to C
-  assert.equal(curLayout, 'C')
+  assert.equal(ctx.appearance.statusBarLayout, 'C')
   assert.equal(ctx.ui.list, null)
 
   // Direct /style and /events variants + aliases
   assert.equal(await runCommand('/style 1', ctx), true)
-  assert.equal(curStyle, 1)
+  assert.equal(ctx.appearance.processStyle, 1)
   assert.equal(toasts.at(-1).opts.level, 'success')
 
   assert.equal(await runCommand('/events 3', ctx), true)
-  assert.equal(curStyle, 3)
+  assert.equal(ctx.appearance.processStyle, 3)
 
   assert.equal(await runCommand('/style rail', ctx), true)
-  assert.equal(curStyle, 1)
+  assert.equal(ctx.appearance.processStyle, 1)
   assert.equal(await runCommand('/style tree', ctx), true)
-  assert.equal(curStyle, 2)
+  assert.equal(ctx.appearance.processStyle, 2)
   assert.equal(await runCommand('/events pill', ctx), true)
-  assert.equal(curStyle, 3)
+  assert.equal(ctx.appearance.processStyle, 3)
 
   // Invalid /style / /events args warn without mutating state
   assert.equal(await runCommand('/style bogus', ctx), true)
-  assert.equal(curStyle, 3)
+  assert.equal(ctx.appearance.processStyle, 3)
   assert.equal(toasts.at(-1).opts.level, 'warn')
   assert.equal(await runCommand('/events 9', ctx), true)
-  assert.equal(curStyle, 3)
+  assert.equal(ctx.appearance.processStyle, 3)
   assert.equal(toasts.at(-1).opts.level, 'warn')
 
   // Bare /style opens interactive picker
@@ -1493,14 +1454,13 @@ test('/layout, /style, /events, and /help live appearance commands validate args
   assert.ok(ctx.ui.list)
   assert.equal(ctx.ui.list.rows.length, 3)
   ctx.ui.list.rows[1].onEnter() // select style 2
-  assert.equal(curStyle, 2)
+  assert.equal(ctx.appearance.processStyle, 2)
   assert.equal(ctx.ui.list, null)
 })
 
 test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles Style 2 member IDs', async () => {
   const { ctx } = setup()
-  let curStyle = 1
-  ctx.getProcessStyle = () => curStyle
+  ctx.appearance.setProcessStyle(1)
   ctx.ui.folded = new Set()
   ctx.state.events = [
     { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
@@ -1515,7 +1475,7 @@ test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles 
   assert.match(ctx.extra.note, /已折叠最后一条（e3）/)
 
   // Switch to Style 2: group 'e1' stays collapsed; /fold clears 'e3' fold override and expands canonical group 'e1', then collapses it back
-  curStyle = 2
+  ctx.appearance.setProcessStyle(2)
   assert.equal(buildUnits(ctx.state, { width: 120, details: ctx.details.values, theme: null, processStyle: 2, folded: ctx.ui.folded })[0].collapsed, true)
   assert.equal(await runCommand('/fold', ctx), true)
   assert.equal(ctx.ui.folded.has('e3'), false)
@@ -1527,7 +1487,7 @@ test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles 
   assert.match(ctx.extra.note, /已折叠最后一条（e1）/)
 
   // Style 3: /fold targets the last Style 3 unit ('e3')
-  curStyle = 3
+  ctx.appearance.setProcessStyle(3)
   assert.equal(await runCommand('/fold', ctx), true)
   assert.equal(ctx.ui.folded.has('e3'), true)
   assert.match(ctx.extra.note, /已折叠最后一条（e3）/)
@@ -1535,7 +1495,7 @@ test('/fold passes active processStyle to lastVisibleUnitId and cleanly toggles 
 
 test('/fold toast polarity matches visual collapsed/expanded state on settled Style 2 process groups', async () => {
   const { ctx } = setup()
-  ctx.getProcessStyle = () => 2
+  ctx.appearance.setProcessStyle(2)
   ctx.ui.folded = new Set()
   ctx.state.events = [
     { seq: 1, type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'read_file', arguments: { path: 'a.mjs' } } },
@@ -1659,17 +1619,10 @@ test('/sessions leaves a cwd hit unpainted: it sorts, it does not colour', async
   assert.equal(lines[at].includes(paintPalette.accent), false, 'a cwd hit is not painted')
 })
 
-test('/contrast validates args, opens 3-row interactive picker, and updates contrast via setContrast', async () => {
+test('/contrast validates args, opens 3-row interactive picker, and updates contrast via appearance store', async () => {
   const { ctx } = setup()
   const toasts = []
   ctx.toast = { show: (msg, opts) => toasts.push({ msg, opts }) }
-
-  let curContrast = 1.0
-  ctx.getContrast = () => curContrast
-  ctx.setContrast = val => {
-    curContrast = Number(val)
-    return curContrast
-  }
 
   // /help documents /contrast
   assert.equal(await runCommand('/help', ctx), true)
@@ -1679,26 +1632,26 @@ test('/contrast validates args, opens 3-row interactive picker, and updates cont
 
   // Direct /contrast arguments
   assert.equal(await runCommand('/contrast 1.15', ctx), true)
-  assert.equal(curContrast, 1.15)
+  assert.equal(ctx.appearance.contrast, 1.15)
   assert.equal(toasts.at(-1).opts.level, 'success')
   assert.match(toasts.at(-1).msg, /1\.15/)
 
   assert.equal(await runCommand('/contrast 0.9', ctx), true)
-  assert.equal(curContrast, 0.9)
+  assert.equal(ctx.appearance.contrast, 0.9)
   assert.equal(toasts.at(-1).opts.level, 'success')
 
   assert.equal(await runCommand('/contrast 1', ctx), true)
-  assert.equal(curContrast, 1.0)
+  assert.equal(ctx.appearance.contrast, 1.0)
   assert.match(toasts.at(-1).msg, /1\.0/)
 
   // Invalid /contrast value warns without mutating state
   assert.equal(await runCommand('/contrast 2.5', ctx), true)
-  assert.equal(curContrast, 1.0)
+  assert.equal(ctx.appearance.contrast, 1.0)
   assert.equal(toasts.at(-1).opts.level, 'warn')
   assert.match(toasts.at(-1).msg, /无效对比度/)
 
   assert.equal(await runCommand('/contrast bogus', ctx), true)
-  assert.equal(curContrast, 1.0)
+  assert.equal(ctx.appearance.contrast, 1.0)
   assert.equal(toasts.at(-1).opts.level, 'warn')
 
   // Bare /contrast opens 3-row picker
@@ -1707,7 +1660,7 @@ test('/contrast validates args, opens 3-row interactive picker, and updates cont
   assert.equal(ctx.ui.list.rows.length, 3)
   assert.match(ctx.ui.list.rows[1].label, /^● 1\.0/)
   ctx.ui.list.rows[2].onEnter()
-  assert.equal(curContrast, 1.15)
+  assert.equal(ctx.appearance.contrast, 1.15)
   assert.equal(ctx.ui.list, null)
   assert.equal(toasts.at(-1).opts.level, 'success')
 })

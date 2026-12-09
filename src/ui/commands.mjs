@@ -2,6 +2,7 @@
 // line only has to ask "what should I show above me now".
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { ART_PACK_OPTIONS } from './art-pack.mjs'
+import { THEME_OPTIONS, CONTRAST_OPTIONS } from '../config.mjs'
 
 export const COMMANDS = [
   { name: '/details', description: '九类消息详细度 [类别] [档位]' },
@@ -47,21 +48,6 @@ export const NO_ARG_COMMANDS = new Set([
   '/recent',
   '/git',
 ])
-
-const CONTRAST_HINTS = [
-  ['0.9', '柔和（降低前景色差）'],
-  ['1.0', '标准（默认，原始主题配色）'],
-  ['1.15', '高对比（增强前景色差）'],
-]
-
-const THEME_HINTS = [
-  ['midnight', '深蓝（默认）'],
-  ['nord-mist', '低对比冷灰'],
-  ['catppuccin-mocha', '暖调深色'],
-  ['paper-light', '浅底黑字'],
-  ['violet-frost', '浅底紫调'],
-  ['mono', '黑白单色'],
-]
 
 const WORKSPACE_SUBS = [
   ['new', '注册工作区 <目录>'],
@@ -146,9 +132,9 @@ export function completionFor(input, opts = {}) {
 
   if (head === '/theme' && parts.length === 2) {
     const q = parts[1].toLowerCase()
-    return THEME_HINTS
-      .filter(([name]) => name.startsWith(q))
-      .map(([name, description]) => ({ text: name, description, replace: '/theme ' + name }))
+    return THEME_OPTIONS
+      .filter(opt => opt.id.startsWith(q))
+      .map(opt => ({ text: opt.id, description: opt.desc, replace: '/theme ' + opt.id }))
   }
 
   if (head === '/artpack' && parts.length === 2) {
@@ -160,9 +146,10 @@ export function completionFor(input, opts = {}) {
 
   if (head === '/contrast' && parts.length === 2) {
     const q = parts[1].toLowerCase()
-    return CONTRAST_HINTS
-      .filter(([val]) => val.startsWith(q))
-      .map(([val, description]) => ({ text: val, description, replace: '/contrast ' + val }))
+    return CONTRAST_OPTIONS
+      .map(opt => ({ val: opt.id === 1 ? '1.0' : String(opt.id), desc: opt.desc }))
+      .filter(opt => opt.val.startsWith(q))
+      .map(opt => ({ text: opt.val, description: opt.desc, replace: '/contrast ' + opt.val }))
   }
 
   if (head === '/border' && parts.length === 2) {

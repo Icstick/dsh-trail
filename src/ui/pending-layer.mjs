@@ -79,7 +79,9 @@ export function createPendingLayer({
     ?? null
 
   const buildPaneBadge = (item, ctx) => {
-    const paneList = Array.isArray(ctx?.panes) ? ctx.panes : (Array.isArray(panes) ? panes : [])
+    const ctxPanes = Array.isArray(ctx?.panes) ? ctx.panes : (Array.isArray(ctx?.panes?.panes) ? ctx.panes.panes : null)
+    const basePanes = Array.isArray(panes) ? panes : (Array.isArray(panes?.panes) ? panes.panes : [])
+    const paneList = ctxPanes ?? basePanes
     const multiPane = Boolean(ctx?.split ?? isSplit()) || paneList.length > 1
     if (!multiPane) return ''
     const hasAgentId = item.agentId != null && String(item.agentId) !== ''

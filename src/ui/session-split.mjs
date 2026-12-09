@@ -1,7 +1,9 @@
-// Split-pane controller: dynamic opening, picker, new-in-split, swapping, and mouse hit-testing.
+// Split-pane controller: picker, new-in-split, recent switcher, and mouse hit-testing
+// backed by PaneManager and src/session/session-index.mjs.
 import process from 'node:process'
-import { titleOf, shortCwd, shortAge } from '../render/text.mjs'
+import { shortCwd, shortAge } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
+import { buildSessionIndex, sortSessions } from '../session/session-index.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
 
@@ -30,6 +32,15 @@ const LABELS = Object.freeze({
   recentFetchFailed: '拉取最近会话失败：',
 })
 
+function archivedSetOf(items, workspaces) {
+  const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
+  const archived = new Set()
+  for (const item of items) {
+    if (item?.sessionId && isArchived(item.sessionId)) archived.add(item.sessionId)
+  }
+  return archived
+}
+
 export function createSplitController({
   panes,
   rpc,
@@ -37,99 +48,25 @@ export function createSplitController({
   toast,
   screen,
   workspaces,
-  getFocus,
-  setFocus,
-  setOrientation,
-  setSplit,
-  syncFocusedRefs,
   isFinished,
-  createPaneFor,
-  openInPane,
   requestRedraw,
-  getMruTimestamp = () => 0,
-  activeSessionPane = null,
 }) {
-  const isSessionPane = pane => Boolean(pane) && (!pane.kind || pane.kind === 'session')
-  const resolveSessionPane = () => {
-    if (typeof activeSessionPane === 'function') return activeSessionPane()
-    const cur = panes[getFocus()]
-    if (isSessionPane(cur)) return cur
-    return panes.find(isSessionPane) ?? cur ?? null
-  }
-
-  const openSplit = (nextSessionId, nextOrientation = null) => {
-    if (!nextSessionId) return
-    if (nextOrientation === 'vertical' || nextOrientation === 'horizontal') {
-      setOrientation(nextOrientation)
-    }
-    if (panes.length < 2) {
-      const nextPane = createPaneFor(nextSessionId)
-      panes.push(nextPane)
-      nextPane.start()
-      setSplit(true)
-      setFocus(panes.length - 1)
-    } else {
-      const targetIdx = getFocus() === 0 ? 1 : 0
-      const targetPane = panes[targetIdx]
-      if (isSessionPane(targetPane)) {
-        openInPane(targetPane)(nextSessionId)
-      } else {
-        try { targetPane?.stop?.() } catch {}
-        const nextPane = createPaneFor(nextSessionId)
-        panes[targetIdx] = nextPane
-        nextPane.start()
-        syncFocusedRefs()
-      }
-      setSplit(true)
-      requestRedraw()
-    }
-  }
-
-  const openToolSplit = (toolPane, nextOrientation = null) => {
-    if (!toolPane) return
-    if (nextOrientation === 'vertical' || nextOrientation === 'horizontal') {
-      setOrientation(nextOrientation)
-    }
-    if (panes.length < 2) {
-      panes.push(toolPane)
-      toolPane.start?.()
-      setSplit(true)
-      setFocus(panes.length - 1)
-    } else {
-      let targetIdx = getFocus() === 0 ? 1 : 0
-      const sessionCount = panes.filter(isSessionPane).length
-      if (isSessionPane(panes[targetIdx]) && sessionCount <= 1) {
-        const nonSessionIdx = panes.findIndex(p => !isSessionPane(p))
-        if (nonSessionIdx >= 0) targetIdx = nonSessionIdx
-      }
-      const replaced = panes[targetIdx]
-      try { replaced?.stop?.() } catch {}
-      panes[targetIdx] = toolPane
-      toolPane.start?.()
-      setSplit(true)
-      setFocus(targetIdx)
-      requestRedraw()
-    }
-  }
+  const openSplit = (nextSessionId, nextOrientation = null) => panes.openSplit(nextSessionId, nextOrientation)
+  const openToolSplit = (toolPane, nextOrientation = null) => panes.openToolSplit(toolPane, nextOrientation)
 
   let splitPickerLoading = false
   const openSplitPicker = async (nextOrientation = null) => {
     if (splitPickerLoading || isFinished()) return
     splitPickerLoading = true
-    const focus = getFocus()
+    const focus = panes.focus
     try {
       const result = await rpc('session/list', { _request: {} })
       if (isFinished()) return
-      const currentId = resolveSessionPane()?.sessionId ?? null
-      const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
-      const items = (result?.items ?? [])
-        .filter(item => item?.origin !== 'subagent' && !isArchived(item.sessionId))
-        .sort((left, right) => {
-          const leftCur = left.sessionId === currentId ? 1 : 0
-          const rightCur = right.sessionId === currentId ? 1 : 0
-          if (leftCur !== rightCur) return leftCur - rightCur
-          return (right.updatedAt ?? 0) - (left.updatedAt ?? 0)
-        })
+      const currentId = panes.activeSessionPane()?.sessionId ?? null
+      const rawItems = Array.isArray(result?.items) ? result.items : []
+      const { entries } = buildSessionIndex(rawItems, { archived: archivedSetOf(rawItems, workspaces) })
+      const items = sortSessions(entries)
+        .sort((left, right) => (left.id === currentId ? 1 : 0) - (right.id === currentId ? 1 : 0))
         .slice(0, 40)
       if (items.length === 0) {
         toast.show(LABELS.noSessions, { level: 'info', paneIndex: focus })
@@ -141,17 +78,17 @@ export function createSplitController({
       openList(ui, {
         title: LABELS.pickTitlePrefix + items.length + LABELS.pickTitleSuffix,
         hint: LABELS.pickHint,
-        rows: items.map(item => ({
-          label: (item.sessionId === currentId ? LABELS.currentTag : '')
-            + clipWithEllipsis(titleOf(item), 26)
+        rows: items.map(entry => ({
+          label: (entry.id === currentId ? LABELS.currentTag : '')
+            + clipWithEllipsis(entry.title, 26)
             + '  ·  '
-            + shortCwd(item.cwd)
+            + shortCwd(entry.cwd)
             + '  ·  '
-            + shortAge(item.updatedAt),
+            + shortAge(entry.updatedAt),
           onEnter: () => {
             closeList(ui)
-            openSplit(item.sessionId, nextOrientation)
-            toast.show(LABELS.openedPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+            openSplit(entry.id, nextOrientation)
+            toast.show(LABELS.openedPrefix + clipWithEllipsis(entry.title, 24), { level: 'success', paneIndex: panes.focus })
             requestRedraw()
           },
         })),
@@ -159,7 +96,7 @@ export function createSplitController({
       requestRedraw()
     } catch (error) {
       const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
-      toast.show(LABELS.fetchFailed + msg, { level: 'error', paneIndex: getFocus() })
+      toast.show(LABELS.fetchFailed + msg, { level: 'error', paneIndex: panes.focus })
       requestRedraw()
     } finally {
       splitPickerLoading = false
@@ -167,32 +104,28 @@ export function createSplitController({
   }
 
   const swapPanes = () => {
-    const focus = getFocus()
-    if (panes.length < 2) {
+    const focus = panes.focus
+    if (!panes.swapPanes()) {
       toast.show(LABELS.onlyOnePane, { level: 'warn', paneIndex: focus })
       requestRedraw()
       return
     }
-    const tmp = panes[0]
-    panes[0] = panes[1]
-    panes[1] = tmp
-    syncFocusedRefs()
     toast.show(LABELS.swapped, { level: 'info', paneIndex: focus })
     requestRedraw()
   }
 
   const openSplitNew = async () => {
     try {
-      const focus = getFocus()
-      const targetCwd = resolveSessionPane()?.state?.header?.cwd || panes[focus]?.cwd || process.cwd()
+      const focus = panes.focus
+      const targetCwd = panes.activeSessionPane()?.state?.header?.cwd || panes.panes[focus]?.cwd || process.cwd()
       const created = await rpc('session/create', { request: { cwd: targetCwd } })
       if (!created?.sessionId) throw new Error(LABELS.missingSessionId)
       openSplit(created.sessionId)
-      toast.show(LABELS.createdPrefix + clipFlat(String(created.sessionId).replace(/^session-/, ''), 8), { level: 'success', paneIndex: getFocus() })
+      toast.show(LABELS.createdPrefix + clipFlat(String(created.sessionId).replace(/^session-/, ''), 8), { level: 'success', paneIndex: panes.focus })
       requestRedraw()
     } catch (error) {
       const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
-      toast.show(LABELS.createFailed + msg, { level: 'error', paneIndex: getFocus() })
+      toast.show(LABELS.createFailed + msg, { level: 'error', paneIndex: panes.focus })
       requestRedraw()
     }
   }
@@ -201,18 +134,18 @@ export function createSplitController({
   const openRecentSwitcher = async () => {
     if (recentSwitcherLoading || isFinished()) return
     recentSwitcherLoading = true
-    const focus = getFocus()
+    const focus = panes.focus
     try {
       const result = await rpc('session/list', { _request: {} })
       if (isFinished()) return
-      const currentId = resolveSessionPane()?.sessionId ?? null
-      const isArchived = id => workspaces?.state?.isArchived?.(id) ?? false
-      const scoreOf = item => Math.max(Number(item?.updatedAt) || 0, Number(getMruTimestamp(item?.sessionId)) || 0)
-      const items = (result?.items ?? [])
-        .filter(item => item?.origin !== 'subagent' && !isArchived(item.sessionId))
+      const currentId = panes.activeSessionPane()?.sessionId ?? null
+      const rawItems = Array.isArray(result?.items) ? result.items : []
+      const { entries } = buildSessionIndex(rawItems, { archived: archivedSetOf(rawItems, workspaces) })
+      const scoreOf = entry => Math.max(Number(entry?.updatedAt) || 0, Number(panes.getMruTimestamp(entry?.id)) || 0)
+      const items = sortSessions(entries)
         .sort((left, right) => {
-          const leftCur = left.sessionId === currentId ? 1 : 0
-          const rightCur = right.sessionId === currentId ? 1 : 0
+          const leftCur = left.id === currentId ? 1 : 0
+          const rightCur = right.id === currentId ? 1 : 0
           if (leftCur !== rightCur) return leftCur - rightCur
           return scoreOf(right) - scoreOf(left)
         })
@@ -226,37 +159,35 @@ export function createSplitController({
       ui.popupOverride = null
       openList(ui, {
         title: LABELS.recentTitlePrefix + (focus + 1) + LABELS.recentTitleMid + items.length + LABELS.recentTitleSuffix,
-        hint: panes.length > 1
-          ? LABELS.recentHintBoth
-          : LABELS.recentHintOne,
-        rows: items.map(item => ({
-          label: (item.sessionId === currentId ? LABELS.currentTag : '')
-            + clipWithEllipsis(titleOf(item), 26)
+        hint: panes.count > 1 ? LABELS.recentHintBoth : LABELS.recentHintOne,
+        rows: items.map(entry => ({
+          label: (entry.id === currentId ? LABELS.currentTag : '')
+            + clipWithEllipsis(entry.title, 26)
             + '  ·  '
-            + shortCwd(item.cwd)
+            + shortCwd(entry.cwd)
             + '  ·  '
-            + shortAge(item.updatedAt),
+            + shortAge(entry.updatedAt),
           onEnter: () => {
             closeList(ui)
-            openInPane(panes[getFocus()])(item.sessionId)
-            toast.show(LABELS.switchedPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+            panes.retargetPane(panes.focusedPane, entry.id)
+            toast.show(LABELS.switchedPrefix + clipWithEllipsis(entry.title, 24), { level: 'success', paneIndex: panes.focus })
             requestRedraw()
           },
           keystrokes: {
-            ...(panes.length > 1
+            ...(panes.count > 1
               ? {
                   o: () => {
                     closeList(ui)
-                    openSplit(item.sessionId)
-                    toast.show(LABELS.switchedSplitPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+                    openSplit(entry.id)
+                    toast.show(LABELS.switchedSplitPrefix + clipWithEllipsis(entry.title, 24), { level: 'success', paneIndex: panes.focus })
                     requestRedraw()
                   },
                 }
               : {}),
             s: () => {
               closeList(ui)
-              openSplit(item.sessionId)
-              toast.show(LABELS.switchedSplitPrefix + clipWithEllipsis(titleOf(item), 24), { level: 'success', paneIndex: getFocus() })
+              openSplit(entry.id)
+              toast.show(LABELS.switchedSplitPrefix + clipWithEllipsis(entry.title, 24), { level: 'success', paneIndex: panes.focus })
               requestRedraw()
             },
           },
@@ -265,7 +196,7 @@ export function createSplitController({
       requestRedraw()
     } catch (error) {
       const msg = clipFlat(cleanInline(String(error?.message ?? error)), 48)
-      toast.show(LABELS.recentFetchFailed + msg, { level: 'error', paneIndex: getFocus() })
+      toast.show(LABELS.recentFetchFailed + msg, { level: 'error', paneIndex: panes.focus })
       requestRedraw()
     } finally {
       recentSwitcherLoading = false

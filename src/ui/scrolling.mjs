@@ -2,10 +2,13 @@
 export function createScrolling({ panes, screen, getFocus, isSplit, redraw }) {
   // Positive lines = look further back (bigger distance from the bottom).
   const scrollBy = (lines, targetIndex = null) => {
-    const focus = (typeof targetIndex === 'number' && panes[targetIndex]) ? targetIndex : getFocus()
-    const pane = panes[focus]
+    const paneList = Array.isArray(panes) ? panes : (panes?.panes ?? [])
+    const focusIdx = typeof getFocus === 'function' ? getFocus() : (panes?.focus ?? 0)
+    const focus = (typeof targetIndex === 'number' && paneList[targetIndex]) ? targetIndex : focusIdx
+    const pane = paneList[focus]
     if (!pane) return
-    const visibleIndex = isSplit() ? focus : 0
+    const splitOn = typeof isSplit === 'function' ? isSplit() : Boolean(panes?.split)
+    const visibleIndex = splitOn ? focus : 0
     const metrics = screen.paneMetrics?.[visibleIndex]
     const paneRows = metrics?.total ?? screen.paneTotals?.[visibleIndex] ?? screen.lastTotal ?? 0
     const bodyRows = Math.max(1, metrics?.bodyRows ?? screen.lastBody ?? 1)

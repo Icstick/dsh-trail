@@ -3,8 +3,26 @@ import { shortAge, shortCwd } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { clipFlat } from '../ui/width.mjs'
 import { ART_PACK_OPTIONS, normalizeArtPack } from '../ui/art-pack.mjs'
-import { normalizeStatusBarLayout, normalizeProcessStyle, normalizeContrast } from '../config.mjs'
+import {
+  THEME_OPTIONS,
+  SYSTEM_DETAIL_OPTIONS,
+  STATUS_BAR_LAYOUT_OPTIONS,
+  PROCESS_STYLE_OPTIONS,
+  CONTRAST_OPTIONS,
+  BOOLEAN_PREF_OPTIONS,
+  normalizeStatusBarLayout,
+  normalizeProcessStyle,
+  normalizeContrast,
+} from '../config.mjs'
 import { buildSessionIndex, sortSessions } from '../ui/session-index.mjs'
+
+export {
+  THEME_OPTIONS,
+  SYSTEM_DETAIL_OPTIONS,
+  STATUS_BAR_LAYOUT_OPTIONS,
+  PROCESS_STYLE_OPTIONS,
+  CONTRAST_OPTIONS,
+}
 
 // Page titles, item labels and descriptions for the multi-level Home menu.
 const LABELS = Object.freeze({
@@ -111,51 +129,6 @@ const LABELS = Object.freeze({
   initConfigDesc: '仅在文件不存在时创建',
   contrastFallback: '1.0 · 标准（默认）',
 })
-
-export const THEME_OPTIONS = [
-  { id: 'midnight', label: 'midnight', desc: '深蓝（默认）' },
-  { id: 'nord-mist', label: 'nord-mist', desc: '低对比冷灰' },
-  { id: 'catppuccin-mocha', label: 'catppuccin-mocha', desc: '暖调深色' },
-  { id: 'paper-light', label: 'paper-light', desc: '浅底黑字' },
-  { id: 'violet-frost', label: 'violet-frost', desc: '浅底紫调' },
-  { id: 'mono', label: 'mono', desc: '黑白单色' },
-]
-
-export const SYSTEM_DETAIL_OPTIONS = [
-  { id: 'collapsed', label: 'collapsed', desc: '折叠为单行' },
-  { id: 'hidden', label: 'hidden', desc: '隐藏后台注入消息' },
-  { id: 'full', label: 'full', desc: '完整展开' },
-]
-
-export const STATUS_BAR_LAYOUT_OPTIONS = [
-  { id: 'C', label: 'C · 单行静态顶栏', desc: '上身份 + 下分割线瞬态（默认）' },
-  { id: 'B', label: 'B · 双层工作台顶栏', desc: '双行状态、任务计数与配额条' },
-]
-
-export const PROCESS_STYLE_OPTIONS = [
-  { id: 1, label: '1 · 统一左轨状态槽', desc: '2 列状态槽 + 连续左轨' },
-  { id: 2, label: '2 · 聚合步骤树', desc: '可折叠分组 + 内联 Diff（默认）' },
-  { id: 3, label: '3 · 语义微胶囊列', desc: '着色锚点（basic16/NO_COLOR 降级为 [TAG]）' },
-]
-
-export const CONTRAST_OPTIONS = [
-  { id: 0.9, label: '0.9 · 柔和', desc: '降低对比度，柔和护眼' },
-  { id: 1.0, label: '1.0 · 标准（默认）', desc: '原始主题配色' },
-  { id: 1.15, label: '1.15 · 高对比', desc: '增强前景色差，清晰锐利' },
-]
-
-const PREF_BOOL_TOGGLES = [
-  ['pref-syntax', '代码语法高亮', 'syntaxHighlight', true, '代码块关键字着色'],
-  ['pref-code-prefix', '代码块左侧竖线', 'codeBlockPrefix', true, '关闭后方便直接鼠标框选复制'],
-  ['pref-sidepanel-work', '侧栏 [work-state] 摘要', 'sidepanelWorkState', true, '>=120 列时在右侧栏显示进展'],
-  ['pref-outer-border', '全屏外边框', 'outerBorder', true, '终端外围圆角边框'],
-  ['pref-show-session-id', '顶栏显示会话短 #ID', 'showSessionId', true, '控制顶栏是否显示短会话 ID'],
-  ['pref-show-branch', '顶栏显示目录与分支', 'showBranch', true, '控制顶栏是否显示工作目录与 Git 分支'],
-  ['pref-show-sparkline', '显示速率盲文微图', 'showSparkline', true, '在运行遥测旁显示输出速率走势'],
-  ['pref-ascii-art', 'ASCII 装饰', 'asciiArt', true, '主菜单与空会话的鲸鱼娘 ASCII 图'],
-  ['pref-bell-pending', '待审批/提问响铃', 'bellOnPending', true, '收到审批或提问时响铃'],
-  ['pref-bell-turn-end', '回合结束响铃', 'bellOnTurnEnd', false, '回复完成时响铃'],
-]
 
 const backItem = () => ({ id: 'back', label: LABELS.back, action: { type: 'back' } })
 const subItem = (id, label, submenu, badge, description, extra) =>
@@ -562,9 +535,9 @@ function buildServeMenu({ connected, daemonStatus }) {
   }
 }
 
-function buildPrefsMenu({ config, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow }) {
-  const orientLabel = config?.orientation === 'horizontal' ? LABELS.orientHorizontal : LABELS.orientVertical
-  const splitLabel = config?.splitKeys === 'alt' ? 'alt' : 'tmux (Ctrl+B)'
+function buildPrefsMenu({ prefs, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow }) {
+  const orientLabel = prefs?.orientation === 'horizontal' ? LABELS.orientHorizontal : LABELS.orientVertical
+  const splitLabel = prefs?.splitKeys === 'alt' ? 'alt' : 'tmux (Ctrl+B)'
   return {
     id: 'prefs',
     title: LABELS.prefsTitle,
@@ -595,12 +568,12 @@ function buildPrefsMenu({ config, themeNow, artPackNow, contrastLabel, layoutNow
         description: LABELS.splitKeysDesc,
         action: { type: 'toggle-pref', key: 'splitKeys' },
       },
-      ...PREF_BOOL_TOGGLES.map(([id, label, key, defaultOn, description]) => ({
-        id,
-        label,
-        badge: (defaultOn ? config?.[key] === false : config?.[key] !== true) ? LABELS.off : LABELS.on,
-        description,
-        action: { type: 'toggle-pref', key },
+      ...BOOLEAN_PREF_OPTIONS.map(opt => ({
+        id: opt.id,
+        label: opt.label,
+        badge: (opt.defaultValue ? prefs?.[opt.key] === false : prefs?.[opt.key] !== true) ? LABELS.off : LABELS.on,
+        description: opt.desc,
+        action: { type: 'toggle-pref', key: opt.key },
       })),
       {
         id: 'pref-save-config',
@@ -623,21 +596,24 @@ function buildPrefsMenu({ config, themeNow, artPackNow, contrastLabel, layoutNow
 
 /** Build the menu page model for the given menuId and Home state context. */
 export function buildMenuPage(menuId, ctx) {
-  const { connStatus = {}, config = {}, daemonStatus = null, splitFirst = null, cwd = '' } = ctx
+  const { connStatus = {}, config = {}, appearance = null, daemonStatus = null, splitFirst = null, cwd = '' } = ctx
+  const prefs = appearance ?? config
   const connected = connStatus?.status === 'connected'
   const recent = connStatus?.recentSession ?? null
   const sessions = Array.isArray(connStatus?.sessions) ? connStatus.sessions : []
   const workspaces = Array.isArray(connStatus?.workspaces) ? connStatus.workspaces : []
-  const themeNow = activeThemeName(config)
-  const artPackNow = normalizeArtPack(config?.artPack)
-  const contrastNow = normalizeContrast(config?.contrast)
+  const themeNow = appearance ? appearance.themeName : activeThemeName(config)
+  const artPackNow = normalizeArtPack(prefs?.artPack)
+  const contrastNow = normalizeContrast(prefs?.contrast)
   const contrastLabel = CONTRAST_OPTIONS.find(opt => opt.id === contrastNow)?.label ?? LABELS.contrastFallback
-  const layoutNow = normalizeStatusBarLayout(config?.statusBarLayout)
-  const processStyleNow = normalizeProcessStyle(config?.processStyle)
-  const systemDetailNow = config?.details?.system ?? 'collapsed'
+  const layoutNow = normalizeStatusBarLayout(prefs?.statusBarLayout)
+  const processStyleNow = normalizeProcessStyle(prefs?.processStyle)
+  const systemDetailNow = appearance
+    ? (appearance.details.get('system') ?? 'collapsed')
+    : (config?.details?.system ?? 'collapsed')
 
   const state = {
-    connected, connStatus, config, daemonStatus, splitFirst, cwd, recent, sessions,
+    connected, connStatus, config, prefs, daemonStatus, splitFirst, cwd, recent, sessions,
     workspaces, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow,
   }
 

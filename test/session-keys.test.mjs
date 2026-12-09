@@ -5,6 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { attachKeys } from '../src/ui/session-keys.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { createKeymap, normalizeKey } from '../src/ui/keymap.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
@@ -19,7 +21,7 @@ import { createTheme } from '../src/ui/theme.mjs'
 import { runViewCommand } from '../src/ui/cmd-view.mjs'
 import { stripAnsi } from '../src/ui/width.mjs'
 
-const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit, toast } = {}) => {
+const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit, toast, openSplitPicker, onHome, swapPanes, openSplitNew, paneIndexAt, historyPrev, historyNext } = {}) => {
   const input = new EventEmitter()
   input.setEncoding = () => {}
   input.resume = () => {}
@@ -33,51 +35,50 @@ const harness = ({ overrides = {}, panes = 2, refreshCompletions, onExit, toast 
     sessionId: 'session-' + index,
     state: {}, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0,
   }))
-  let focus = 0
-  let prefix = false
-  let split = panes > 1
-  const layout = {
-    panes: paneList,
-    get prefix() { return prefix }, set prefix(value) { prefix = value },
-    get focus() { return focus }, set focus(value) { focus = value },
-    get split() { return split }, set split(value) { split = value },
-    get orientation() { return 'vertical' }, set orientation(value) {},
-    get state() { return paneList[focus].state }, set state(value) {},
-    get extra() { return paneList[focus].extra }, set extra(value) {},
-    setFocus(index) { calls.focus.push(index); focus = index },
-  }
+  const paneManager = createPaneManager({
+    initialPanes: paneList,
+    onCleanup: ({ reason, clearToastPane, clearAnchor, clearEditing, clearInput }) => {
+      if (reason === 'focus') calls.focus.push(paneManager.focus)
+      if (clearToastPane != null) toast?.clearForPane?.(clearToastPane)
+      if (clearInput) { ui.input = ''; ui.cursor = 0 }
+      if (clearAnchor) { ui.anchor = null; ui.selectedCodeBlock = null }
+      if (clearEditing) { ui.editing = null }
+    },
+  })
   const keymap = createKeymap(overrides)
   const layers = createLayers()
-  const details = createDetails({})
+  const appearance = createAppearanceStore()
+  const details = appearance.details
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => { calls.redraw += 1 } })
   const detach = attachKeys({
-    layout, ui, keymap, layers, details, bottom, config: {}, toast,
+    panes: paneManager, ui, keymap, layers, appearance, bottom, toast,
     refreshCompletions: () => { calls.refresh += 1; refreshCompletions?.() },
     redraw: () => { calls.redraw += 1 }, requestRedraw: () => { calls.redraw += 1 },
     noteTimer: () => {}, restore: () => { calls.restore += 1 },
     onExit: onExit ?? (() => { calls.exit += 1 }),
+    onHome, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, historyPrev, historyNext,
     submit: async () => { calls.submit += 1 }, cancel: async () => { calls.cancel += 1 },
     scrollBy: lines => calls.scroll.push(lines),
     moveAnchor: delta => { calls.anchor.push(delta); return 'e9' },
   }, input)
-  return { input, ui, layout, calls, detach, keymap, layers, bottom }
+  return { input, ui, panes: paneManager, calls, detach, keymap, layers, bottom, appearance }
 }
 
 test('the default prefix key toggles the prefix state', () => {
-  const { input, layout, detach } = harness()
+  const { input, panes, detach } = harness()
   input.emit('data', '\u0002')
-  assert.equal(layout.prefix, true)
+  assert.equal(panes.prefix, true)
   input.emit('data', '\u0002')
-  assert.equal(layout.prefix, false)
+  assert.equal(panes.prefix, false)
   detach()
 })
 
 test('a configured prefix key replaces the default instead of adding to it', () => {
-  const { input, layout, detach } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
+  const { input, panes, detach } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
   input.emit('data', '\u0002')
-  assert.equal(layout.prefix, false, 'ctrl+b is unbound once ctrl+t takes over')
+  assert.equal(panes.prefix, false, 'ctrl+b is unbound once ctrl+t takes over')
   input.emit('data', '\u0014')
-  assert.equal(layout.prefix, true, 'ctrl+t is the prefix now')
+  assert.equal(panes.prefix, true, 'ctrl+t is the prefix now')
   detach()
 })
 
@@ -120,11 +121,11 @@ test('typing reaches the composer and enter submits it', () => {
 })
 
 test('the prefix chord still switches focus with the configured prefix', () => {
-  const { input, layout, calls, detach } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
+  const { input, panes, calls, detach } = harness({ overrides: { 'app:prefix': 'ctrl+t' } })
   input.emit('data', '\u0014')
   input.emit('data', 'w')
   assert.deepEqual(calls.focus, [1])
-  assert.equal(layout.prefix, false, 'the prefix is consumed by the chord')
+  assert.equal(panes.prefix, false, 'the prefix is consumed by the chord')
   detach()
 })
 
@@ -137,11 +138,11 @@ test('Ctrl+P and Ctrl+N walk the transcript anchor', () => {
 })
 
 test('Esc gives the anchor up after panels have closed', () => {
-  const { input, ui, layout, detach } = harness()
+  const { input, ui, panes, detach } = harness()
   ui.anchor = 'e5'
   input.emit('data', '\u001b')
   assert.equal(ui.anchor, null)
-  assert.equal(layout.prefix, false)
+  assert.equal(panes.prefix, false)
   detach()
 })
 
@@ -325,14 +326,10 @@ test('burst-typed slash command + Enter flushes stale completions before layer d
     popupOverride: null,
   }
   const pane = { sessionId: 's0', state: {}, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
-  const layout = {
-    panes: [pane],
-    prefix: false, focus: 0, split: false, orientation: 'vertical',
-    state: pane.state, extra: pane.extra, setFocus() {},
-  }
+  const panes = createPaneManager({ initialPanes: [pane] })
   const keymap = createKeymap({})
   const layers = createLayers()
-  const details = createDetails({})
+  const appearance = createAppearanceStore()
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: () => {} })
   const refreshCompletions = () => {
     ui.completions = completionFor(ui.input)
@@ -366,7 +363,7 @@ test('burst-typed slash command + Enter flushes stale completions before layer d
     },
   })
   const detach = attachKeys({
-    layout, ui, keymap, layers, details, bottom, config: {},
+    panes, ui, keymap, layers, appearance, bottom,
     refreshCompletions, redraw: () => {}, requestRedraw: () => {},
     noteTimer: () => {}, restore: () => {}, onExit: () => {},
     submit, cancel: async () => {}, scrollBy: () => {}, moveAnchor: () => null,
@@ -394,34 +391,40 @@ test('burst-typed slash command + Enter flushes stale completions before layer d
 })
 
 test('prefix o / | / - on a single pane triggers openSplitPicker without mutating layout.orientation early', () => {
-  const { input, layout, detach } = harness({ panes: 1 })
-  layout.orientation = 'vertical'
   const pickedOrientations = []
-  layout.openSplitPicker = ori => { pickedOrientations.push(ori) }
+  const { input, panes, detach } = harness({
+    panes: 1,
+    openSplitPicker: ori => { pickedOrientations.push(ori) },
+  })
+  panes.setOrientation('vertical')
 
   input.emit('data', '\u0002o')
   input.emit('data', '\u0002|')
   input.emit('data', '\u0002-')
   assert.deepEqual(pickedOrientations, [null, 'vertical', 'horizontal'])
-  assert.equal(layout.orientation, 'vertical', 'orientation must stay unchanged if picker has not confirmed')
-  assert.equal(layout.prefix, false)
+  assert.equal(panes.orientation, 'vertical', 'orientation must stay unchanged if picker has not confirmed')
+  assert.equal(panes.prefix, false)
   detach()
 })
 
 test('prefix h/s/n, mouse focus/wheel, Alt+P/N prompt history, and closed-popup Tab LCP work cleanly', () => {
   const scrolled = []
   const histCalls = []
-  const h = harness({ panes: 2 })
-  h.layout.split = true
   let wentHome = 0
   let swapped = 0
   let splitNew = 0
-  h.layout.goHome = () => { wentHome += 1 }
-  h.layout.swapPanes = () => { swapped += 1 }
-  h.layout.openSplitNew = () => { splitNew += 1 }
-  h.layout.paneIndexAt = (mx) => (mx <= 40 ? 0 : 1)
-  h.layout.historyPrev = () => { histCalls.push('prev'); h.ui.input = 'prev cmd'; h.ui.cursor = 8; return true }
-  h.layout.historyNext = () => { histCalls.push('next'); h.ui.input = ''; h.ui.cursor = 0; return true }
+  let hRef
+  const h = harness({
+    panes: 2,
+    onHome: () => { wentHome += 1 },
+    swapPanes: () => { swapped += 1 },
+    openSplitNew: () => { splitNew += 1 },
+    paneIndexAt: (mx) => (mx <= 40 ? 0 : 1),
+    historyPrev: () => { histCalls.push('prev'); hRef.ui.input = 'prev cmd'; hRef.ui.cursor = 8; return true },
+    historyNext: () => { histCalls.push('next'); hRef.ui.input = ''; hRef.ui.cursor = 0; return true },
+  })
+  hRef = h
+  h.panes.setSplit(true)
 
   h.input.emit('data', '\u0002h')
   h.input.emit('data', '\u0002s')
@@ -432,7 +435,7 @@ test('prefix h/s/n, mouse focus/wheel, Alt+P/N prompt history, and closed-popup 
 
   // Mouse click on right pane switches focus from 0 -> 1
   h.input.emit('data', '\u001b[<0;60;5M')
-  assert.equal(h.layout.focus, 1)
+  assert.equal(h.panes.focus, 1)
 
   // Prompt history Alt+P / Alt+N
   h.input.emit('data', '\u001bp')
@@ -446,13 +449,14 @@ test('prefix h/s/n, mouse focus/wheel, Alt+P/N prompt history, and closed-popup 
 
   const input2 = new EventEmitter()
   const ui2 = { input: '/bo', cursor: 3, steer: false, clientId: null, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: new Set(), anchor: null }
-  const layout2 = { panes: [{ state: {}, extra: {}, scroll: 0 }], focus: 0, split: false, orientation: 'vertical', prefix: false, state: {}, extra: {}, setFocus() {} }
+  const panes2 = createPaneManager({ initialPanes: [{ state: {}, extra: {}, scroll: 0 }] })
   const layers2 = createLayers()
   const keymap2 = createKeymap()
+  const appearance2 = createAppearanceStore()
   const bottom2 = createBottom({ layers: layers2, keymap: keymap2, state: ui2 })
   const detach2 = attachKeys({
-    layout: layout2, ui: ui2, pending: { first: null }, layers: layers2, details: createDetails(),
-    bottom: bottom2, config: {}, isApproval: () => false, keymap: keymap2,
+    panes: panes2, ui: ui2, pending: { first: null }, layers: layers2, appearance: appearance2,
+    bottom: bottom2, isApproval: () => false, keymap: keymap2,
     refreshCompletions: () => { ui2.completions = completionFor(ui2.input); ui2.completionIndex = 0 },
     redraw: () => {}, requestRedraw: () => {}, noteTimer: () => {}, restore: () => {},
     submit: () => {}, cancel: () => {}, scrollBy: (d, idx) => scrolled.push([d, idx]), moveAnchor: () => null,
@@ -475,21 +479,16 @@ test('M3 keys: Ctrl+B </>/=/r, F3/Shift+F3/Ctrl+G/Alt+G search jump, Esc search-
     selectedCodeBlock: { unitId: 'e5', blockIndex: 1 },
   }
   const events = []
-  const layout = {
-    panes: [{ state: {}, extra: {}, scroll: 0 }, { state: {}, extra: {}, scroll: 0 }],
-    prefix: false, focus: 0, split: true, orientation: 'vertical',
-    state: {}, extra: {},
-    setFocus() {},
+  const panes = createPaneManager({ initialPanes: [{ state: {}, extra: {}, scroll: 0 }, { state: {}, extra: {}, scroll: 0 }] })
+  const keymap = createKeymap()
+  const layers = createLayers()
+  const appearance = createAppearanceStore()
+  const bottom = createBottom({ layers, keymap, state: ui })
+  const detach = attachKeys({
+    panes, ui, keymap, layers, appearance, bottom,
     adjustSplitRatio(d) { events.push(['ratio', d]) },
     resetSplitRatio() { events.push(['resetRatio']) },
     openRecentSwitcher() { events.push(['recent']) },
-  }
-  const keymap = createKeymap()
-  const layers = createLayers()
-  const details = createDetails()
-  const bottom = createBottom({ layers, keymap, state: ui })
-  const detach = attachKeys({
-    layout, ui, keymap, layers, details, bottom, config: {},
     refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
     noteTimer: () => {}, restore: () => {},
     submit: () => {}, cancel: () => {}, scrollBy: () => {}, moveAnchor: () => null,
@@ -529,12 +528,12 @@ test('M3 keys: Ctrl+B </>/=/r, F3/Shift+F3/Ctrl+G/Alt+G search jump, Esc search-
 })
 
 test('regression BUG-A2: Ctrl+B x clears ui.anchor and ui.selectedCodeBlock when closing focused pane', () => {
-  const { input, ui, layout, detach } = harness({ panes: 2 })
+  const { input, ui, panes, detach } = harness({ panes: 2 })
   ui.anchor = 'e1'
   ui.selectedCodeBlock = { unitId: 'e1', blockIndex: 1 }
   input.emit('data', '\u0002x')
-  assert.equal(layout.panes.length, 1)
-  assert.equal(layout.split, false)
+  assert.equal(panes.count, 1)
+  assert.equal(panes.split, false)
   assert.equal(ui.anchor, null)
   assert.equal(ui.selectedCodeBlock, null)
   detach()
@@ -542,13 +541,13 @@ test('regression BUG-A2: Ctrl+B x clears ui.anchor and ui.selectedCodeBlock when
 
 test('Ctrl+B x drops the borrowed composer and the closed pane toast', () => {
   const cleared = []
-  const { input, ui, layout, detach } = harness({
+  const { input, ui, panes, detach } = harness({
     panes: 2,
     toast: { show() {}, clearForPane: index => cleared.push(index) },
   })
   ui.editing = { itemId: 'item-7', sessionId: 'session-0' }
   input.emit('data', '\u0002x')
-  assert.equal(layout.panes.length, 1)
+  assert.equal(panes.count, 1)
   assert.equal(ui.editing, null, 'the composer no longer belongs to a queue item')
   assert.deepEqual(cleared, [0], 'the toast pinned to the closed pane is cleared')
   detach()
@@ -564,34 +563,24 @@ test('toggling active streaming thinking via Ctrl+O or /fold scopes to active tu
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
     popupOverride: null, folded: new Set(), anchor: null,
   }
-  const details = createDetails({ reasoning: 'summary' })
+  const appearance = createAppearanceStore({ config: { processStyle: 2, details: { reasoning: 'summary' } } })
+  const details = appearance.details
   const paneState = {
     events: [{ seq: 1, type: 'user/message', time: 1000, data: { role: 'user', content: [{ type: 'text', text: 'turn 1' }] } }],
     streaming: new Map([['a1', { text: '', reasoning: 'think 1', done: false }]]),
     scroll: 0,
   }
-  const layoutObj = {
-    panes: [{ state: paneState, extra: {} }],
-    focus: 0,
-    split: false,
-    orientation: 'vertical',
-    prefix: false,
-    state: paneState,
-    extra: {},
-    setFocus() {},
-  }
+  const panes = createPaneManager({ initialPanes: [{ state: paneState, extra: {} }] })
   const keymap = createKeymap({})
   const layers = createLayers()
   const bottom = createBottom({ layers, keymap, state: ui })
   const detach = attachKeys({
-    layout: layoutObj,
+    panes,
     ui,
-    details,
+    appearance,
     bottom,
     layers,
-    config: { processStyle: 2 },
     keymap,
-    getProcessStyle: () => 2,
     refreshCompletions: () => {},
     redraw: () => {},
     requestRedraw: () => {},
@@ -625,13 +614,12 @@ test('toggling active streaming thinking via Ctrl+O or /fold scopes to active tu
   // /fold on Turn 2 active stream folds Turn 2 only, leaving Turn 3 uncollapsed
   await runViewCommand('/fold', {
     state: paneState,
-    details,
+    appearance,
     rpc: async () => ({}),
     ui,
     redraw: () => {},
     sessionId: 's1',
     keymap,
-    getProcessStyle: () => 2,
     notifyNote: () => {},
   })
   const turn2Folded = buildUnits(paneState, { width: 80, theme, processStyle: 2, details: details.values, folded: ui.folded })
@@ -697,14 +685,15 @@ test('collapsing active streaming thinking with Ctrl+O or toggleThinkingFold sta
   const stKey = createSessionState({ now: () => 3000 })
   stKey.ingest({ type: 'assistant-stream', frame: { type: 'start', attemptId: 'ak1', turn: 1, startedAt: 3000 } })
   stKey.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'ak1', chunk: { type: 'reasoning-delta', text: 'key 1\nkey 2' } } })
-  const layout = { panes: [{ state: stKey, extra: {} }], focus: 0, split: false, orientation: 'vertical', prefix: false, state: stKey, extra: {}, setFocus() {} }
+  const panes = createPaneManager({ initialPanes: [{ state: stKey, extra: {} }] })
   const keymap = createKeymap({})
   const layers = createLayers()
-  const detailsCtrl = createDetails({})
+  const appearance = createAppearanceStore({ config: { processStyle: 2 } })
+  const detailsCtrl = appearance.details
   const bottom = createBottom({ layers, keymap, state: ui })
   const detach = attachKeys({
-    layout, ui, details: detailsCtrl, bottom, layers, config: { processStyle: 2 }, keymap,
-    getProcessStyle: () => 2, refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
+    panes, ui, appearance, bottom, layers, keymap,
+    refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
     noteTimer: () => {}, restore: () => {}, submit: async () => {}, cancel: async () => {},
     scrollBy: () => {}, moveAnchor: () => null, jumpSearch: () => false, cycleCodeBlock: () => null,
     toast: { show: () => {} }, onExit: () => {},
@@ -744,26 +733,13 @@ test('tool pane and activePanel key routing: prefix, quit, and modal layers take
       return norm === '\t' || norm === 'j'
     },
   }
-  let focus = 0
-  let prefix = false
-  let split = true
   let exits = 0
   let urgentRedraws = 0
-  const layout = {
-    panes: [sessionPane, toolPane],
-    getActivePanel: () => activePanel,
-    activeSessionPane: () => sessionPane,
-    get prefix() { return prefix }, set prefix(v) { prefix = v },
-    get focus() { return focus }, set focus(v) { focus = v },
-    get split() { return split }, set split(v) { split = v },
-    get orientation() { return 'vertical' }, set orientation(v) {},
-    state: sessionPane.state,
-    extra: sessionPane.extra,
-    setFocus(idx) { focus = idx },
-  }
+  const panes = createPaneManager({ initialPanes: [sessionPane, toolPane] })
+  panes.openPanel(activePanel)
   const keymap = createKeymap()
   const layers = createLayers()
-  const details = createDetails()
+  const appearance = createAppearanceStore()
   const bottom = createBottom({ layers, keymap, state: ui })
   const pending = createPending()
   const settled = []
@@ -771,7 +747,7 @@ test('tool pane and activePanel key routing: prefix, quit, and modal layers take
   layers.push(createListLayer(ui))
 
   const detach = attachKeys({
-    layout, ui, layers, details, bottom, config: {}, keymap,
+    panes, ui, layers, appearance, bottom, keymap,
     refreshCompletions: () => {},
     redraw: () => {},
     requestRedraw: opts => { if (opts?.urgent) urgentRedraws += 1 },
@@ -793,9 +769,9 @@ test('tool pane and activePanel key routing: prefix, quit, and modal layers take
   assert.equal(urgentRedraws, 2)
 
   // Clear activePanel and switch focus via Ctrl+B w to split git pane
-  activePanel = null
+  panes.closePanel()
   input.emit('data', '\u0002w')
-  assert.equal(focus, 1)
+  assert.equal(panes.focus, 1)
 
   // Tab delegates to split git pane
   input.emit('data', '\t')
@@ -804,13 +780,13 @@ test('tool pane and activePanel key routing: prefix, quit, and modal layers take
   // Ctrl+B x closes and stops the non-session pane cleanly
   input.emit('data', '\u0002x')
   assert.equal(panelStopped, 1)
-  assert.equal(layout.panes.length, 1)
-  assert.equal(layout.split, false)
-  assert.equal(layout.focus, 0)
-  assert.equal(layout.state, sessionPane.state)
+  assert.equal(panes.count, 1)
+  assert.equal(panes.split, false)
+  assert.equal(panes.focus, 0)
+  assert.equal(panes.state, sessionPane.state)
 
   // Ctrl+D exits even when activePanel is open
-  activePanel = { kind: 'files', handleKey: () => true }
+  panes.openPanel({ kind: 'files', handleKey: () => true })
   input.emit('data', '\u0004')
   assert.equal(exits, 1)
   detach()

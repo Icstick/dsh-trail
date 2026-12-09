@@ -1,9 +1,9 @@
 // /queue: what is waiting, and the three things you can do to a row.
 // Split out of commands-run when that file passed 500 lines.
 import { openList, closeList } from './list-layer.mjs'
-import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
+import { clipFlat } from './width.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { cleanInline } from '../render/text-utils.mjs'
+import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
 
 // Wording for the queued-turn manager.
 const LABELS = Object.freeze({
@@ -31,35 +31,10 @@ const LABELS = Object.freeze({
   doneClose: ' 条）',
 })
 
-const localFormatNoteError = (prefix, error, maxCols = 60) => {
-  const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
-  const cleanPrefix = stripTerminalControls(String(prefix ?? ''), { preserveNewlines: false })
-    .replace(/\s+/gu, ' ')
-    .trimStart()
-  const cleanMsg = cleanInline(raw)
-  if (!Number.isFinite(maxCols) || maxCols <= 0) return cleanPrefix + cleanMsg
-  const budget = maxCols - visibleWidth(cleanPrefix)
-  if (budget <= 0) return clipWithEllipsis(cleanPrefix + cleanMsg, maxCols)
-  return cleanPrefix + (cleanMsg ? clipWithEllipsis(cleanMsg, budget) : '')
-}
-
-const localNotifyNote = (ctx, message, { level = 'info', durationMs } = {}) => {
-  const clean = cleanInline(message)
-  if (typeof ctx?.toast?.show === 'function') {
-    const opts = { level, paneIndex: ctx.paneIndex ?? null }
-    if (durationMs !== undefined) opts.durationMs = durationMs
-    ctx.toast.show(clean, opts)
-    return clean
-  }
-  if (ctx?.extra) ctx.extra.note = clean
-  ctx?.noteTimer?.()
-  return clean
-}
-
 export async function runQueue(text, ctx) {
   const { rpc, ui, noteTimer, redraw, sessionId } = ctx
-  const fmtError = ctx.formatNoteError ?? localFormatNoteError
-  const notify = ctx.notifyNote ?? localNotifyNote
+  const fmtError = ctx.formatNoteError ?? formatNoteError
+  const notify = ctx.notifyNote ?? notifyNote
 
     if (text === '/queue' || text.startsWith('/queue ')) {
       const args = text.slice(6).trim()

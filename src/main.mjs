@@ -27,6 +27,7 @@ import { runDoctor } from './cli/doctor.mjs'
 import { runMcp } from './cli/mcp-cmd.mjs'
 import { createDaemonActions, runServe, runServeStatus, runServeStop } from './cli/serve-cmd.mjs'
 import { ensurePrivateDir, ensurePrivateFile } from './private-fs.mjs'
+import { createAppearanceStore } from './ui/appearance-store.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { buildSessionIndex } from './ui/session-index.mjs'
 import { cacheDigest, digestLine } from './daemon/digest.mjs'
@@ -427,6 +428,12 @@ async function main() {
       return
     }
 
+    const appearance = createAppearanceStore({
+      config,
+      configPath: CONFIG_PATH,
+      saveConfig: prefs => saveUserPreferences(prefs, CONFIG_PATH),
+    })
+
     const open = async (id, secondId, initialPrompt) => {
       const activeBase = conn.base
       let listed = null
@@ -466,25 +473,11 @@ async function main() {
           authority: conn.authority,
           rpc: (...args) => conn.rpc(...args),
           config,
+          appearance,
           followSession: options => conn.replayFollow(options),
           openStream: options => conn.openStream(options),
           digest,
           isLocalHost,
-          syntaxHighlight: config.syntaxHighlight,
-          codeBlockPrefix: config.codeBlockPrefix,
-          sidepanelWorkState: config.sidepanelWorkState,
-          outerBorder: config.outerBorder,
-          asciiArt: config.asciiArt,
-          artPack: config.artPack,
-          contrast: config.contrast,
-          statusBarLayout: config.statusBarLayout,
-          processStyle: config.processStyle,
-          showSessionId: config.showSessionId,
-          showBranch: config.showBranch,
-          showSparkline: config.showSparkline,
-          bellOnPending: config.bellOnPending,
-          bellOnTurnEnd: config.bellOnTurnEnd,
-          colorMode: config.colorMode,
         })
       } finally {
         tuiActive = prevTui
@@ -558,6 +551,7 @@ async function main() {
       }),
       version: getVersion(),
       config,
+      appearance,
       actions: {
         reprobe: () => conn.reprobe(),
         refresh: () => conn.refresh(),

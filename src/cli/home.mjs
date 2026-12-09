@@ -8,10 +8,8 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { clipFlat } from '../ui/width.mjs'
 import { normalizeKey } from '../ui/keymap.mjs'
 import { isCompact } from '../ui/responsive.mjs'
-import { detectColorCapability, createTheme } from '../ui/theme.mjs'
-import { normalizeContrast } from '../config.mjs'
-import { detectTerminalBackground } from '../ui/terminal-query.mjs'
-import { paletteOf } from '../ui/palette.mjs'
+import { DEFAULT_CONFIG } from '../config.mjs'
+import { createAppearanceStore } from '../ui/appearance-store.mjs'
 import { extractAtMention, listLocalFileCandidates, buildCompletionItemsFromCandidates } from '../ui/file-reference.mjs'
 import { applyCompletion } from '../ui/commands.mjs'
 import { createInputProcessor, createLineEditor, windowSlice } from './home-input.mjs'
@@ -43,6 +41,7 @@ export const home = async ({
   version = '0.4.0',
   base = 'http://127.0.0.1:3080',
   config = null,
+  appearance: sharedAppearance = null,
   initialStatus = null,
   initialDaemonStatus = null,
   actions = null,
@@ -59,63 +58,32 @@ export const home = async ({
 
   const screen = injectedScreen ?? new Screen(stdout)
   const localConfig = config ?? {
+    ...DEFAULT_CONFIG,
     hosts: [],
     base,
-    splitKeys: 'tmux',
-    orientation: 'vertical',
-    theme: theme ?? 'midnight',
-    artPack: 'default',
-    contrast: 1.0,
-    statusBarLayout: 'C',
-    processStyle: 2,
-    showSessionId: true,
-    showBranch: true,
-    showSparkline: true,
-    colorMode: colorMode ?? 'auto',
-    syntaxHighlight: true,
-    codeBlockPrefix: true,
-    sidepanelWorkState: true,
-    outerBorder: true,
-    asciiArt: true,
-    bellOnPending: true,
-    bellOnTurnEnd: false,
     details: {},
     keybindings: {},
   }
-  if (theme && !config) localConfig.theme = theme
-
-  let autoPreset = 'midnight'
-  let pendingReplay = ''
-  if ((localConfig.theme ?? theme) === 'auto') {
-    const detected = await detectTerminalBackground(stdin, stdout)
-    autoPreset = detected.kind === 'light' ? 'paper-light' : 'midnight'
-    pendingReplay = detected.leftover
-  }
-  const resolveThemeName = () => {
-    const raw = localConfig.theme ?? theme
-    return raw === 'auto' ? autoPreset : raw
-  }
-
-  let capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
-  let pal = paletteOf(createTheme(resolveThemeName(), {
-    capability,
+  const appearance = sharedAppearance ?? createAppearanceStore({
+    config: localConfig,
+    overrides: {
+      ...(!config && theme ? { theme } : {}),
+      ...(!config && colorMode !== undefined ? { colorMode } : {}),
+    },
     env,
     stream: stdout,
-    colorMode: localConfig.colorMode ?? colorMode,
-    artPack: localConfig.artPack,
-    contrast: normalizeContrast(localConfig.contrast),
-  }), capability)
-  const refreshPalette = () => {
-    capability = detectColorCapability(env, stdout, localConfig.colorMode ?? colorMode)
-    const themeObj = createTheme(resolveThemeName(), {
-      capability,
+    saveConfig,
+  })
+  if (sharedAppearance) {
+    sharedAppearance.bindTerminal({
       env,
       stream: stdout,
-      colorMode: localConfig.colorMode ?? colorMode,
-      artPack: localConfig.artPack,
-      contrast: normalizeContrast(localConfig.contrast),
+      ...(colorMode === undefined ? {} : { colorMode }),
     })
-    pal = paletteOf(themeObj, capability)
+  }
+  let pendingReplay = ''
+  if (appearance.theme === 'auto') {
+    pendingReplay = await appearance.resolveAutoTheme(stdin, stdout)
   }
 
   let connStatus = initialStatus ?? {
@@ -169,6 +137,7 @@ export const home = async ({
   const getPage = () => buildMenuPage(currentMenuId(), {
     connStatus,
     config: localConfig,
+    appearance,
     daemonStatus,
     splitFirst,
     cwd: getWorkdir(),
@@ -211,7 +180,7 @@ export const home = async ({
 
   const draw = () => {
     const { columns: rawCols, rows: rawRows } = screen.size()
-    const useOuterBorder = Boolean(localConfig.outerBorder) && rawCols >= 30 && rawRows >= 8
+    const useOuterBorder = Boolean(appearance.outerBorder) && rawCols >= 30 && rawRows >= 8
     const columns = useOuterBorder ? rawCols - 2 : rawCols
     const rows = useOuterBorder ? rawRows - 2 : rawRows
     const compact = isCompact(columns)
@@ -219,6 +188,8 @@ export const home = async ({
     const menuId = page.id
     const selectedIndex = cursorMap.get(menuId) ?? 0
     const scrollOffset = scrollMap.get(menuId) ?? 0
+    const pal = appearance.palette
+    const capability = appearance.capability
 
     let inputState = null
     if (mode === 'input' && inputSpec) {
@@ -253,7 +224,7 @@ export const home = async ({
       notice,
       pal,
       compact,
-      asciiArt: localConfig.asciiArt !== false,
+      asciiArt: appearance.asciiArt !== false,
       capability,
     })
 
@@ -405,7 +376,7 @@ export const home = async ({
     runDoctorInline,
     whereInfo,
     initConfig,
-    saveConfig,
+    appearance,
     localConfig,
     version,
     editor,
@@ -420,7 +391,6 @@ export const home = async ({
     clearHomeCompletions: () => { homeCompletions = []; homeCompIndex = 0 },
     setNotice,
     draw,
-    refreshPalette,
     pushMenu,
     popMenu,
     setSplitFirst: v => { splitFirst = v },
@@ -650,7 +620,7 @@ export const home = async ({
     homeCompDismissedFor = null
     editor.reset('')
     notice = null
-    refreshPalette()
+    appearance.rebuildTheme()
     if (typeof actions?.refresh === 'function') {
       try { connStatus = await actions.refresh() } catch {}
     }

@@ -64,7 +64,8 @@ export function startEvents({
             }
             onReady()
           } else if (frame?.type === 'waterfall') {
-            if (!panes.some(pane => pane.sessionId === String(frame.agentId))) continue
+            const paneList = Array.isArray(panes) ? panes : (panes?.panes ?? [])
+            if (!paneList.some(pane => pane.sessionId === String(frame.agentId))) continue
             if (!isQuestion(frame.event) && !isApproval(frame.event)) continue
             pending.add(frame)
             onCard(LABELS.awaitingConfirm)

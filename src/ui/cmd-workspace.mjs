@@ -3,9 +3,9 @@
 import { shortCwd } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { openList, closeList } from './list-layer.mjs'
-import { clipFlat, clipWithEllipsis, visibleWidth } from './width.mjs'
-import { stripTerminalControls } from '../render/sanitize.mjs'
-import { buildSessionIndex } from './session-index.mjs'
+import { clipFlat } from './width.mjs'
+import { buildSessionIndex } from '../session/session-index.mjs'
+import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
 
 // Notes, titles, hints and usage for the /workspace panel and its verbs.
 const LABELS = Object.freeze({
@@ -40,35 +40,13 @@ const LABELS = Object.freeze({
   noSuchIndex: index => '没有第 ' + index + ' 个工作区',
 })
 
-const localFormatNoteError = (prefix, error, maxCols = 60) => {
-  const raw = error instanceof Error ? error.message : (error?.message ?? error ?? '')
-  const cleanPrefix = stripTerminalControls(String(prefix ?? ''), { preserveNewlines: false })
-    .replace(/\s+/gu, ' ')
-    .trimStart()
-  const cleanMsg = cleanInline(raw)
-  if (!Number.isFinite(maxCols) || maxCols <= 0) return cleanPrefix + cleanMsg
-  const budget = maxCols - visibleWidth(cleanPrefix)
-  if (budget <= 0) return clipWithEllipsis(cleanPrefix + cleanMsg, maxCols)
-  return cleanPrefix + (cleanMsg ? clipWithEllipsis(cleanMsg, budget) : '')
-}
-
-const localNotifyNote = (ctx, message, { level = 'info', durationMs } = {}) => {
-  const clean = cleanInline(message)
-  if (typeof ctx?.toast?.show === 'function') {
-    const opts = { level, paneIndex: ctx.paneIndex ?? null }
-    if (durationMs !== undefined) opts.durationMs = durationMs
-    ctx.toast.show(clean, opts)
-    return clean
-  }
-  if (ctx?.extra) ctx.extra.note = clean
-  ctx?.noteTimer?.()
-  return clean
-}
-
 export async function runWorkspace(text, ctx) {
-  const { rpc, ui, noteTimer, redraw, openInPane, workspaces } = ctx
-  const fmtError = ctx.formatNoteError ?? localFormatNoteError
-  const notify = ctx.notifyNote ?? localNotifyNote
+  const { rpc, ui, noteTimer, redraw, panes, workspaces } = ctx
+  const fmtError = ctx.formatNoteError ?? formatNoteError
+  const notify = ctx.notifyNote ?? notifyNote
+  const openInPane = nextId => (typeof panes?.retargetPane === 'function'
+    ? panes.retargetPane(panes.activeSessionPane?.(), nextId)
+    : ctx.openInPane?.(nextId))
   const registry = workspaces?.state
 
     if (text === '/workspace' || text.startsWith('/workspace ')) {

@@ -714,8 +714,8 @@ test('home renders ASCII-Art banner on tall terminal, supports outerBorder/ascii
     statusBarLayout: 'B',
     processStyle: 1,
     outerBorder: false,
-    showSessionId: undefined,
-    showBranch: undefined,
+    showSessionId: true,
+    showBranch: true,
     showSparkline: false,
     asciiArt: true,
   }])

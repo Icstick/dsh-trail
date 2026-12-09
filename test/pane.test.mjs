@@ -7,6 +7,8 @@ import { runSessionCommand } from '../src/ui/cmd-session.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 import { Screen } from '../src/ui/screen.mjs'
 import { createScreenView } from '../src/ui/session-screen.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -383,23 +385,16 @@ test('createScreenView paneTitle reads unwrapped projections.title and currentCa
     records: [{ event: { seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hi' }] } } }],
   })
   const pane = { sessionId: 's-view', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }
-  let activeTheme = createTheme('midnight', { capability: 'none' })
+  const appearance = createAppearanceStore({ config: { theme: 'midnight', colorMode: 'none', outerBorder: false }, env: {} })
+  const panes = createPaneManager({ initialPanes: [pane] })
 
   const view = createScreenView({
     screen,
     keymap: createKeymap(),
-    details: createDetails({}),
-    theme: activeTheme,
-    getTheme: () => activeTheme,
-    panes: [pane],
+    appearance,
+    panes,
     layers: createLayers(),
     ui: { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, popupOverride: null, editing: null, folded: new Set(), anchor: null },
-    focus: () => 0,
-    split: () => false,
-    orientation: () => 'vertical',
-    prefix: () => false,
-    state: () => pane.state,
-    extra: () => pane.extra,
   })
 
   view.draw()
@@ -407,12 +402,13 @@ test('createScreenView paneTitle reads unwrapped projections.title and currentCa
   const monoOut = chunks.join('')
   assert.equal(/\x1b\[38;2;/.test(monoOut), false, 'none capability emits no truecolor SGR')
 
-  // Live title update via mergeProjections + theme capability switch via getTheme
+  // Live title update via mergeProjections + theme capability switch via AppearanceStore
   chunks.length = 0
   state.mergeProjections({ title: 'Renamed Live' })
-  activeTheme = createTheme('catppuccin-mocha', { capability: 'truecolor' })
+  appearance.setColorMode('truecolor')
+  appearance.setTheme('catppuccin-mocha')
   view.draw()
   assert.equal(titles.at(-1), 'dsh-trail · Renamed Live')
   const trueOut = chunks.join('')
-  assert.equal(/\x1b\[38;2;/.test(trueOut), true, 'currentCap picks up truecolor from updated getTheme()')
+  assert.equal(/\x1b\[38;2;/.test(trueOut), true, 'currentCap picks up truecolor from updated AppearanceStore')
 })

@@ -16,6 +16,8 @@ import { COMMANDS, completionFor } from '../src/ui/commands.mjs'
 import { runCommand } from '../src/ui/commands-run.mjs'
 import { Screen } from '../src/ui/screen.mjs'
 import { createScreenView } from '../src/ui/session-screen.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -300,22 +302,21 @@ function runMatrixForArtPack(artPack) {
         }
         layers.push(createPendingLayer({ pending, ui, panes: [{ sessionId: 'session-art9988' }], settlePending: () => {} }))
         const extra = { connected: true, running: true, turnStartedAt: 1000, streamStartedAt: 1000, streamUpdatedAt: 2000, streamChars: 80, queueSize: 1 }
+        const appearance = createAppearanceStore({
+          config: { theme, artPack, colorMode: cap, outerBorder: false },
+          env: {},
+        })
+        const panes = createPaneManager({
+          initialPanes: [{ sessionId: 'session-art9988', state: activeState, extra, scroll: 0 }],
+        })
         const view = createScreenView({
           screen: activeScreen,
           keymap,
-          details,
-          theme: themeObj,
-          capability: cap,
-          panes: [{ sessionId: 'session-art9988', state: activeState, extra, scroll: 0 }],
+          appearance,
+          panes,
           layers,
           ui,
           toast,
-          focus: () => 0,
-          split: () => false,
-          orientation: () => 'vertical',
-          prefix: () => false,
-          state: () => activeState,
-          extra: () => extra,
         })
         view.draw()
         toast.dispose()
@@ -479,38 +480,37 @@ test('/artpack command supports Tab completion, interactive picker, direct switc
   assert.deepEqual(completionFor('/artpack e').map(c => c.text), ['engineering'])
   assert.deepEqual(completionFor('/artpack a').map(c => c.text), ['atelier'])
 
-  let activePack = 'default'
   const notes = []
   let redrawCount = 0
   const ui = { input: '', cursor: 0, completions: [], completionIndex: 0, list: null, popupOverride: null }
+  const appearance = createAppearanceStore({ config: { artPack: 'default' } })
   const ctx = {
     ui,
+    appearance,
     state: { events: [], pending: [] },
     toast: { show: (msg, opts) => notes.push({ msg, level: opts?.level ?? 'info' }) },
     note: (msg, level) => notes.push({ msg, level }),
     notify: (msg, opts) => notes.push({ msg, level: opts?.level ?? 'info' }),
     redraw: () => { redrawCount += 1 },
-    getArtPack: () => activePack,
-    setArtPack: pack => { activePack = pack; return pack },
   }
 
   assert.equal(await runCommand('/artpack engineering', ctx), true)
-  assert.equal(activePack, 'engineering')
+  assert.equal(appearance.artPack, 'engineering')
   assert.match(notes.at(-1).msg, /engineering/)
 
   assert.equal(await runCommand('/artpack atelier', ctx), true)
-  assert.equal(activePack, 'atelier')
+  assert.equal(appearance.artPack, 'atelier')
   assert.match(notes.at(-1).msg, /atelier/)
 
   assert.equal(await runCommand('/artpack bogus', ctx), true)
-  assert.equal(activePack, 'atelier')
+  assert.equal(appearance.artPack, 'atelier')
   assert.equal(notes.at(-1).level, 'warn')
   assert.match(notes.at(-1).msg, /未知视觉风格/)
 
   assert.equal(await runCommand('/artpack', ctx), true)
   assert.ok(ui.list && ui.list.rows.length === 3)
   ui.list.rows[0].onEnter() // default
-  assert.equal(activePack, 'default')
+  assert.equal(appearance.artPack, 'default')
   assert.equal(ui.list, null)
   assert.ok(redrawCount >= 4)
 })

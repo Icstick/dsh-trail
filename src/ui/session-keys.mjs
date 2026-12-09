@@ -10,6 +10,7 @@ import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { findToggleTarget, toggleThinkingFold, toggleUnitFold } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { findPasteEscape } from './bottom.mjs'
+import { isToolPane } from './pane-manager.mjs'
 
 // Notes shown by the split and fold keys.
 const LABELS = Object.freeze({
@@ -33,10 +34,37 @@ const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
  */
 export function attachKeys(ctx, input = process.stdin) {
   const {
-    layout, ui, layers, details, bottom, config = {}, keymap,
-    refreshCompletions, redraw, requestRedraw, noteTimer, restore,
-    submit, cancel, scrollBy, moveAnchor, jumpSearch, cycleCodeBlock, toast, onExit,
+    panes,
+    appearance,
+    ui,
+    layers,
+    bottom,
+    keymap,
+    refreshCompletions,
+    redraw,
+    requestRedraw,
+    noteTimer,
+    restore,
+    submit,
+    cancel,
+    scrollBy,
+    moveAnchor,
+    jumpSearch,
+    cycleCodeBlock,
+    toast,
+    onExit,
+    onHome,
+    openSplitPicker,
+    openSplitNew,
+    openRecentSwitcher,
+    swapPanes,
+    adjustSplitRatio,
+    resetSplitRatio,
+    paneIndexAt,
+    historyPrev,
+    historyNext,
   } = ctx
+  const details = appearance.details
 
   const scheduleRedraw = () => {
     if (typeof requestRedraw === 'function') requestRedraw()
@@ -50,9 +78,9 @@ export function attachKeys(ctx, input = process.stdin) {
 
   const showNote = (text, level = 'info') => {
     if (toast?.show) {
-      toast.show(text, { level, paneIndex: layout.focus })
-    } else {
-      layout.extra.note = text
+      toast.show(text, { level, paneIndex: panes.focus })
+    } else if (panes.extra) {
+      panes.extra.note = text
       noteTimer?.()
     }
   }
@@ -88,7 +116,7 @@ export function attachKeys(ctx, input = process.stdin) {
 
   const bottomCtx = {
     onSubmit: () => { clearBurstRefreshTimer(); void submit() },
-    onLayerChange: () => { layout.prefix = false },
+    onLayerChange: () => { panes.prefix = false },
   }
 
   const dispatchTokens = (tokens, stateFlags) => {
@@ -109,94 +137,64 @@ export function attachKeys(ctx, input = process.stdin) {
         else { restore?.(); process.exit(0) }
         return 'quit'
       }
-      if (config.splitKeys === 'alt' && /^\u001b\[1;3[ABCD]$/u.test(norm)) {
-        layout.setFocus((layout.focus + 1) % layout.panes.length)
+      if (appearance?.splitKeys === 'alt' && /^\u001b\[1;3[ABCD]$/u.test(norm)) {
+        panes.focusNext()
         scheduleRedraw()
         continue
       }
       if (global?.action === 'app:prefix') {
-        layout.prefix = !layout.prefix
+        panes.prefix = !panes.prefix
         scheduleRedraw()
         continue
       }
-      if (layout.prefix) {
-        layout.prefix = false
-        if (norm === 'w') layout.setFocus((layout.focus + 1) % layout.panes.length)
+      if (panes.prefix) {
+        panes.prefix = false
+        if (norm === 'w') panes.focusNext()
         else if (norm === 'o') {
-          if (layout.panes.length > 1) layout.split = !layout.split
-          else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker(null)
+          if (panes.count > 1) panes.toggleSplit()
+          else if (typeof openSplitPicker === 'function') void openSplitPicker(null)
           else showNote(LABELS.noSecondSession, 'warn')
         } else if (norm === 'z') {
-          layout.split = !layout.split
+          panes.toggleSplit()
         } else if (norm === '-' || norm === '"') {
-          if (layout.panes.length > 1) {
-            layout.orientation = 'horizontal'
-            layout.split = true
-          } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('horizontal')
+          if (panes.count > 1) {
+            panes.setOrientation('horizontal', { ensureSplit: true })
+          } else if (typeof openSplitPicker === 'function') void openSplitPicker('horizontal')
           else showNote(LABELS.noSecondSession, 'warn')
         } else if (norm === '|' || norm === '\\' || norm === '%') {
-          if (layout.panes.length > 1) {
-            layout.orientation = 'vertical'
-            layout.split = true
-          } else if (typeof layout.openSplitPicker === 'function') void layout.openSplitPicker('vertical')
+          if (panes.count > 1) {
+            panes.setOrientation('vertical', { ensureSplit: true })
+          } else if (typeof openSplitPicker === 'function') void openSplitPicker('vertical')
           else showNote(LABELS.noSecondSession, 'warn')
         } else if (norm === 'h') {
-          if (typeof layout.goHome === 'function') layout.goHome()
+          if (typeof onHome === 'function') onHome()
         } else if (norm === 's') {
-          if (typeof layout.swapPanes === 'function') layout.swapPanes()
+          if (typeof swapPanes === 'function') swapPanes()
+          else panes.swapPanes()
         } else if (norm === 'n') {
-          if (typeof layout.openSplitNew === 'function') void layout.openSplitNew()
+          if (typeof openSplitNew === 'function') void openSplitNew()
         } else if (norm === '<') {
-          layout.adjustSplitRatio?.(-0.05)
+          adjustSplitRatio?.(-0.05)
         } else if (norm === '>') {
-          layout.adjustSplitRatio?.(0.05)
+          adjustSplitRatio?.(0.05)
         } else if (norm === '=') {
-          layout.resetSplitRatio?.()
+          resetSplitRatio?.()
         } else if (norm === 'r') {
-          if (typeof layout.openRecentSwitcher === 'function') void layout.openRecentSwitcher()
+          if (typeof openRecentSwitcher === 'function') void openRecentSwitcher()
         } else if (norm === 'x') {
-          if (layout.panes.length <= 1) {
+          const res = panes.closePane()
+          if (!res.closed) {
             showNote(LABELS.lastPane, 'warn')
-          } else {
-            const closedIndex = layout.focus
-            const [closed] = layout.panes.splice(closedIndex, 1)
-            closed.stop?.()
-            toast?.clearForPane?.(closedIndex)
-            layout.focus = Math.min(closedIndex, layout.panes.length - 1)
-            const isSession = p => Boolean(p) && (!p.kind || p.kind === 'session')
-            const sp = typeof layout.activeSessionPane === 'function'
-              ? layout.activeSessionPane()
-              : (layout.panes.find(isSession) ?? layout.panes[layout.focus])
-            if (typeof layout.syncFocusedRefs === 'function') {
-              layout.syncFocusedRefs()
-            } else {
-              layout.state = sp?.state ?? null
-              layout.extra = sp?.extra ?? null
-            }
-            if (!closed?.kind || closed.kind === 'session') {
-              ui.input = ''
-              ui.cursor = 0
-              ui.anchor = null
-              ui.selectedCodeBlock = null
-              stateFlags.needsCompletionRefresh = true
-            }
-            // The composer may have been borrowed from the pane that just went away.
-            ui.editing = null
-            if (ui.search && sp?.sessionId !== ui.search.sessionId) {
-              ui.search = null
-            }
-            if (layout.panes.length === 1) layout.split = false
+          } else if (res.wasSession) {
+            stateFlags.needsCompletionRefresh = true
           }
         }
         scheduleRedraw()
         continue
       }
 
-      const activePanel = typeof layout.getActivePanel === 'function'
-        ? layout.getActivePanel()
-        : (layout.activePanel ?? null)
-      const focusedPane = layout.panes[layout.focus]
-      const isToolPane = p => Boolean(p && (p.kind === 'files' || p.kind === 'git'))
+      const activePanel = panes.activePanel ?? null
+      const focusedPane = panes.focusedPane
       const targetTool = activePanel ?? (isToolPane(focusedPane) ? focusedPane : null)
       if (targetTool) {
         const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
@@ -205,11 +203,11 @@ export function attachKeys(ctx, input = process.stdin) {
           const mx = Number(mouse[2])
           const my = Number(mouse[3])
           const mKind = mouse[4]
-          const hit = (!activePanel && layout.split && layout.panes.length > 1 && typeof layout.paneIndexAt === 'function')
-            ? layout.paneIndexAt(mx, my)
+          const hit = (!activePanel && panes.split && panes.count > 1 && typeof paneIndexAt === 'function')
+            ? paneIndexAt(mx, my)
             : null
-          if (button === 0 && mKind === 'M' && hit !== null && hit !== undefined && hit !== layout.focus) {
-            layout.setFocus(hit)
+          if (button === 0 && mKind === 'M' && hit !== null && hit !== undefined && hit !== panes.focus) {
+            panes.setFocus(hit)
             scheduleRedraw()
           } else if (button === 64) {
             scrollBy(3, hit)
@@ -233,17 +231,15 @@ export function attachKeys(ctx, input = process.stdin) {
         }
       }
       if (global?.action === 'tools:cycle-level') {
-        const activeProcessStyle = normalizeProcessStyle(
-          typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : config?.processStyle,
-        )
-        const target = findToggleTarget(layout.state, {
+        const activeProcessStyle = normalizeProcessStyle(appearance?.processStyle)
+        const target = findToggleTarget(panes.state, {
           anchor: ui.anchor,
           details: details.values,
           processStyle: activeProcessStyle,
         })
         if (target?.kind === 'process') {
           if (!ui.folded) ui.folded = new Set()
-          const res = toggleUnitFold(ui.folded, layout.state, target.id, {
+          const res = toggleUnitFold(ui.folded, panes.state, target.id, {
             details: details.values,
             processStyle: activeProcessStyle,
           })
@@ -253,7 +249,7 @@ export function attachKeys(ctx, input = process.stdin) {
         }
         if (target?.kind === 'thinking') {
           if (!ui.folded) ui.folded = new Set()
-          toggleThinkingFold(ui.folded, layout.state, target.id, {
+          toggleThinkingFold(ui.folded, panes.state, target.id, {
             details: details.values,
             processStyle: activeProcessStyle,
           })
@@ -263,7 +259,8 @@ export function attachKeys(ctx, input = process.stdin) {
         }
         const levels = LEVELS.toolCall
         const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
-        details.set('toolCall', next)
+        if (typeof appearance?.setDetail === 'function') appearance.setDetail('toolCall', next)
+        else details.set('toolCall', next)
         showNote('toolCall=' + next, 'info')
         scheduleRedraw()
         continue
@@ -277,14 +274,14 @@ export function attachKeys(ctx, input = process.stdin) {
 
       // Prompt history navigation (Alt+P/N or Ctrl+Up/Down) before view scroll/bottom
       if (norm === '\u001bp' || norm === '\u001b[1;5A') {
-        if (typeof layout.historyPrev === 'function' && layout.historyPrev()) {
+        if (typeof historyPrev === 'function' && historyPrev()) {
           stateFlags.needsCompletionRefresh = true
           scheduleRedraw()
         }
         continue
       }
       if (norm === '\u001bn' || norm === '\u001b[1;5B') {
-        if (typeof layout.historyNext === 'function' && layout.historyNext()) {
+        if (typeof historyNext === 'function' && historyNext()) {
           stateFlags.needsCompletionRefresh = true
           scheduleRedraw()
         }
@@ -382,11 +379,11 @@ export function attachKeys(ctx, input = process.stdin) {
         const mx = Number(mouse[2])
         const my = Number(mouse[3])
         const kind = mouse[4]
-        const hit = (layout.split && layout.panes.length > 1 && typeof layout.paneIndexAt === 'function')
-          ? layout.paneIndexAt(mx, my)
+        const hit = (panes.split && panes.count > 1 && typeof paneIndexAt === 'function')
+          ? paneIndexAt(mx, my)
           : null
-        if (button === 0 && kind === 'M' && hit !== null && hit !== undefined && hit !== layout.focus) {
-          layout.setFocus(hit)
+        if (button === 0 && kind === 'M' && hit !== null && hit !== undefined && hit !== panes.focus) {
+          panes.setFocus(hit)
           scheduleRedraw()
         } else if (button === 64) {
           scrollBy(3, hit)
@@ -415,9 +412,9 @@ export function attachKeys(ctx, input = process.stdin) {
         if (view.action === 'scroll:up') { scrollBy(page ? 10 : 1); continue }
         if (view.action === 'scroll:down') { scrollBy(page ? -10 : -1); continue }
         if (view.action === 'scroll:top') { scrollBy(1e9); continue }
-        if (view.action === 'scroll:bottom') { layout.panes[layout.focus].scroll = 0; scheduleRedraw(); continue }
+        if (view.action === 'scroll:bottom') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); continue }
       }
-      if (norm === '\u001b[F') { layout.panes[layout.focus].scroll = 0; scheduleRedraw(); continue }
+      if (norm === '\u001b[F') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); continue }
       if (norm === '\u001b[H') { scrollBy(1e9); continue }
     }
     return 'done'

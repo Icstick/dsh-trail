@@ -2,7 +2,6 @@
 import { shortCwd } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { clipFlat } from '../ui/width.mjs'
-import { normalizeStatusBarLayout, normalizeProcessStyle, CONTRAST_VALUES, normalizeContrast } from '../config.mjs'
 import {
   buildWhereViewer,
   buildDoctorViewer,
@@ -88,6 +87,22 @@ const LABELS = Object.freeze({
   badPort: raw => '端口要是 1-65535 的整数：' + raw,
 })
 
+const TOGGLE_NOTICES = Object.freeze({
+  orientation: v => LABELS.orientationSet(v),
+  splitKeys: v => LABELS.splitKeysSet(v),
+  syntaxHighlight: v => LABELS.syntaxHighlightSet(v),
+  codeBlockPrefix: v => LABELS.codeBlockPrefixSet(v),
+  sidepanelWorkState: v => LABELS.sidepanelWorkStateSet(v),
+  outerBorder: v => LABELS.outerBorderSet(v),
+  showSessionId: v => LABELS.showSessionIdSet(v),
+  showBranch: v => LABELS.showBranchSet(v),
+  showSparkline: v => LABELS.showSparklineSet(v),
+  asciiArt: v => LABELS.asciiArtSet(v),
+  bellOnPending: v => LABELS.bellOnPendingSet(v),
+  bellOnTurnEnd: v => LABELS.bellOnTurnEndSet(v),
+  contrast: v => LABELS.contrastSet(v === 0.9 ? LABELS.contrastSoft : (v === 1.15 ? LABELS.contrastHigh : LABELS.contrastStandard)),
+})
+
 export function createHomeActions(ctx) {
   const {
     rpc,
@@ -96,7 +111,7 @@ export function createHomeActions(ctx) {
     runDoctorInline,
     whereInfo,
     initConfig,
-    saveConfig,
+    appearance,
     localConfig,
     version,
     editor,
@@ -111,7 +126,6 @@ export function createHomeActions(ctx) {
     clearHomeCompletions,
     setNotice,
     draw,
-    refreshPalette,
     pushMenu,
     popMenu,
     setSplitFirst,
@@ -367,88 +381,48 @@ export function createHomeActions(ctx) {
         loadCacheViewer()
         return
       case 'set-theme':
-        localConfig.theme = act.value
-        refreshPalette()
+        appearance.setTheme(act.value)
         setNotice(LABELS.themeSet(act.value), false)
         draw()
         return
-      case 'set-art-pack':
-        localConfig.artPack = act.value
-        refreshPalette()
-        setNotice(LABELS.artPackSet(act.value), false)
+      case 'set-art-pack': {
+        const applied = appearance.setArtPack(act.value)
+        setNotice(LABELS.artPackSet(applied), false)
         draw()
         return
-      case 'set-status-bar-layout':
-        localConfig.statusBarLayout = normalizeStatusBarLayout(act.value)
-        setNotice(LABELS.layoutSet(localConfig.statusBarLayout), false)
+      }
+      case 'set-status-bar-layout': {
+        const applied = appearance.setStatusBarLayout(act.value)
+        setNotice(LABELS.layoutSet(applied), false)
         draw()
         return
-      case 'set-process-style':
-        localConfig.processStyle = normalizeProcessStyle(act.value)
-        setNotice(LABELS.processStyleSet(localConfig.processStyle), false)
+      }
+      case 'set-process-style': {
+        const applied = appearance.setProcessStyle(act.value)
+        setNotice(LABELS.processStyleSet(applied), false)
         draw()
         return
+      }
       case 'set-system-detail':
-        localConfig.details = { ...(localConfig.details ?? {}), system: act.value }
+        appearance.setDetail('system', act.value)
         setNotice(LABELS.systemDetailSet(act.value), false)
         draw()
         return
-      case 'toggle-pref':
-        if (act.key === 'orientation') {
-          localConfig.orientation = localConfig.orientation === 'horizontal' ? 'vertical' : 'horizontal'
-          setNotice(LABELS.orientationSet(localConfig.orientation), false)
-        } else if (act.key === 'splitKeys') {
-          localConfig.splitKeys = localConfig.splitKeys === 'alt' ? 'tmux' : 'alt'
-          setNotice(LABELS.splitKeysSet(localConfig.splitKeys), false)
-        } else if (act.key === 'syntaxHighlight') {
-          localConfig.syntaxHighlight = localConfig.syntaxHighlight === false
-          setNotice(LABELS.syntaxHighlightSet(localConfig.syntaxHighlight), false)
-        } else if (act.key === 'codeBlockPrefix') {
-          localConfig.codeBlockPrefix = localConfig.codeBlockPrefix === false
-          setNotice(LABELS.codeBlockPrefixSet(localConfig.codeBlockPrefix), false)
-        } else if (act.key === 'sidepanelWorkState') {
-          localConfig.sidepanelWorkState = localConfig.sidepanelWorkState === false
-          setNotice(LABELS.sidepanelWorkStateSet(localConfig.sidepanelWorkState), false)
-        } else if (act.key === 'outerBorder') {
-          localConfig.outerBorder = localConfig.outerBorder === false
-          setNotice(LABELS.outerBorderSet(localConfig.outerBorder), false)
-        } else if (act.key === 'showSessionId') {
-          localConfig.showSessionId = localConfig.showSessionId === false
-          setNotice(LABELS.showSessionIdSet(localConfig.showSessionId), false)
-        } else if (act.key === 'showBranch') {
-          localConfig.showBranch = localConfig.showBranch === false
-          setNotice(LABELS.showBranchSet(localConfig.showBranch), false)
-        } else if (act.key === 'showSparkline') {
-          localConfig.showSparkline = localConfig.showSparkline === false
-          setNotice(LABELS.showSparklineSet(localConfig.showSparkline), false)
-        } else if (act.key === 'asciiArt') {
-          localConfig.asciiArt = localConfig.asciiArt === false
-          setNotice(LABELS.asciiArtSet(localConfig.asciiArt), false)
-        } else if (act.key === 'bellOnPending') {
-          localConfig.bellOnPending = localConfig.bellOnPending === false
-          setNotice(LABELS.bellOnPendingSet(localConfig.bellOnPending), false)
-        } else if (act.key === 'contrast') {
-          const cur = normalizeContrast(localConfig.contrast)
-          const idx = CONTRAST_VALUES.indexOf(cur)
-          const next = CONTRAST_VALUES[(idx + 1) % CONTRAST_VALUES.length]
-          localConfig.contrast = next
-          refreshPalette()
-          const label = next === 0.9 ? LABELS.contrastSoft : (next === 1.15 ? LABELS.contrastHigh : LABELS.contrastStandard)
-          setNotice(LABELS.contrastSet(label), false)
-        } else if (act.key === 'bellOnTurnEnd') {
-          localConfig.bellOnTurnEnd = !(localConfig.bellOnTurnEnd === true)
-          setNotice(LABELS.bellOnTurnEndSet(localConfig.bellOnTurnEnd), false)
-        }
+      case 'toggle-pref': {
+        const nextVal = appearance.toggle(act.key)
+        const noticeFor = TOGGLE_NOTICES[act.key]
+        if (noticeFor) setNotice(noticeFor(nextVal), false)
         draw()
         return
+      }
       case 'save-prefs':
-        if (typeof saveConfig !== 'function') {
+        if (!appearance.canSave) {
           setNotice(LABELS.noSaveConfig, true)
           draw()
           return
         }
         try {
-          const savedPath = await saveConfig(localConfig)
+          const savedPath = await appearance.save()
           setNotice(LABELS.savedTo(savedPath || 'config.toml'), false)
         } catch (error) {
           setNotice(error?.message ?? String(error), true)

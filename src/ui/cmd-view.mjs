@@ -3,16 +3,30 @@ import { CATEGORIES, LEVELS } from './detail.mjs'
 import { eventText } from '../render/text.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
-import { parseFenceOpen, isFenceClose } from '../render/fence.mjs'
+import {
+  extractCodeBlocks,
+  extractEventCodeBlocks,
+  extractStreamingCodeBlocks,
+} from '../render/code-blocks.mjs'
+import {
+  THEME_OPTIONS,
+  CONTRAST_OPTIONS,
+  STATUS_BAR_LAYOUT_OPTIONS,
+  PROCESS_STYLE_OPTIONS,
+  normalizeContrast,
+} from '../config.mjs'
+import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
 import { padTo, clipFlat } from './width.mjs'
 import { copyWithFallback } from './clipboard.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { buildUnits, lastVisibleUnitId, toggleUnitFold } from './view.mjs'
 import { COMMANDS } from './commands.mjs'
 import { DEFAULT_BINDINGS } from './keymap.mjs'
-import { PRESETS, normalizeContrast } from './theme.mjs'
+import { PRESETS } from './theme.mjs'
 import { ART_PACK_OPTIONS, ART_PACKS, isValidArtPack, normalizeArtPack } from './art-pack.mjs'
 import { MASCOT_MODES, MASCOT_POSES, resolveMascotPose, renderMascotPreview } from './ascii-art.mjs'
+
+export { extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks }
 
 // Notes, titles and hints for the slash commands handled in this module.
 // The key-label map and the style/mascot option tables stay above as they are:
@@ -124,68 +138,6 @@ const LABELS = Object.freeze({
   noGitPanel: '当前视图不支持 Git 面板',
 })
 
-const FENCE_OPEN_RE = /^\s*(\u0060{3,}|~{3,})(.*)$/
-
-export function extractCodeBlocks(rawText) {
-  // A copied code block is `archive`, not `display`: the fence has to be found in
-  // the same text the user will paste, and a tab turned into two spaces changes
-  // what runs (make) or what compiles (Go, Python).
-  const clean = stripTerminalControls(String(rawText ?? ''), { tier: 'archive' })
-  if (!clean) return []
-  const lines = clean.split('\n')
-  const blocks = []
-  let fenced = false
-  let fenceChar = ''
-  let fenceLen = 0
-  let buf = []
-
-  for (const line of lines) {
-    if (fenced) {
-      if (isFenceClose(line, fenceChar, fenceLen)) {
-        blocks.push(buf.join('\n'))
-        fenced = false
-        fenceChar = ''
-        fenceLen = 0
-        buf = []
-        continue
-      }
-      buf.push(line)
-      continue
-    }
-    const open = parseFenceOpen(line)
-    if (open) {
-      fenced = true
-      fenceChar = open.char
-      fenceLen = open.len
-      buf = []
-    }
-  }
-  if (fenced) blocks.push(buf.join('\n'))
-  return blocks
-}
-
-export function extractEventCodeBlocks(event) {
-  if (event?.type === 'assistant/message' && Array.isArray(event?.data?.message?.content)) {
-    const blocks = []
-    for (const block of event.data.message.content) {
-      if (block?.type === 'text' && typeof block.text === 'string') {
-        blocks.push(...extractCodeBlocks(block.text))
-      }
-    }
-    return blocks
-  }
-  return extractCodeBlocks(eventText(event))
-}
-
-export function extractStreamingCodeBlocks(state) {
-  const blocks = []
-  for (const entry of state?.streaming?.values?.() ?? []) {
-    if (!entry || entry.done || typeof entry.text !== 'string' || !entry.text) continue
-    blocks.push(...extractCodeBlocks(entry.text))
-  }
-  return blocks
-}
-
 const streamingTextOf = state => {
   const parts = []
   for (const [, entry] of state?.streaming ?? []) {
@@ -243,11 +195,15 @@ const runCopyAndNotify = (ctx, value, { isCode, state, sessionId }) => {
   const level = result.ok
     ? 'success'
     : (result.reason === 'unavailable' || result.reason === 'write-failed') ? 'error' : 'warn'
-  ctx.notifyNote(ctx, message, { level })
+  const notify = ctx.notifyNote ?? notifyNote
+  notify(ctx, message, { level })
 }
 
 export async function runViewCommand(text, ctx) {
-  const { state, details, rpc, ui, noteTimer, redraw, sessionId, keymap, formatNoteError, notifyNote } = ctx
+  const { state, appearance, rpc, ui, noteTimer, redraw, sessionId, keymap } = ctx
+  const details = appearance?.details
+  const fmtError = ctx.formatNoteError ?? formatNoteError
+  const notify = ctx.notifyNote ?? notifyNote
 
   if (text === '/help') {
     const keys = Object.entries(DEFAULT_BINDINGS).map(([action, binding]) => ({
@@ -297,7 +253,7 @@ export async function runViewCommand(text, ctx) {
         if (projection && selected.provider && selected.model) projection.next = selected
         closeList(ui)
         ui.popupOverride = null
-        notifyNote(
+        notify(
           ctx,
           LABELS.modelPrefix + cleanInline(selected.provider ?? provider) + '/' + cleanInline(selected.model ?? model),
           { level: 'success' },
@@ -314,13 +270,13 @@ export async function runViewCommand(text, ctx) {
         })
         closeList(ui)
         ui.popupOverride = null
-        notifyNote(ctx, LABELS.globalDefaultPrefix + cleanInline(provider) + '/' + cleanInline(model), { level: 'success' })
+        notify(ctx, LABELS.globalDefaultPrefix + cleanInline(provider) + '/' + cleanInline(model), { level: 'success' })
         redraw()
       }
       if (!args) {
         if (flat.length === 0) {
           ui.popupOverride = [LABELS.modelPopupTitle, LABELS.noModels]
-          notifyNote(ctx, LABELS.escClose, { level: 'info' })
+          notify(ctx, LABELS.escClose, { level: 'info' })
           redraw(); return true
         }
         openList(ui, {
@@ -332,7 +288,7 @@ export async function runViewCommand(text, ctx) {
               try {
                 await selectForSession(entry.provider, entry.model)
               } catch (error) {
-                notifyNote(ctx, formatNoteError(LABELS.modelOpFailed, error, 60), { level: 'error' })
+                notify(ctx, fmtError(LABELS.modelOpFailed, error, 60), { level: 'error' })
                 redraw()
               }
             },
@@ -341,7 +297,7 @@ export async function runViewCommand(text, ctx) {
                 try {
                   await setGlobal(entry.provider, entry.model)
                 } catch (error) {
-                  notifyNote(ctx, formatNoteError(LABELS.modelOpFailed, error, 60), { level: 'error' })
+                  notify(ctx, fmtError(LABELS.modelOpFailed, error, 60), { level: 'error' })
                   redraw()
                 }
               },
@@ -373,7 +329,7 @@ export async function runViewCommand(text, ctx) {
       await selectForSession(pick.provider, pick.model, pick.effort)
       return true
     } catch (error) {
-      notifyNote(ctx, formatNoteError(LABELS.modelOpFailed, error, 60), { level: 'error' })
+      notify(ctx, fmtError(LABELS.modelOpFailed, error, 60), { level: 'error' })
     }
     redraw(); return true
   }
@@ -382,13 +338,13 @@ export async function runViewCommand(text, ctx) {
     if (!ui.folded) ui.folded = new Set()
     if (text === '/unfold') {
       ui.folded.clear()
-      notifyNote(ctx, LABELS.expandedAll, { level: 'info' })
+      notify(ctx, LABELS.expandedAll, { level: 'info' })
       redraw(); return true
     }
-    const processStyle = typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : undefined
+    const processStyle = appearance?.processStyle
     const targetId = ui.anchor ?? lastVisibleUnitId(state, { details: details.values, processStyle, folded: ui.folded })
     if (!targetId) {
-      notifyNote(ctx, LABELS.nothingToFold, { level: 'info' })
+      notify(ctx, LABELS.nothingToFold, { level: 'info' })
     } else {
       const res = toggleUnitFold(ui.folded, state, targetId, { details: details.values, processStyle })
       const postUnits = buildUnits(state, {
@@ -402,7 +358,7 @@ export async function runViewCommand(text, ctx) {
       const visuallyFolded = postUnit
         ? (postUnit.kind === 'process' ? Boolean(postUnit.collapsed) : Boolean(postUnit.folded))
         : Boolean(res.folded)
-      notifyNote(
+      notify(
         ctx,
         (visuallyFolded ? LABELS.folded : LABELS.expandedState) + (ui.anchor ? LABELS.selectedOne : LABELS.lastOne) + LABELS.wrapOpen + cleanInline(res.id) + LABELS.wrapClose,
         { level: 'info' },
@@ -420,7 +376,7 @@ export async function runViewCommand(text, ctx) {
     if (isCodeCmd || isSelectedBlock) {
       const arg = isCodeCmd ? text.slice(10).trim() : ''
       if (arg && (!/^\d+$/u.test(arg) || Number(arg) < 1)) {
-        notifyNote(ctx, LABELS.usageCopyCode, { level: 'warn' })
+        notify(ctx, LABELS.usageCopyCode, { level: 'warn' })
         redraw(); return true
       }
       const wantedIdx = isCodeCmd
@@ -444,11 +400,11 @@ export async function runViewCommand(text, ctx) {
         }
       }
       if (blocks.length === 0) {
-        notifyNote(ctx, LABELS.noCodeBlocks, { level: 'warn' })
+        notify(ctx, LABELS.noCodeBlocks, { level: 'warn' })
         redraw(); return true
       }
       if (wantedIdx < 1 || wantedIdx > blocks.length) {
-        notifyNote(ctx, LABELS.noSuchBlockPrefix + wantedIdx + LABELS.noSuchBlockMid + blocks.length + LABELS.noSuchBlockSuffix, { level: 'warn' })
+        notify(ctx, LABELS.noSuchBlockPrefix + wantedIdx + LABELS.noSuchBlockMid + blocks.length + LABELS.noSuchBlockSuffix, { level: 'warn' })
         redraw(); return true
       }
       runCopyAndNotify(ctx, blocks[wantedIdx - 1], { isCode: true, state, sessionId })
@@ -468,7 +424,7 @@ export async function runViewCommand(text, ctx) {
       value = eventText(event, { tier: 'archive' })
     }
     if (!value.trim()) {
-      notifyNote(ctx, LABELS.noCopyableText + (id ? LABELS.selectedEmpty : ''), { level: 'warn' })
+      notify(ctx, LABELS.noCopyableText + (id ? LABELS.selectedEmpty : ''), { level: 'warn' })
     } else {
       runCopyAndNotify(ctx, value, { isCode: false, state, sessionId })
     }
@@ -477,6 +433,11 @@ export async function runViewCommand(text, ctx) {
 
   if (text === '/details' || text.startsWith('/details ')) {
     const parts = text.trim().split(/\s+/u).slice(1).filter(Boolean)
+    const applyDetail = (category, level) => (
+      typeof appearance?.setDetail === 'function'
+        ? appearance.setDetail(category, level)
+        : details.set(category, level)
+    )
     const showDetails = (index = 0) => {
       const prevOffset = ui.list?.scrollOffset ?? 0
       ui.popupOverride = null
@@ -488,8 +449,8 @@ export async function runViewCommand(text, ctx) {
           onEnter: () => {
             const levels = LEVELS[category]
             const next = levels[(levels.indexOf(details.get(category)) + 1) % levels.length]
-            details.set(category, next)
-            notifyNote(ctx, category + ' = ' + next, { level: 'info' })
+            applyDetail(category, next)
+            notify(ctx, category + ' = ' + next, { level: 'info' })
             showDetails(ui.list?.index ?? 0)
             redraw()
           },
@@ -506,14 +467,14 @@ export async function runViewCommand(text, ctx) {
       ui.popupOverride = CATEGORIES.includes(category)
         ? [category, LABELS.currentPrefix + details.get(category), LABELS.optionsPrefix + LEVELS[category].join(' / ')]
         : [LABELS.unknownCategoryPrefix + clipFlat(category, 32), LABELS.optionsPrefix + CATEGORIES.join(' ')]
-      notifyNote(ctx, LABELS.escClose, { level: 'info' })
+      notify(ctx, LABELS.escClose, { level: 'info' })
     } else {
       const category = cleanInline(parts[0])
       const level = cleanInline(parts[1])
-      const failure = details.set(category, level)
-      notifyNote(
+      const failure = applyDetail(category, level)
+      notify(
         ctx,
-        failure ? formatNoteError('', failure, 60) : (category + '=' + level),
+        failure ? fmtError('', failure, 60) : (category + '=' + level),
         { level: failure ? 'warn' : 'success' },
       )
     }
@@ -522,23 +483,23 @@ export async function runViewCommand(text, ctx) {
 
   if (text === '/theme' || text.startsWith('/theme ')) {
     const arg = cleanInline(text.slice(6)).toLowerCase()
-    const presetNames = ['midnight', 'nord-mist', 'catppuccin-mocha', 'paper-light', 'violet-frost', 'mono']
+    const presetNames = THEME_OPTIONS.map(o => o.id)
     if (!arg) {
-      const currentName = typeof ctx.getThemeName === 'function' ? ctx.getThemeName() : ''
+      const currentName = appearance?.themeName ?? ''
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
         title: LABELS.themeTitlePrefix + presetNames.length + LABELS.countSuffix,
         hint: LABELS.pickHint,
-        rows: presetNames.map(name => ({
-          label: (name === currentName ? '● ' : '○ ') + name,
+        rows: THEME_OPTIONS.map(opt => ({
+          label: (opt.id === currentName ? '● ' : '○ ') + opt.id,
           onEnter: () => {
             closeList(ui)
-            if (typeof ctx.setTheme === 'function') {
-              ctx.setTheme(name)
-              notifyNote(ctx, LABELS.themeSwitchedPrefix + name, { level: 'success' })
+            if (typeof appearance?.setTheme === 'function') {
+              appearance.setTheme(opt.id)
+              notify(ctx, LABELS.themeSwitchedPrefix + opt.id, { level: 'success' })
             } else {
-              notifyNote(ctx, LABELS.themeUnsupported, { level: 'warn' })
+              notify(ctx, LABELS.themeUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -547,14 +508,14 @@ export async function runViewCommand(text, ctx) {
       redraw(); return true
     }
     if (!Object.hasOwn(PRESETS, arg)) {
-      notifyNote(ctx, LABELS.unknownThemePrefix + clipFlat(arg, 24) + LABELS.optionalOpen + presetNames.join('/') + LABELS.optionalClose, { level: 'warn' })
+      notify(ctx, LABELS.unknownThemePrefix + clipFlat(arg, 24) + LABELS.optionalOpen + presetNames.join('/') + LABELS.optionalClose, { level: 'warn' })
       redraw(); return true
     }
-    if (typeof ctx.setTheme === 'function') {
-      ctx.setTheme(arg)
-      notifyNote(ctx, LABELS.themeSwitchedPrefix + arg, { level: 'success' })
+    if (typeof appearance?.setTheme === 'function') {
+      appearance.setTheme(arg)
+      notify(ctx, LABELS.themeSwitchedPrefix + arg, { level: 'success' })
     } else {
-      notifyNote(ctx, LABELS.themeUnsupported, { level: 'warn' })
+      notify(ctx, LABELS.themeUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -562,7 +523,7 @@ export async function runViewCommand(text, ctx) {
   if (text === '/artpack' || text.startsWith('/artpack ')) {
     const arg = cleanInline(text.slice(8)).toLowerCase()
     if (!arg) {
-      const curPack = typeof ctx.getArtPack === 'function' ? ctx.getArtPack() : 'default'
+      const curPack = appearance?.artPack ?? 'default'
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
@@ -572,11 +533,11 @@ export async function runViewCommand(text, ctx) {
           label: (opt.id === curPack ? '● ' : '○ ') + padTo(opt.label, 14) + opt.desc,
           onEnter: () => {
             closeList(ui)
-            if (typeof ctx.setArtPack === 'function') {
-              ctx.setArtPack(opt.id)
-              notifyNote(ctx, LABELS.artSwitchedPrefix + opt.id, { level: 'success' })
+            if (typeof appearance?.setArtPack === 'function') {
+              appearance.setArtPack(opt.id)
+              notify(ctx, LABELS.artSwitchedPrefix + opt.id, { level: 'success' })
             } else {
-              notifyNote(ctx, LABELS.artUnsupported, { level: 'warn' })
+              notify(ctx, LABELS.artUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -588,61 +549,59 @@ export async function runViewCommand(text, ctx) {
       ? arg
       : (arg === '1' || arg === '2' || arg === 'engineering-order' || arg === 'whale-cat-atelier' ? normalizeArtPack(arg) : null)
     if (!normalized || !ART_PACKS.includes(normalized)) {
-      notifyNote(ctx, LABELS.unknownArtPrefix + clipFlat(arg, 24) + LABELS.optionalOpen + ART_PACKS.join('/') + LABELS.optionalClose, { level: 'warn' })
+      notify(ctx, LABELS.unknownArtPrefix + clipFlat(arg, 24) + LABELS.optionalOpen + ART_PACKS.join('/') + LABELS.optionalClose, { level: 'warn' })
       redraw(); return true
     }
-    if (typeof ctx.setArtPack === 'function') {
-      ctx.setArtPack(normalized)
-      notifyNote(ctx, LABELS.artSwitchedPrefix + normalized, { level: 'success' })
+    if (typeof appearance?.setArtPack === 'function') {
+      appearance.setArtPack(normalized)
+      notify(ctx, LABELS.artSwitchedPrefix + normalized, { level: 'success' })
     } else {
-      notifyNote(ctx, LABELS.artUnsupported, { level: 'warn' })
+      notify(ctx, LABELS.artUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
 
   if (text === '/contrast' || text.startsWith('/contrast ')) {
     const arg = cleanInline(text.slice(9)).trim()
-    const contrastOptions = [
-      { value: 0.9, label: '0.9', desc: '柔和 · 降低前景色差' },
-      { value: 1.0, label: '1.0', desc: '标准（默认）· 原始主题配色' },
-      { value: 1.15, label: '1.15', desc: '高对比 · 增强前景色差' },
-    ]
     if (!arg) {
-      const curContrast = typeof ctx.getContrast === 'function' ? normalizeContrast(ctx.getContrast()) : 1.0
+      const curContrast = appearance ? normalizeContrast(appearance.contrast) : 1.0
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: LABELS.contrastTitlePrefix + contrastOptions.length + LABELS.countSuffix,
+        title: LABELS.contrastTitlePrefix + CONTRAST_OPTIONS.length + LABELS.countSuffix,
         hint: LABELS.pickHint,
-        rows: contrastOptions.map(opt => ({
-          label: (opt.value === curContrast ? '● ' : '○ ') + padTo(opt.label, 8) + opt.desc,
-          onEnter: () => {
-            closeList(ui)
-            if (typeof ctx.setContrast === 'function') {
-              const applied = ctx.setContrast(opt.value)
-              const displayVal = applied === 1 ? '1.0' : String(applied)
-              notifyNote(ctx, LABELS.contrastSwitched + displayVal, { level: 'success' })
-            } else {
-              notifyNote(ctx, LABELS.contrastUnsupported, { level: 'warn' })
-            }
-            redraw()
-          },
-        })),
+        rows: CONTRAST_OPTIONS.map(opt => {
+          const shortLabel = opt.id === 1 ? '1.0' : String(opt.id)
+          return {
+            label: (opt.id === curContrast ? '● ' : '○ ') + padTo(shortLabel, 8) + opt.desc,
+            onEnter: () => {
+              closeList(ui)
+              if (typeof appearance?.setContrast === 'function') {
+                const applied = appearance.setContrast(opt.id)
+                const displayVal = applied === 1 ? '1.0' : String(applied)
+                notify(ctx, LABELS.contrastSwitched + displayVal, { level: 'success' })
+              } else {
+                notify(ctx, LABELS.contrastUnsupported, { level: 'warn' })
+              }
+              redraw()
+            },
+          }
+        }),
       })
       redraw(); return true
     }
     const validArg = arg === '0.9' || arg === '1' || arg === '1.0' || arg === '1.15'
     if (!validArg) {
-      notifyNote(ctx, LABELS.contrastInvalid + clipFlat(arg, 24) + LABELS.contrastOptions, { level: 'warn' })
+      notify(ctx, LABELS.contrastInvalid + clipFlat(arg, 24) + LABELS.contrastOptions, { level: 'warn' })
       redraw(); return true
     }
     const parsed = normalizeContrast(arg)
-    if (typeof ctx.setContrast === 'function') {
-      const applied = ctx.setContrast(parsed)
+    if (typeof appearance?.setContrast === 'function') {
+      const applied = appearance.setContrast(parsed)
       const displayVal = applied === 1 ? '1.0' : String(applied)
-      notifyNote(ctx, LABELS.contrastSwitched + displayVal, { level: 'success' })
+      notify(ctx, LABELS.contrastSwitched + displayVal, { level: 'success' })
     } else {
-      notifyNote(ctx, LABELS.contrastUnsupported, { level: 'warn' })
+      notify(ctx, LABELS.contrastUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -654,14 +613,14 @@ export async function runViewCommand(text, ctx) {
     else if (arg === 'on' || arg === 'true' || arg === '1') nextVal = true
     else if (arg === 'off' || arg === 'false' || arg === '0') nextVal = false
     else {
-      notifyNote(ctx, LABELS.usageBorder, { level: 'warn' })
+      notify(ctx, LABELS.usageBorder, { level: 'warn' })
       redraw(); return true
     }
-    if (typeof ctx.setOuterBorder === 'function') {
-      const applied = ctx.setOuterBorder(nextVal)
-      notifyNote(ctx, LABELS.borderPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+    if (typeof appearance?.setOuterBorder === 'function') {
+      const applied = appearance.setOuterBorder(nextVal)
+      notify(ctx, LABELS.borderPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
     } else {
-      notifyNote(ctx, LABELS.borderUnsupported, { level: 'warn' })
+      notify(ctx, LABELS.borderUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -669,10 +628,11 @@ export async function runViewCommand(text, ctx) {
   if (text === '/layout' || text.startsWith('/layout ')) {
     const args = cleanInline(text.slice(7)).toLowerCase()
     if (!args) {
-      const curLayout = typeof ctx.getStatusBarLayout === 'function' ? ctx.getStatusBarLayout() : 'C'
-      const curId = typeof ctx.getShowSessionId === 'function' ? ctx.getShowSessionId() !== false : true
-      const curBranch = typeof ctx.getShowBranch === 'function' ? ctx.getShowBranch() !== false : true
-      const curSpark = typeof ctx.getShowSparkline === 'function' ? ctx.getShowSparkline() !== false : true
+      const curLayout = appearance?.statusBarLayout ?? 'C'
+      const curId = appearance ? appearance.showSessionId !== false : true
+      const curBranch = appearance ? appearance.showBranch !== false : true
+      const curSpark = appearance ? appearance.showSparkline !== false : true
+      const layoutDescOf = id => STATUS_BAR_LAYOUT_OPTIONS.find(o => o.id === id)?.desc ?? ''
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
@@ -680,27 +640,27 @@ export async function runViewCommand(text, ctx) {
         hint: LABELS.pickHint,
         rows: [
           {
-            label: (curLayout === 'C' ? '● ' : '○ ') + padTo(LABELS.optLayoutC, 20) + LABELS.layoutCHint,
+            label: (curLayout === 'C' ? '● ' : '○ ') + padTo(LABELS.optLayoutC, 20) + layoutDescOf('C'),
             onEnter: () => {
               closeList(ui)
-              if (typeof ctx.setStatusBarLayout === 'function') {
-                const applied = ctx.setStatusBarLayout('C')
-                notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
+              if (typeof appearance?.setStatusBarLayout === 'function') {
+                const applied = appearance.setStatusBarLayout('C')
+                notify(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
               } else {
-                notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
+                notify(ctx, LABELS.layoutUnsupported, { level: 'warn' })
               }
               redraw()
             },
           },
           {
-            label: (curLayout === 'B' ? '● ' : '○ ') + padTo(LABELS.optLayoutB, 20) + LABELS.layoutBHint,
+            label: (curLayout === 'B' ? '● ' : '○ ') + padTo(LABELS.optLayoutB, 20) + layoutDescOf('B'),
             onEnter: () => {
               closeList(ui)
-              if (typeof ctx.setStatusBarLayout === 'function') {
-                const applied = ctx.setStatusBarLayout('B')
-                notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
+              if (typeof appearance?.setStatusBarLayout === 'function') {
+                const applied = appearance.setStatusBarLayout('B')
+                notify(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
               } else {
-                notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
+                notify(ctx, LABELS.layoutUnsupported, { level: 'warn' })
               }
               redraw()
             },
@@ -709,11 +669,11 @@ export async function runViewCommand(text, ctx) {
             label: (curId ? '\u2611\uFE0E ' : '☐ ') + padTo(LABELS.optTopId, 20) + (curId ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
-              if (typeof ctx.setShowSessionId === 'function') {
-                const applied = ctx.setShowSessionId()
-                notifyNote(ctx, LABELS.topIdPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+              if (typeof appearance?.setShowSessionId === 'function') {
+                const applied = appearance.setShowSessionId()
+                notify(ctx, LABELS.topIdPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
               } else {
-                notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
+                notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
               redraw()
             },
@@ -722,11 +682,11 @@ export async function runViewCommand(text, ctx) {
             label: (curBranch ? '\u2611\uFE0E ' : '☐ ') + padTo(LABELS.optTopBranch, 20) + (curBranch ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
-              if (typeof ctx.setShowBranch === 'function') {
-                const applied = ctx.setShowBranch()
-                notifyNote(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+              if (typeof appearance?.setShowBranch === 'function') {
+                const applied = appearance.setShowBranch()
+                notify(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
               } else {
-                notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
+                notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
               redraw()
             },
@@ -735,11 +695,11 @@ export async function runViewCommand(text, ctx) {
             label: (curSpark ? '\u2611\uFE0E ' : '☐ ') + padTo(LABELS.optTopSpark, 20) + (curSpark ? LABELS.currentOn : LABELS.currentOff),
             onEnter: () => {
               closeList(ui)
-              if (typeof ctx.setShowSparkline === 'function') {
-                const applied = ctx.setShowSparkline()
-                notifyNote(ctx, LABELS.sparkPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+              if (typeof appearance?.setShowSparkline === 'function') {
+                const applied = appearance.setShowSparkline()
+                notify(ctx, LABELS.sparkPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
               } else {
-                notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
+                notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
               }
               redraw()
             },
@@ -752,20 +712,20 @@ export async function runViewCommand(text, ctx) {
     const toks = args.split(/\s+/u)
     const sub = toks[0]
     if (toks.length === 1 && (sub === 'b' || sub === 'top-double' || sub === 'double')) {
-      if (typeof ctx.setStatusBarLayout === 'function') {
-        const applied = ctx.setStatusBarLayout('B')
-        notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
+      if (typeof appearance?.setStatusBarLayout === 'function') {
+        const applied = appearance.setStatusBarLayout('B')
+        notify(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
       } else {
-        notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
+        notify(ctx, LABELS.layoutUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
     if (toks.length === 1 && (sub === 'c' || sub === 'split-anchor' || sub === 'split')) {
-      if (typeof ctx.setStatusBarLayout === 'function') {
-        const applied = ctx.setStatusBarLayout('C')
-        notifyNote(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
+      if (typeof appearance?.setStatusBarLayout === 'function') {
+        const applied = appearance.setStatusBarLayout('C')
+        notify(ctx, LABELS.layoutSwitchedPrefix + applied, { level: 'success' })
       } else {
-        notifyNote(ctx, LABELS.layoutUnsupported, { level: 'warn' })
+        notify(ctx, LABELS.layoutUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -780,47 +740,47 @@ export async function runViewCommand(text, ctx) {
     if (toks.length <= 2 && (sub === 'id' || sub === 'sessionid')) {
       const nextVal = parseToggle(toks[1])
       if (nextVal === undefined) {
-        notifyNote(ctx, LABELS.usageLayoutId, { level: 'warn' })
+        notify(ctx, LABELS.usageLayoutId, { level: 'warn' })
         redraw(); return true
       }
-      if (typeof ctx.setShowSessionId === 'function') {
-        const applied = ctx.setShowSessionId(nextVal)
-        notifyNote(ctx, LABELS.topIdPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+      if (typeof appearance?.setShowSessionId === 'function') {
+        const applied = appearance.setShowSessionId(nextVal)
+        notify(ctx, LABELS.topIdPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
       } else {
-        notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
+        notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
     if (toks.length <= 2 && sub === 'branch') {
       const nextVal = parseToggle(toks[1])
       if (nextVal === undefined) {
-        notifyNote(ctx, LABELS.usageLayoutBranch, { level: 'warn' })
+        notify(ctx, LABELS.usageLayoutBranch, { level: 'warn' })
         redraw(); return true
       }
-      if (typeof ctx.setShowBranch === 'function') {
-        const applied = ctx.setShowBranch(nextVal)
-        notifyNote(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+      if (typeof appearance?.setShowBranch === 'function') {
+        const applied = appearance.setShowBranch(nextVal)
+        notify(ctx, LABELS.topBranchPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
       } else {
-        notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
+        notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
     if (toks.length <= 2 && (sub === 'spark' || sub === 'sparkline')) {
       const nextVal = parseToggle(toks[1])
       if (nextVal === undefined) {
-        notifyNote(ctx, LABELS.usageLayoutSpark, { level: 'warn' })
+        notify(ctx, LABELS.usageLayoutSpark, { level: 'warn' })
         redraw(); return true
       }
-      if (typeof ctx.setShowSparkline === 'function') {
-        const applied = ctx.setShowSparkline(nextVal)
-        notifyNote(ctx, LABELS.sparkPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
+      if (typeof appearance?.setShowSparkline === 'function') {
+        const applied = appearance.setShowSparkline(nextVal)
+        notify(ctx, LABELS.sparkPrefix + (applied ? LABELS.onWord : LABELS.offWord), { level: 'info' })
       } else {
-        notifyNote(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
+        notify(ctx, LABELS.topOptionUnsupported, { level: 'warn' })
       }
       redraw(); return true
     }
 
-    notifyNote(ctx, LABELS.usageLayout, { level: 'warn' })
+    notify(ctx, LABELS.usageLayout, { level: 'warn' })
     redraw(); return true
   }
 
@@ -828,27 +788,22 @@ export async function runViewCommand(text, ctx) {
     const rawArg = text.startsWith('/events')
       ? cleanInline(text.slice(7)).toLowerCase()
       : cleanInline(text.slice(6)).toLowerCase()
-    const styleOptions = [
-      { id: 1, label: '1 · 统一左轨状态槽', desc: '2 列状态槽 + 连续左轨' },
-      { id: 2, label: '2 · 聚合步骤树（默认）', desc: '可折叠分组 + 树形分支 + 内联 Diff' },
-      { id: 3, label: '3 · 语义微胶囊列', desc: '着色锚点（THINK/READ/EDIT/JOB/AGENT）' },
-    ]
     if (!rawArg) {
-      const curStyle = typeof ctx.getProcessStyle === 'function' ? ctx.getProcessStyle() : 2
+      const curStyle = appearance?.processStyle ?? 2
       ui.completions = []
       ui.popupOverride = null
       openList(ui, {
-        title: LABELS.styleTitlePrefix + styleOptions.length + LABELS.countSuffix,
+        title: LABELS.styleTitlePrefix + PROCESS_STYLE_OPTIONS.length + LABELS.countSuffix,
         hint: LABELS.pickHint,
-        rows: styleOptions.map(opt => ({
+        rows: PROCESS_STYLE_OPTIONS.map(opt => ({
           label: (opt.id === curStyle ? '● ' : '○ ') + padTo(opt.label, 22) + opt.desc,
           onEnter: () => {
             closeList(ui)
-            if (typeof ctx.setProcessStyle === 'function') {
-              const applied = ctx.setProcessStyle(opt.id)
-              notifyNote(ctx, LABELS.styleSwitchedPrefix + applied, { level: 'success' })
+            if (typeof appearance?.setProcessStyle === 'function') {
+              const applied = appearance.setProcessStyle(opt.id)
+              notify(ctx, LABELS.styleSwitchedPrefix + applied, { level: 'success' })
             } else {
-              notifyNote(ctx, LABELS.styleUnsupported, { level: 'warn' })
+              notify(ctx, LABELS.styleUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -862,31 +817,31 @@ export async function runViewCommand(text, ctx) {
     else if (rawArg === '2' || rawArg === 'tree') styleNum = 2
     else if (rawArg === '3' || rawArg === 'pill') styleNum = 3
     if (styleNum === null) {
-      notifyNote(ctx, LABELS.usageStyle, { level: 'warn' })
+      notify(ctx, LABELS.usageStyle, { level: 'warn' })
       redraw(); return true
     }
-    if (typeof ctx.setProcessStyle === 'function') {
-      const applied = ctx.setProcessStyle(styleNum)
-      notifyNote(ctx, LABELS.styleSwitchedPrefix + applied, { level: 'success' })
+    if (typeof appearance?.setProcessStyle === 'function') {
+      const applied = appearance.setProcessStyle(styleNum)
+      notify(ctx, LABELS.styleSwitchedPrefix + applied, { level: 'success' })
     } else {
-      notifyNote(ctx, LABELS.styleUnsupported, { level: 'warn' })
+      notify(ctx, LABELS.styleUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
 
   if (text === '/mascot' || text.startsWith('/mascot ')) {
     const raw = cleanInline(text.slice(7)).toLowerCase()
-    const currentMode = typeof ctx.getMascotMode === 'function' ? ctx.getMascotMode() : 'idle'
+    const currentMode = appearance?.mascotMode ?? 'idle'
     const running = Boolean(ctx.extra?.running)
     const previewPose = target => {
       const resolved = resolveMascotPose({ mode: target || currentMode, running })
       const previewWidth = typeof ctx.getWidth === 'function' ? ctx.getWidth() : (ctx.width ?? 60)
-      const previewPalette = typeof ctx.getPalette === 'function' ? ctx.getPalette() : (ctx.palette ?? null)
-      const previewCapability = typeof ctx.getCapability === 'function' ? ctx.getCapability() : (ctx.capability ?? null)
+      const previewPalette = appearance?.palette ?? null
+      const previewCapability = appearance?.capability ?? null
       ui.completions = []
       closeList(ui)
       ui.popupOverride = renderMascotPreview(resolved, previewWidth, previewPalette, { capability: previewCapability })
-      notifyNote(ctx, LABELS.escClose, { level: 'info' })
+      notify(ctx, LABELS.escClose, { level: 'info' })
     }
 
     if (!raw || raw === 'list') {
@@ -903,11 +858,11 @@ export async function runViewCommand(text, ctx) {
           label: (item.id === currentMode ? '● ' : '○ ') + padTo(item.label, 22) + ' ' + item.description,
           onEnter: () => {
             closeList(ui)
-            if (typeof ctx.setMascotMode === 'function') {
-              ctx.setMascotMode(item.id)
-              notifyNote(ctx, LABELS.mascotPrefix + item.label, { level: 'success' })
+            if (typeof appearance?.setMascotMode === 'function') {
+              appearance.setMascotMode(item.id)
+              notify(ctx, LABELS.mascotPrefix + item.label, { level: 'success' })
             } else {
-              notifyNote(ctx, LABELS.mascotUnsupported, { level: 'warn' })
+              notify(ctx, LABELS.mascotUnsupported, { level: 'warn' })
             }
             redraw()
           },
@@ -925,7 +880,7 @@ export async function runViewCommand(text, ctx) {
     if (raw === 'preview' || raw.startsWith('preview ')) {
       const arg = raw.slice(7).trim()
       if (arg && !MASCOT_MODES.includes(arg)) {
-        notifyNote(ctx, LABELS.unknownMascotPrefix + clipFlat(arg, 20) + LABELS.optionalOpen + MASCOT_MODES.join('/') + LABELS.optionalClose, { level: 'warn' })
+        notify(ctx, LABELS.unknownMascotPrefix + clipFlat(arg, 20) + LABELS.optionalOpen + MASCOT_MODES.join('/') + LABELS.optionalClose, { level: 'warn' })
         redraw(); return true
       }
       previewPose(arg || currentMode)
@@ -933,16 +888,16 @@ export async function runViewCommand(text, ctx) {
     }
 
     if (!MASCOT_MODES.includes(raw)) {
-      notifyNote(ctx, LABELS.usageMascot, { level: 'warn' })
+      notify(ctx, LABELS.usageMascot, { level: 'warn' })
       redraw(); return true
     }
 
-    if (typeof ctx.setMascotMode === 'function') {
-      ctx.setMascotMode(raw)
+    if (typeof appearance?.setMascotMode === 'function') {
+      appearance.setMascotMode(raw)
       const label = raw === 'auto' ? LABELS.autoLabel : MASCOT_POSES[raw].label
-      notifyNote(ctx, LABELS.mascotPrefix + label, { level: 'success' })
+      notify(ctx, LABELS.mascotPrefix + label, { level: 'success' })
     } else {
-      notifyNote(ctx, LABELS.mascotUnsupported, { level: 'warn' })
+      notify(ctx, LABELS.mascotUnsupported, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -952,7 +907,7 @@ export async function runViewCommand(text, ctx) {
     if (typeof ctx.openFilesView === 'function') {
       ctx.openFilesView(subpath)
     } else {
-      notifyNote(ctx, LABELS.noFileBrowser, { level: 'warn' })
+      notify(ctx, LABELS.noFileBrowser, { level: 'warn' })
     }
     redraw(); return true
   }
@@ -960,13 +915,13 @@ export async function runViewCommand(text, ctx) {
   if (text === '/git' || text.startsWith('/git ')) {
     const arg = text.slice(4).trim()
     if (arg) {
-      notifyNote(ctx, LABELS.usageGit, { level: 'warn' })
+      notify(ctx, LABELS.usageGit, { level: 'warn' })
       redraw(); return true
     }
     if (typeof ctx.openGitView === 'function') {
       ctx.openGitView()
     } else {
-      notifyNote(ctx, LABELS.noGitPanel, { level: 'warn' })
+      notify(ctx, LABELS.noGitPanel, { level: 'warn' })
     }
     redraw(); return true
   }

@@ -11,6 +11,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Screen } from '../src/ui/screen.mjs'
 import { createScreenView } from '../src/ui/session-screen.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -126,20 +128,19 @@ test('Golden Frame 1 (145x40 wide): sidepanel + CJK table + borderless code bloc
 
   const stream = fakeStream(145, 40)
   const screen = new Screen(stream)
-  const details = createDetails({})
-  const theme = createTheme('midnight', { capability: 'truecolor' })
+  const appearance = createAppearanceStore({
+    config: { theme: 'midnight', colorMode: 'truecolor', syntaxHighlight: true, codeBlockPrefix: false, sidepanelWorkState: true, outerBorder: false },
+    env: {},
+  })
   const keymap = createKeymap()
   const layers = createLayers()
   const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
-  const panes = [{ sessionId: 'session-wide1450', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }]
+  const panes = createPaneManager({
+    initialPanes: [{ sessionId: 'session-wide1450', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }],
+  })
 
   const view = createScreenView({
-    screen, keymap, details, theme, capability: 'truecolor', panes, layers, ui,
-    syntaxHighlight: true,
-    codeBlockPrefix: false, // pure-copy mode
-    sidepanelWorkState: true,
-    focus: () => 0, split: () => false, orientation: () => 'vertical', prefix: () => false,
-    state: () => state, extra: () => panes[0].extra,
+    screen, keymap, appearance, panes, layers, ui,
   })
   view.draw()
 
@@ -203,8 +204,10 @@ test('Golden Frame 2 (100x30 split): dual panes + per-pane headers + │ padding
 
   const stream = fakeStream(100, 30)
   const screen = new Screen(stream)
-  const details = createDetails({})
-  const theme = createTheme('catppuccin-mocha', { capability: 'ansi256' })
+  const appearance = createAppearanceStore({
+    config: { theme: 'catppuccin-mocha', colorMode: 'ansi256', outerBorder: false },
+    env: {},
+  })
   const keymap = createKeymap()
   const layers = createLayers()
   const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
@@ -218,14 +221,14 @@ test('Golden Frame 2 (100x30 split): dual panes + per-pane headers + │ padding
   const toast = createToast(() => {})
   toast.show('已复制 64B', { level: 'success', durationMs: 0, paneIndex: 0 })
 
-  const panes = [
-    { sessionId: 'session-alpha1111', state: s0, extra: { connected: true, running: true, note: '', queueSize: 2 }, scroll: 0 },
-    { sessionId: 'session-beta2222', state: s1, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 },
-  ]
+  const panes = createPaneManager({
+    initialPanes: [
+      { sessionId: 'session-alpha1111', state: s0, extra: { connected: true, running: true, note: '', queueSize: 2 }, scroll: 0 },
+      { sessionId: 'session-beta2222', state: s1, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 },
+    ],
+  })
   const view = createScreenView({
-    screen, keymap, details, theme, capability: 'ansi256', panes, layers, ui, toast,
-    focus: () => 0, split: () => true, orientation: () => 'vertical', prefix: () => false,
-    state: () => s0, extra: () => panes[0].extra,
+    screen, keymap, appearance, panes, layers, ui, toast,
   })
   view.draw()
 
@@ -266,8 +269,10 @@ test('Golden Frame 3 (50x24 narrow): CJK/ZWJ input + compact completion + pendin
 
   const stream = fakeStream(50, 24)
   const screen = new Screen(stream)
-  const details = createDetails({})
-  const theme = createTheme('violet-frost', { capability: 'truecolor' })
+  const appearance = createAppearanceStore({
+    config: { theme: 'violet-frost', colorMode: 'truecolor', outerBorder: false },
+    env: {},
+  })
   const keymap = createKeymap()
   const layers = createLayers()
   const pending = createPending()
@@ -292,16 +297,15 @@ test('Golden Frame 3 (50x24 narrow): CJK/ZWJ input + compact completion + pendin
   }
   const bottom = createBottom({ layers, keymap, state: ui })
   ui.cursor = bottom.cursor
-  const panes = [{ sessionId: 'session-narrow50', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }]
+  const paneList = [{ sessionId: 'session-narrow50', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }]
+  const panes = createPaneManager({ initialPanes: paneList })
 
   layers.push(createPendingLayer({ pending, ui, panes, settlePending: () => {} }))
   layers.push({ id: 'completion', priority: 40, lines: ctx => completionLines(ui, ctx) })
 
   const view = createScreenView({
-    screen, keymap, details, theme, capability: 'truecolor', panes, layers, ui,
+    screen, keymap, appearance, panes, layers, ui,
     cursor: () => bottom.cursor,
-    focus: () => 0, split: () => false, orientation: () => 'vertical', prefix: () => false,
-    state: () => state, extra: () => panes[0].extra,
   })
   view.draw()
 
@@ -342,8 +346,10 @@ test('Golden Frame 4 (80x24): empty-session centered CJK wordmark + CJK/ZWJ curs
 
   const stream = fakeStream(80, 24)
   const screen = new Screen(stream)
-  const details = createDetails({})
-  const theme = createTheme('nord-mist', { capability: 'ansi256' })
+  const appearance = createAppearanceStore({
+    config: { theme: 'nord-mist', colorMode: 'ansi256', outerBorder: false },
+    env: {},
+  })
   const keymap = createKeymap()
   const layers = createLayers()
   const inputText = '查看 👨‍👩‍👧‍👦 汉字'
@@ -367,12 +373,12 @@ test('Golden Frame 4 (80x24): empty-session centered CJK wordmark + CJK/ZWJ curs
   })
   layers.push(createListLayer(ui))
 
-  const panes = [{ sessionId: 'session-80x24', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }]
+  const panes = createPaneManager({
+    initialPanes: [{ sessionId: 'session-80x24', state, extra: { connected: true, running: false, note: '', queueSize: 0 }, scroll: 0 }],
+  })
   const view = createScreenView({
-    screen, keymap, details, theme, capability: 'ansi256', panes, layers, ui,
+    screen, keymap, appearance, panes, layers, ui,
     cursor: () => bottom.cursor,
-    focus: () => 0, split: () => false, orientation: () => 'vertical', prefix: () => false,
-    state: () => state, extra: () => panes[0].extra,
   })
   view.draw()
 
@@ -442,20 +448,23 @@ const overlayScene = ({ themeName = 'midnight', capability = 'truecolor', column
 
   const stream = fakeStream(columns, rows)
   const screen = new Screen(stream)
-  const theme = createTheme(themeName, { capability })
+  const appearance = createAppearanceStore({
+    config: { theme: themeName, colorMode: capability, sidepanelWorkState: true, outerBorder: false },
+    env: {},
+  })
+  const theme = appearance.themeObject
   const layers = createLayers()
   const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
-  const panes = [{
-    sessionId: 'session-overlay120',
-    state,
-    extra: { connected: true, running: false, note: '', queueSize: 0 },
-    scroll: 0,
-  }]
+  const panes = createPaneManager({
+    initialPanes: [{
+      sessionId: 'session-overlay120',
+      state,
+      extra: { connected: true, running: false, note: '', queueSize: 0 },
+      scroll: 0,
+    }],
+  })
   const view = createScreenView({
-    screen, keymap: createKeymap(), details: createDetails({}), theme, capability, panes, layers, ui,
-    sidepanelWorkState: true,
-    focus: () => 0, split: () => false, orientation: () => 'vertical', prefix: () => false,
-    state: () => state, extra: () => panes[0].extra,
+    screen, keymap: createKeymap(), appearance, panes, layers, ui,
   })
 
   const frames = {}

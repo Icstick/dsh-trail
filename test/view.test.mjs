@@ -20,6 +20,8 @@ import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 import { createSessionState } from '../src/session/store.mjs'
 import { attachKeys } from '../src/ui/session-keys.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createBottom } from '../src/ui/bottom.mjs'
@@ -300,17 +302,15 @@ test('Ctrl+O toggles Style 2 process groups and thinking blocks via findToggleTa
     extra: { note: '', queueSize: 0, running: false, connected: true },
     scroll: 0,
   }
-  const layout = {
-    panes: [pane], prefix: false, focus: 0, split: false, orientation: 'vertical',
-    state: pane.state, extra: pane.extra, setFocus() {},
-  }
+  const panes = createPaneManager({ initialPanes: [pane] })
   const keymap = createKeymap()
-  const details = createDetails()
+  const appearance = createAppearanceStore({ config: { processStyle: 2 } })
+  const details = appearance.details
   const layers = createLayers()
   const bottom = createBottom({ layers, keymap, state: ui })
   const notes = []
   const detach = attachKeys({
-    layout, ui, keymap, layers, details, bottom, config: { processStyle: 2 },
+    panes, ui, keymap, layers, appearance, bottom,
     toast: { show: msg => notes.push(msg) },
     refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
     noteTimer: () => {}, restore: () => {}, onExit: () => {},
@@ -588,16 +588,13 @@ test('toggleUnitFold and Ctrl+O cleanly reconcile member IDs and canonical group
   const input = new EventEmitter()
   const ui = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(['e3']), anchor: null }
   const pane = { state: st, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
-  const layout = {
-    panes: [pane], prefix: false, focus: 0, split: false, orientation: 'vertical',
-    state: pane.state, extra: pane.extra, setFocus() {},
-  }
+  const panes = createPaneManager({ initialPanes: [pane] })
   const keymap = createKeymap()
-  const detailsCtrl = createDetails()
+  const appearance = createAppearanceStore({ config: { processStyle: 2 } })
   const layers = createLayers()
   const bottom = createBottom({ layers, keymap, state: ui })
   const detach = attachKeys({
-    layout, ui, keymap, layers, details: detailsCtrl, bottom, config: { processStyle: 2 },
+    panes, ui, keymap, layers, appearance, bottom,
     toast: { show: () => {} },
     refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
     noteTimer: () => {}, restore: () => {}, onExit: () => {},
@@ -994,20 +991,16 @@ test('expanding active streaming thinking in Style 1 or Style 3 stays expanded w
   st1.ingest({ type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: 'thought summary\nbody line' } } })
 
   const ui1 = { input: '', cursor: 0, steer: false, completions: [], completionIndex: 0, folded: new Set(), anchor: null }
-  let activeStyle = 1
   const input1 = new EventEmitter()
   const pane1 = { state: st1, extra: { note: '', queueSize: 0, running: false, connected: true }, scroll: 0 }
-  const layout1 = {
-    panes: [pane1], prefix: false, focus: 0, split: false, orientation: 'vertical',
-    state: pane1.state, extra: pane1.extra, setFocus() {},
-  }
+  const panes1 = createPaneManager({ initialPanes: [pane1] })
   const keymap = createKeymap()
-  const detailsCtrl = createDetails()
+  const appearance1 = createAppearanceStore({ config: { processStyle: 1 } })
+  const detailsCtrl = appearance1.details
   const layers = createLayers()
   const bottom = createBottom({ layers, keymap, state: ui1 })
   const detach1 = attachKeys({
-    layout: layout1, ui: ui1, keymap, layers, details: detailsCtrl, bottom,
-    getProcessStyle: () => activeStyle,
+    panes: panes1, ui: ui1, keymap, layers, appearance: appearance1, bottom,
     toast: { show: () => {} },
     refreshCompletions: () => {}, redraw: () => {}, requestRedraw: () => {},
     noteTimer: () => {}, restore: () => {}, onExit: () => {},
@@ -1018,7 +1011,7 @@ test('expanding active streaming thinking in Style 1 or Style 3 stays expanded w
   const s1Active = stripAnsi(buildUnits(st1, { width: 80, details: detailsCtrl.values, processStyle: 1, folded: ui1.folded })[0].lines.join('\n'))
   assert.match(s1Active, /body line/)
 
-  activeStyle = 2
+  appearance1.setProcessStyle(2)
   const s2Active = stripAnsi(buildUnits(st1, { width: 80, details: detailsCtrl.values, processStyle: 2, folded: ui1.folded })[0].lines.join('\n'))
   assert.match(s2Active, /body line/, 'Expanded active thinking from Style 1 must remain expanded when switching to Style 2')
 

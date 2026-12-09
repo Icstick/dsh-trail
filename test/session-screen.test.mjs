@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Screen } from '../src/ui/screen.mjs'
 import { createScreenView } from '../src/ui/session-screen.mjs'
+import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
-import { createDetails } from '../src/ui/detail.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
 import { dimPalette } from '../src/ui/dim.mjs'
@@ -75,8 +76,22 @@ const makeScreenHarness = ({
   const stream = fakeStream(columns, rows)
   const screen = new Screen(stream)
   const keymap = createKeymap()
-  const details = createDetails({})
-  const theme = createTheme(themeName, { capability })
+  const appearance = createAppearanceStore({
+    config: {
+      theme: themeName,
+      colorMode: capability,
+      syntaxHighlight,
+      codeBlockPrefix,
+      sidepanelWorkState,
+      outerBorder,
+      statusBarLayout,
+      processStyle,
+      showSessionId,
+      showBranch,
+      showSparkline,
+    },
+    env: {},
+  })
   const layers = createLayers()
   const ui = {
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
@@ -84,44 +99,29 @@ const makeScreenHarness = ({
   }
   const bottom = createBottom({ layers, keymap, state: ui })
   const paneList = panes ?? [makePane('session-1')]
-  let curFocus = focus
-  let curSplit = split
-  let curOrientation = orientation
-  let curPrefix = false
+  const paneManager = createPaneManager({
+    initialPanes: paneList,
+    orientation,
+  })
+  paneManager.setSplit(split)
+  if (focus > 0 && focus < paneManager.panes.length) paneManager.setFocus(focus)
   const view = createScreenView({
     screen,
     keymap,
-    details,
-    theme,
-    capability,
-    panes: paneList,
+    appearance,
+    panes: paneManager,
     layers,
     ui,
     toast,
-    outerBorder,
-    statusBarLayout,
-    processStyle,
-    showSessionId,
-    showBranch,
-    showSparkline,
     cursor: () => bottom.cursor,
     getUnitCache,
-    syntaxHighlight,
-    codeBlockPrefix,
-    sidepanelWorkState,
-    focus: () => curFocus,
-    split: () => curSplit,
-    orientation: () => curOrientation,
-    prefix: () => curPrefix,
-    state: () => paneList[curFocus].state,
-    extra: () => paneList[curFocus].extra,
   })
   return {
-    stream, screen, view, ui, bottom, layers, details, theme, panes: paneList,
-    setFocus(i) { curFocus = i },
-    setSplit(v) { curSplit = v },
-    setOrientation(v) { curOrientation = v },
-    setPrefix(v) { curPrefix = v },
+    stream, screen, view, ui, bottom, keymap, layers, appearance, details: appearance.details, theme: appearance.theme, panes: paneManager,
+    setFocus(i) { paneManager.setFocus(i) },
+    setSplit(v) { paneManager.setSplit(v) },
+    setOrientation(v) { paneManager.setOrientation(v) },
+    setPrefix(v) { paneManager.prefix = v },
   }
 }
 
@@ -307,8 +307,7 @@ test('createScreenView enables numbered code blocks, scopes search highlights to
   const toast = createToast(() => {})
   const stream = fakeStream(103, 24)
   const screen = new Screen(stream)
-  const details = createDetails({})
-  const theme = createTheme('midnight', { capability: 'truecolor' })
+  const appearance = createAppearanceStore({ config: { theme: 'midnight', colorMode: 'truecolor', outerBorder: false }, env: {} })
   const keymap = createKeymap()
   const layers = createLayers()
   const ui = {
@@ -322,14 +321,12 @@ test('createScreenView enables numbered code blocks, scopes search highlights to
     selectedCodeBlock: null,
   }
   const bottom = createBottom({ layers, keymap, state: ui })
-  let splitRatio = 0.7
+  const paneManager = createPaneManager({ initialPanes: [p0, p1], splitRatio: 0.7 })
+  paneManager.setSplit(true)
+  paneManager.prefix = true
   const view = createScreenView({
-    screen, keymap, details, theme, capability: 'truecolor',
-    panes: [p0, p1], layers, ui, toast,
+    screen, keymap, appearance, panes: paneManager, layers, ui, toast,
     cursor: () => bottom.cursor,
-    focus: () => 0, split: () => true, orientation: () => 'vertical', prefix: () => true,
-    splitRatio: () => splitRatio,
-    state: () => p0.state, extra: () => p0.extra,
   })
 
   assert.equal(view.bodyWidth().each, 70)
@@ -460,58 +457,59 @@ test('outerBorder is decoupled from top status bar and session bottom status row
   assert.equal(rows.length, 20, 'the frame still fills the screen')
 })
 
-test('createScreenView tracks normalized live appearance getters safely', () => {
-  let layout = 'top-double'
-  let style = 'pill'
-  let showId = false
-  let showBranch = true
-  let showSpark = false
+test('createScreenView tracks normalized live appearance store values safely', () => {
   const h = makeScreenHarness({
     panes: [makePane('s-appear')],
   })
-  assert.equal(h.view.getStatusBarLayout(), 'C')
-  assert.equal(h.view.getProcessStyle(), 2)
-  assert.equal(h.view.getShowSessionId(), true)
-  assert.equal(h.view.getShowBranch(), true)
-  assert.equal(h.view.getShowSparkline(), true)
+  assert.equal(h.appearance.statusBarLayout, 'C')
+  assert.equal(h.appearance.processStyle, 2)
+  assert.equal(h.appearance.showSessionId, true)
+  assert.equal(h.appearance.showBranch, true)
+  assert.equal(h.appearance.showSparkline, true)
 
+  const dynamicAppearance = createAppearanceStore({
+    config: {
+      theme: 'midnight',
+      colorMode: 'none',
+      statusBarLayout: 'top-double',
+      processStyle: 'pill',
+      showSessionId: false,
+      showBranch: true,
+      showSparkline: false,
+    },
+    env: {},
+  })
+  const dynamicStream = fakeStream(80, 24)
+  const dynamicScreen = new Screen(dynamicStream)
+  const dynamicPanes = createPaneManager({ initialPanes: [makePane('s-appear2')] })
   const dynamic = createScreenView({
-    screen: h.screen,
+    screen: dynamicScreen,
     keymap: h.keymap,
-    details: h.details,
-    theme: createTheme('midnight', { capability: 'none' }),
-    capability: 'none',
-    panes: [makePane('s-appear2')],
+    appearance: dynamicAppearance,
+    panes: dynamicPanes,
     layers: h.layers,
     ui: h.ui,
-    getStatusBarLayout: () => layout,
-    getProcessStyle: () => style,
-    getShowSessionId: () => showId,
-    getShowBranch: () => showBranch,
-    getShowSparkline: () => showSpark,
-    focus: () => 0,
-    split: () => false,
-    orientation: () => 'vertical',
-    prefix: () => false,
-    state: () => ({ header: {}, projections: {}, events: [], streaming: new Map() }),
-    extra: () => ({}),
   })
-  assert.equal(dynamic.getStatusBarLayout(), 'B')
-  assert.equal(dynamic.getProcessStyle(), 3)
-  assert.equal(dynamic.getShowSessionId(), false)
-  assert.equal(dynamic.getShowBranch(), true)
-  assert.equal(dynamic.getShowSparkline(), false)
+  assert.equal(dynamicAppearance.statusBarLayout, 'B')
+  assert.equal(dynamicAppearance.processStyle, 3)
+  assert.equal(dynamicAppearance.showSessionId, false)
+  assert.equal(dynamicAppearance.showBranch, true)
+  assert.equal(dynamicAppearance.showSparkline, false)
+  dynamic.draw()
+  assert.equal(dynamicScreen.layoutMetrics.topBarRows, 2)
 
-  layout = 'bogus'
-  style = 99
-  showId = true
-  showBranch = false
-  showSpark = true
-  assert.equal(dynamic.getStatusBarLayout(), 'C')
-  assert.equal(dynamic.getProcessStyle(), 2)
-  assert.equal(dynamic.getShowSessionId(), true)
-  assert.equal(dynamic.getShowBranch(), false)
-  assert.equal(dynamic.getShowSparkline(), true)
+  dynamicAppearance.setStatusBarLayout('bogus')
+  dynamicAppearance.setProcessStyle(99)
+  dynamicAppearance.setShowSessionId(true)
+  dynamicAppearance.setShowBranch(false)
+  dynamicAppearance.setShowSparkline(true)
+  assert.equal(dynamicAppearance.statusBarLayout, 'C')
+  assert.equal(dynamicAppearance.processStyle, 2)
+  assert.equal(dynamicAppearance.showSessionId, true)
+  assert.equal(dynamicAppearance.showBranch, false)
+  assert.equal(dynamicAppearance.showSparkline, true)
+  dynamic.draw()
+  assert.equal(dynamicScreen.layoutMetrics.topBarRows, 1)
 })
 
 test('Layout B renders 2-row top bar and Layout C keeps top row static across streaming ticks', () => {
@@ -583,14 +581,7 @@ test('paneIndexAt mouse hit-testing aligns with Layout B and Layout C topBarRows
           toast: null,
           screen: h.screen,
           workspaces: null,
-          getFocus: () => 0,
-          setFocus: () => {},
-          setOrientation: () => {},
-          setSplit: () => {},
-          syncFocusedRefs: () => {},
           isFinished: () => false,
-          createPaneFor: () => p0,
-          openInPane: () => () => {},
           requestRedraw: () => {},
         })
         const m = h.screen.layoutMetrics
@@ -794,32 +785,22 @@ test('regression BUG-T3-1: moveAnchor, jumpToUnit, and cycleCodeBlock match Styl
   const stream = fakeStream(100, 24)
   const screen = new Screen(stream)
   const keymap = createKeymap()
-  const details = createDetails({})
-  const theme = createTheme('midnight', { capability: 'none' })
+  const appearance = createAppearanceStore({ config: { theme: 'midnight', colorMode: 'none', processStyle: 1 }, env: {} })
   const layers = createLayers()
   const ui = {
     input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
     popupOverride: null, editing: null, folded: new Set(), anchor: null, selectedCodeBlock: null,
   }
   const bottom = createBottom({ layers, keymap, state: ui })
-  let activeStyle = 1
+  const paneManager = createPaneManager({ initialPanes: [pane] })
   const view = createScreenView({
     screen,
     keymap,
-    details,
-    theme,
-    capability: 'none',
-    panes: [pane],
+    appearance,
+    panes: paneManager,
     layers,
     ui,
-    getProcessStyle: () => activeStyle,
     cursor: () => bottom.cursor,
-    focus: () => 0,
-    split: () => false,
-    orientation: () => 'vertical',
-    prefix: () => false,
-    state: () => pane.state,
-    extra: () => pane.extra,
   })
   view.draw()
 
@@ -828,7 +809,7 @@ test('regression BUG-T3-1: moveAnchor, jumpToUnit, and cycleCodeBlock match Styl
   assert.equal(view.moveAnchor(-1), 'e5')
 
   // Switch to Style 2 (merges e3..e6 into group e3 with memberIds ['e3','e4','e5','e6'])
-  activeStyle = 2
+  appearance.setProcessStyle(2)
   view.draw()
   // moveAnchor(-1) from member e5 moves to e2 (Reply 1), NOT index 0 (Turn 1)
   assert.equal(view.moveAnchor(-1), 'e2')
@@ -887,8 +868,17 @@ test('wide-screen single-pane with work-state sidepanel aligns wrapWidth with bo
     }
     const screen = new Screen(stream, { altScreen: false, outerBorder })
     const keymap = createKeymap()
-    const details = createDetails({})
-    const theme = createTheme('midnight', { capability: 'none' })
+    const appearance = createAppearanceStore({
+      config: {
+        theme: 'midnight',
+        colorMode: 'none',
+        outerBorder,
+        statusBarLayout: 'C',
+        processStyle: 2,
+        sidepanelWorkState: true,
+      },
+      env: {},
+    })
     const layers = createLayers()
     const ui = {
       input: '', cursor: 0, steer: false, completions: [], completionIndex: 0,
@@ -906,23 +896,11 @@ test('wide-screen single-pane with work-state sidepanel aligns wrapWidth with bo
     const view = createScreenView({
       screen,
       keymap,
-      details,
-      theme,
-      capability: 'none',
-      panes: [pane],
+      appearance,
+      panes: createPaneManager({ initialPanes: [pane] }),
       layers,
       ui,
-      outerBorder,
-      statusBarLayout: 'C',
-      processStyle: 2,
-      sidepanelWorkState: true,
       cursor: () => bottom.cursor,
-      focus: () => 0,
-      split: () => false,
-      orientation: () => 'vertical',
-      prefix: () => false,
-      state: () => pane.state,
-      extra: () => pane.extra,
     })
     view.draw()
     const plain = vs.snapshot().plainRows
@@ -984,12 +962,14 @@ test('narrow vertical and horizontal split-panes (< 20 cols per pane) align wrap
   ]
   const p1 = { sessionId: 's1', state: { header: { id: 's1', title: 'P1' }, events, streaming: new Map() }, extra: { connected: true }, scroll: 0 }
   const p2 = { sessionId: 's2', state: { header: { id: 's2', title: 'P2' }, events, streaming: new Map() }, extra: { connected: true }, scroll: 0 }
-  let orientation = 'vertical'
+  const appearance = createAppearanceStore({
+    config: { theme: 'midnight', colorMode: 'none', outerBorder: false, statusBarLayout: 'C', processStyle: 2 },
+    env: {},
+  })
+  const paneManager = createPaneManager({ initialPanes: [p1, p2], orientation: 'vertical' })
+  paneManager.setSplit(true)
   const sv = createScreenView({
-    screen, keymap: createKeymap(), details: createDetails(), theme: createTheme('midnight', { capability: 'none' }),
-    capability: 'none', panes: [p1, p2], layers: createLayers(), ui: { input: '', cursor: 0, folded: new Set() },
-    outerBorder: false, statusBarLayout: 'C', processStyle: 2,
-    focus: () => 0, split: () => true, orientation: () => orientation, prefix: () => false, state: () => p1.state, extra: () => p1.extra,
+    screen, keymap: createKeymap(), appearance, panes: paneManager, layers: createLayers(), ui: { input: '', cursor: 0, folded: new Set() },
   })
   sv.draw()
   assert.equal(sv.bodyWidth().each, screen.layoutMetrics.cellWidth)
@@ -999,7 +979,7 @@ test('narrow vertical and horizontal split-panes (< 20 cols per pane) align wrap
   assert.equal(sv.jumpToSeq(1), true)
 
   // Narrow horizontal split aligns with Screen.drawStacked innerCols (Screen.size clamps columns >= 20)
-  orientation = 'horizontal'
+  paneManager.setOrientation('horizontal')
   stream.columns = 18
   sv.draw()
   const hNarrow = sv.bodyWidth()
@@ -1050,26 +1030,16 @@ test('createScreenView renders fullscreen activePanel and split tool panes safel
 
   const stream = fakeStream(100, 22)
   const screen = new Screen(stream)
-  let curFocus = 0
-  let curSplit = false
-  const panes = [sessionPane]
+  const appearance = createAppearanceStore({ config: { theme: 'midnight', colorMode: 'none' }, env: {} })
+  const paneManager = createPaneManager({ initialPanes: [sessionPane] })
+  paneManager.openPanel(activePanel)
   const view = createScreenView({
     screen,
     keymap: createKeymap(),
-    details: createDetails(),
-    theme: createTheme('midnight', { capability: 'none' }),
-    capability: 'none',
-    panes,
+    appearance,
+    panes: paneManager,
     layers: createLayers(),
     ui: { input: '', cursor: 0, folded: new Set(), anchor: null },
-    getActivePanel: () => activePanel,
-    getActiveSessionPane: () => sessionPane,
-    focus: () => curFocus,
-    split: () => curSplit,
-    orientation: () => 'vertical',
-    prefix: () => false,
-    state: () => sessionPane.state,
-    extra: () => sessionPane.extra,
   })
 
   // 1. Fullscreen activePanel renders top-aligned with session top bar
@@ -1080,10 +1050,8 @@ test('createScreenView renders fullscreen activePanel and split tool panes safel
   assert.ok(fsPlain.includes('主会话'))
 
   // 2. Split view with focused tool pane (state: null, sessionId: null)
-  activePanel = null
-  panes.push(toolPane)
-  curSplit = true
-  curFocus = 1
+  paneManager.closePanel()
+  paneManager.openToolSplit(toolPane)
   stream.clear()
   view.draw()
   const splitPlain = stripAnsi(stream.text)

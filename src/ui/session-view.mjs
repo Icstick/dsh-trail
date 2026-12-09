@@ -1,12 +1,9 @@
-// The full-screen session view: panes, composer, layers, keys and the two streams.
+// The full-screen session view: PaneManager, AppearanceStore, composer, layers, keys and the two streams.
 import process from 'node:process'
 import {
   Screen,
-  clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
   SPLIT_RATIO_STEP,
-  MIN_VERTICAL_PANE_WIDTH,
-  MIN_HORIZONTAL_PANE_HEIGHT,
 } from './screen.mjs'
 
 // Toast wording for pane and split management.
@@ -30,14 +27,10 @@ const LABELS = Object.freeze({
   submitFailedNth: failures => '提交失败（第 ' + failures + ' 次）：',
   discardedLocally: '已本地丢弃（Host 可能仍在等待）',
 })
-import { MASCOT_MODES } from './ascii-art.mjs'
 import { createPending, isApproval, LOCAL_DISCARD_FAILURES } from '../session/pending.mjs'
-import { createDetails } from './detail.mjs'
-import { createTheme, normalizeContrast } from './theme.mjs'
-import { normalizeArtPack } from './art-pack.mjs'
-import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
 import { isLoopbackHost } from '../connect/rpc.mjs'
-import { paletteOf } from './palette.mjs'
+import { createAppearanceStore } from './appearance-store.mjs'
+import { createPaneManager, isSessionPane } from './pane-manager.mjs'
 import { createLayers } from './layers.mjs'
 import { createKeymap, normalizeKey } from './keymap.mjs'
 import { createBottom } from './bottom.mjs'
@@ -52,7 +45,6 @@ import { createCompletions } from './session-completions.mjs'
 import { startWorkspaces } from '../session/workspaces.mjs'
 import { createListLayer } from './list-layer.mjs'
 import { createPendingLayer } from './pending-layer.mjs'
-import { detectTerminalBackground } from './terminal-query.mjs'
 import { createToast } from './toast.mjs'
 import { buildUnits, createUnitCache, evictUnitCacheSeqs } from './view.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
@@ -92,6 +84,7 @@ export async function openSession({
   authority,
   rpc,
   config = {},
+  appearance: sharedAppearance = null,
   followSession,
   openStream,
   digest = null,
@@ -120,64 +113,56 @@ export async function openSession({
   if (!stream?.isTTY) throw new Error('open needs a real terminal; use tail when piping')
 
   const safeConfig = config ?? {}
-  const setConfigField = (key, value) => {
-    if (!safeConfig || typeof safeConfig !== 'object' || Object.isFrozen(safeConfig)) return
-    const desc = Object.getOwnPropertyDescriptor(safeConfig, key)
-    if (desc) {
-      if (!desc.writable && typeof desc.set !== 'function') return
-    } else if (!Object.isExtensible(safeConfig)) {
-      return
-    }
-    try {
-      safeConfig[key] = value
-    } catch {}
+  const appearance = sharedAppearance ?? createAppearanceStore({
+    config: safeConfig,
+    overrides: {
+      syntaxHighlight,
+      codeBlockPrefix,
+      sidepanelWorkState,
+      outerBorder: outerBorder ?? safeConfig.outerBorder ?? false,
+      asciiArt,
+      artPack,
+      contrast,
+      statusBarLayout,
+      processStyle,
+      showSessionId,
+      showBranch,
+      showSparkline,
+      bellOnPending,
+      bellOnTurnEnd,
+      colorMode,
+    },
+    env,
+    stream,
+  })
+  if (sharedAppearance) {
+    sharedAppearance.bindTerminal({
+      env,
+      stream,
+      ...(colorMode === undefined ? {} : { colorMode }),
+    })
   }
-  const useSyntaxHighlight = (syntaxHighlight ?? safeConfig.syntaxHighlight) !== false
-  const useCodeBlockPrefix = (codeBlockPrefix ?? safeConfig.codeBlockPrefix) !== false
-  const useSidepanelWorkState = (sidepanelWorkState ?? safeConfig.sidepanelWorkState) !== false
-  const useBellOnPending = (bellOnPending ?? safeConfig.bellOnPending) !== false
-  const useBellOnTurnEnd = (bellOnTurnEnd ?? safeConfig.bellOnTurnEnd) === true
-  let currentOuterBorder = Boolean(outerBorder ?? safeConfig.outerBorder ?? false)
-  let currentAsciiArt = (asciiArt ?? safeConfig.asciiArt) !== false
-  let currentStatusBarLayout = normalizeStatusBarLayout(statusBarLayout ?? safeConfig.statusBarLayout)
-  let currentProcessStyle = normalizeProcessStyle(processStyle ?? safeConfig.processStyle)
-  setConfigField('processStyle', currentProcessStyle)
+
   const resolvedIsLocalHost = typeof isLocalHost === 'boolean'
     ? isLocalHost
     : (() => {
       if (!BASE) return true
       try { return isLoopbackHost(new URL(BASE).hostname) } catch { return true }
     })()
-  const rawShowSessionId = showSessionId ?? safeConfig.showSessionId
-  let currentShowSessionId = typeof rawShowSessionId === 'boolean' ? rawShowSessionId : true
-  const rawShowBranch = showBranch ?? safeConfig.showBranch
-  let currentShowBranch = typeof rawShowBranch === 'boolean' ? rawShowBranch : true
-  const rawShowSparkline = showSparkline ?? safeConfig.showSparkline
-  let currentShowSparkline = typeof rawShowSparkline === 'boolean' ? rawShowSparkline : true
-  const resolvedColorMode = colorMode ?? safeConfig.colorMode ?? 'auto'
 
   // One deadline for one settle attempt. Callers (and tests) may inject a shorter
   // one; anything that is not a positive finite number falls back to the default.
   const settleDeadlineMs = Number.isFinite(settleTimeoutMs) && settleTimeoutMs > 0
     ? settleTimeoutMs
     : SETTLE_TIMEOUT_MS
+
   const pending = createPending()
-  const details = createDetails(safeConfig.details)
-  let currentThemeName = typeof safeConfig.theme === 'string'
-    ? safeConfig.theme
-    : (safeConfig.theme?.preset ?? safeConfig.theme?.name ?? 'midnight')
-  let currentArtPack = normalizeArtPack(artPack ?? safeConfig.artPack)
-  let currentContrast = normalizeContrast(contrast ?? safeConfig.contrast)
   // `theme = "auto"` asks the terminal what colour its background is. Anything
   // typed while the answer is in flight is replayed once the keys are attached.
-  let replayedInput = ''
-  if (currentThemeName === 'auto') {
-    const detected = await detectTerminalBackground(input, stream)
-    currentThemeName = detected.kind === 'light' ? 'paper-light' : 'midnight'
-    replayedInput = detected.leftover
-  }
-  const themeInput = safeConfig.theme === 'auto' ? currentThemeName : safeConfig.theme
-  let theme = createTheme(themeInput, { colorMode: resolvedColorMode, env, stream, artPack: currentArtPack, contrast: currentContrast })
+  const replayedInput = appearance.theme === 'auto'
+    ? await appearance.resolveAutoTheme(input, stream)
+    : ''
+
   const screen = new Screen(stream)
   const paneCaches = new WeakMap()
 
@@ -192,6 +177,8 @@ export async function openSession({
   // otherwise touch the view before it is ready.
   let notify = () => {}
   let screenView = null
+  let panes = null
+
   const createPaneFor = id => {
     const cache = createUnitCache()
     const pane = createPane({
@@ -203,11 +190,11 @@ export async function openSession({
         ...options,
       }),
       rpc,
-      onUpdate: pane => notify(pane),
-      onTurnEnd: pane => {
-        if (useBellOnTurnEnd) ringBell()
-        if (panes.length > 1 && panes[focus] !== pane) {
-          const idx = panes.indexOf(pane)
+      onUpdate: p => notify(p),
+      onTurnEnd: p => {
+        if (appearance.bellOnTurnEnd) ringBell()
+        if (panes && panes.count > 1 && panes.focusedPane !== p) {
+          const idx = panes.panes.indexOf(p)
           if (idx >= 0) toast.show(LABELS.otherPaneDone, { level: 'info', paneIndex: idx })
         }
       },
@@ -217,13 +204,13 @@ export async function openSession({
         const { each } = screenView.bodyWidth()
         const units = buildUnits(paneState, {
           width: each,
-          details: details.values,
-          theme,
-          capability: theme.capability,
+          details: appearance.details.values,
+          theme: appearance.themeObject,
+          capability: appearance.capability,
           folded: pane.folded,
-          processStyle: currentProcessStyle,
-          syntaxHighlight: useSyntaxHighlight,
-          codeBlockPrefix: useCodeBlockPrefix,
+          processStyle: appearance.processStyle,
+          syntaxHighlight: appearance.syntaxHighlight,
+          codeBlockPrefix: appearance.codeBlockPrefix,
           codeBlockNumbers: true,
           cache,
         })
@@ -240,32 +227,6 @@ export async function openSession({
     return pane
   }
 
-  const panes = [createPaneFor(sessionId)]
-  if (secondId) panes.push(createPaneFor(secondId))
-  let focus = 0
-  let split = panes.length > 1
-  let orientation = safeConfig.orientation === 'horizontal' ? 'horizontal' : 'vertical'
-  let splitRatio = typeof safeConfig.splitRatio === 'number' && Number.isFinite(safeConfig.splitRatio)
-    ? safeConfig.splitRatio
-    : DEFAULT_SPLIT_RATIO
-  const rawMascot = typeof safeConfig.mascotMode === 'string' ? safeConfig.mascotMode.trim().toLowerCase() : 'idle'
-  let mascotMode = MASCOT_MODES.includes(rawMascot) ? rawMascot : 'idle'
-  const mruTimestamps = new Map()
-  mruTimestamps.set(sessionId, Date.now())
-  if (secondId) mruTimestamps.set(secondId, Date.now())
-  let prefix = false
-  const isSessionPane = p => Boolean(p) && (p.kind === undefined || p.kind === 'session')
-  let lastSessionPane = panes[0]
-  const activeSessionPane = () => {
-    const cur = panes[focus]
-    if (isSessionPane(cur)) return cur
-    if (lastSessionPane && panes.includes(lastSessionPane) && isSessionPane(lastSessionPane)) return lastSessionPane
-    return panes.find(isSessionPane) ?? panes[0] ?? null
-  }
-  let state = panes[0].state
-  let extra = panes[0].extra
-  let activePanel = null
-
   let fallbackFolded = new Set()
   const ui = {
     input: '', cursor: 0, steer: false, clientId: null, completions: [], completionIndex: 0,
@@ -277,22 +238,6 @@ export async function openSession({
     search: null,
     selectedCodeBlock: null,
   }
-  Object.defineProperty(ui, 'folded', {
-    enumerable: true,
-    configurable: true,
-    get() {
-      const focusedPane = panes[focus]
-      if (!focusedPane) return fallbackFolded
-      if (!(focusedPane.folded instanceof Set)) focusedPane.folded = new Set()
-      return focusedPane.folded
-    },
-    set(value) {
-      const next = value instanceof Set ? value : new Set(value ?? [])
-      const focusedPane = panes[focus]
-      if (focusedPane) focusedPane.folded = next
-      else fallbackFolded = next
-    },
-  })
 
   let restored = false
   const scheduler = createFrameScheduler(() => { if (!finished) redraw() }, { budgetMs: 16 })
@@ -319,100 +264,82 @@ export async function openSession({
   // transient pill rather than lingering in the status bar.
   if (digest) toast.show(digest, { level: 'info', durationMs: 4000, paneIndex: 0 })
 
+  const initialPanes = [createPaneFor(sessionId)]
+  if (secondId) initialPanes.push(createPaneFor(secondId))
+
+  panes = createPaneManager({
+    initialPanes,
+    orientation: appearance.orientation,
+    splitRatio: typeof safeConfig.splitRatio === 'number' && Number.isFinite(safeConfig.splitRatio)
+      ? safeConfig.splitRatio
+      : DEFAULT_SPLIT_RATIO,
+    createPaneFor,
+    onClearCache: pane => paneCaches.get(pane)?.clear(),
+    onCleanup: ({
+      clearToastPane,
+      clearInput,
+      clearAnchor,
+      clearEditing,
+      nextSession,
+      prevSessionId,
+      forceSearchReset,
+    }) => {
+      if (clearToastPane != null) toast.clearForPane(clearToastPane)
+      if (clearInput) {
+        ui.input = ''
+        ui.cursor = 0
+      }
+      if (clearAnchor) {
+        ui.anchor = null
+        ui.selectedCodeBlock = null
+      }
+      if (clearEditing) {
+        ui.editing = null
+      }
+      if (
+        forceSearchReset
+        || (ui.search && (nextSession?.sessionId !== ui.search.sessionId || (prevSessionId && ui.search.sessionId === prevSessionId)))
+      ) {
+        ui.search = null
+      }
+    },
+    onChange: ({ reason }) => {
+      if (reason === 'split-ratio') {
+        screen.memo.clear()
+        for (const p of panes.panes) paneCaches.get(p)?.clear()
+      }
+      requestUrgentRedraw()
+    },
+  })
+
+  Object.defineProperty(ui, 'folded', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      const focusedPane = panes.focusedPane
+      if (!focusedPane) return fallbackFolded
+      if (!(focusedPane.folded instanceof Set)) focusedPane.folded = new Set()
+      return focusedPane.folded
+    },
+    set(value) {
+      const next = value instanceof Set ? value : new Set(value ?? [])
+      const focusedPane = panes.focusedPane
+      if (focusedPane) focusedPane.folded = next
+      else fallbackFolded = next
+    },
+  })
+
   const noteTimer = () => {
+    const extra = panes.extra
     const note = extra?.note
     if (note) {
       extra.note = ''
-      toast.show(note, { level: 'info', durationMs: 2500, paneIndex: focus })
+      toast.show(note, { level: 'info', durationMs: 2500, paneIndex: panes.focus })
     }
   }
 
   const keymap = createKeymap(safeConfig.keybindings ?? {})
   const layers = createLayers()
-
-  /**
-   * Swap what the focused pane is watching, keeping its slot in the layout.
-   * retarget() installs a fresh state object, so the view has to re-point at it:
-   * the old one would keep feeding the status bar the previous Session's numbers.
-   */
-  const openInPane = pane => nextSessionId => {
-    if (!pane) return
-    if (!isSessionPane(pane)) {
-      const idx = panes.indexOf(pane)
-      if (idx < 0) return
-      if (nextSessionId) mruTimestamps.set(nextSessionId, Date.now())
-      toast.clearForPane(idx)
-      try { pane.stop?.() } catch {}
-      const nextPane = createPaneFor(nextSessionId)
-      panes[idx] = nextPane
-      nextPane.start()
-      if (focus === idx) {
-        lastSessionPane = nextPane
-        state = nextPane.state
-        extra = nextPane.extra
-        ui.anchor = null
-        ui.selectedCodeBlock = null
-        ui.editing = null
-      }
-      if (ui.search && activeSessionPane()?.sessionId !== ui.search.sessionId) {
-        ui.search = null
-      }
-      requestUrgentRedraw()
-      return
-    }
-    const prevId = pane.sessionId
-    if (nextSessionId) mruTimestamps.set(nextSessionId, Date.now())
-    paneCaches.get(pane)?.clear()
-    pane.folded?.clear()
-    const idx = panes.indexOf(pane)
-    if (idx >= 0) toast.clearForPane(idx)
-    pane.retarget(nextSessionId)
-    if (panes[focus] === pane || ui.search?.sessionId === prevId) {
-      ui.search = null
-    }
-    if (panes[focus] === pane || activeSessionPane() === pane) {
-      lastSessionPane = pane
-      // 2026-12-04（unresolved #18）：换会话要清草稿——setFocus 清了，这里漏了，
-      // 上一个会话没发出去的半句话会跟着到新会话。
-      ui.input = ''
-      ui.cursor = 0
-      ui.anchor = null
-      ui.selectedCodeBlock = null
-      ui.editing = null
-      state = pane.state
-      extra = pane.extra
-    }
-  }
-
-  const setFocus = (index, { preserveInput = false } = {}) => {
-    const prevFocus = focus
-    const prevPane = panes[prevFocus]
-    focus = index
-    const nextPane = panes[focus]
-    const sp = activeSessionPane()
-    if (isSessionPane(nextPane)) lastSessionPane = nextPane
-    state = sp?.state ?? null
-    extra = sp?.extra ?? null
-    if (sp?.sessionId) mruTimestamps.set(sp.sessionId, Date.now())
-    const switchedSession = isSessionPane(prevPane) && isSessionPane(nextPane) && prevPane !== nextPane
-    if (!preserveInput && switchedSession) {
-      ui.input = ''
-      ui.cursor = 0
-    }
-    if (switchedSession) {
-      ui.anchor = null
-      ui.selectedCodeBlock = null
-      // A borrowed composer (editing a queued item) belongs to the session it came
-      // from: keeping it across a switch is how an edit meant for one queue got sent
-      // to another.
-      ui.editing = null
-    }
-    if (ui.search && sp?.sessionId !== ui.search.sessionId) {
-      ui.search = null
-    }
-    if (prevFocus !== index) toast.clearForPane(prevFocus)
-    requestUrgentRedraw()
-  }
 
   // The registry rides along for the life of the view: it answers /workspace and
   // tells /sessions which Sessions the user has archived.
@@ -424,41 +351,23 @@ export async function openSession({
     onChange: () => requestRedraw({ urgent: false }),
   })
 
-  const syncFocusedRefs = () => {
-    const prevSession = lastSessionPane
-    const prevSessionId = prevSession?.sessionId
-    const nextSession = activeSessionPane()
-    if (nextSession && isSessionPane(nextSession)) lastSessionPane = nextSession
-    state = nextSession?.state ?? null
-    extra = nextSession?.extra ?? null
-    const nextSessionId = nextSession?.sessionId
-    if (prevSession !== nextSession || prevSessionId !== nextSessionId) {
-      ui.anchor = null
-      ui.selectedCodeBlock = null
-    }
-    if (ui.search && nextSessionId !== ui.search.sessionId) {
-      ui.search = null
-    }
-  }
-
-  const { openSplit, openToolSplit, openSplitPicker, swapPanes, openSplitNew, paneIndexAt, openRecentSwitcher } = createSplitController({
+  const {
+    openSplit,
+    openToolSplit,
+    openSplitPicker,
+    swapPanes,
+    openSplitNew,
+    paneIndexAt,
+    openRecentSwitcher,
+  } = createSplitController({
     panes,
     rpc,
     ui,
     toast,
     screen,
     workspaces,
-    getFocus: () => focus,
-    setFocus,
-    setOrientation: value => { orientation = value },
-    setSplit: value => { split = value },
-    syncFocusedRefs,
     isFinished: () => finished,
-    createPaneFor,
-    openInPane,
     requestRedraw: requestUrgentRedraw,
-    getMruTimestamp: id => mruTimestamps.get(id) ?? 0,
-    activeSessionPane,
   })
 
   const promptHistory = createPromptHistory()
@@ -478,189 +387,52 @@ export async function openSession({
     return true
   }
 
-  const refreshAppearanceView = () => {
-    for (const p of panes) paneCaches.get(p)?.clear()
-    screen.memo.clear()
-    screen.invalidate()
+  const unsubscribeAppearance = appearance.subscribe(({ visualRebuild, fullInvalidate }) => {
+    if (visualRebuild) {
+      for (const p of panes.panes) paneCaches.get(p)?.clear()
+      screen.memo.clear()
+    }
+    if (fullInvalidate) screen.invalidate()
     requestUrgentRedraw()
-  }
-
-  const setTheme = presetName => {
-    currentThemeName = presetName
-    theme = createTheme(presetName, {
-      colorMode: resolvedColorMode,
-      env,
-      stream,
-      artPack: currentArtPack,
-      contrast: currentContrast,
-    })
-    setConfigField('theme', presetName)
-    refreshAppearanceView()
-  }
-
-  const setArtPack = packName => {
-    currentArtPack = normalizeArtPack(packName)
-    theme = createTheme(currentThemeName, {
-      colorMode: resolvedColorMode,
-      env,
-      stream,
-      artPack: currentArtPack,
-      contrast: currentContrast,
-    })
-    setConfigField('artPack', currentArtPack)
-    refreshAppearanceView()
-    return currentArtPack
-  }
-
-  const setContrast = nextContrast => {
-    currentContrast = normalizeContrast(nextContrast)
-    theme = createTheme(currentThemeName, {
-      colorMode: resolvedColorMode,
-      env,
-      stream,
-      artPack: currentArtPack,
-      contrast: currentContrast,
-    })
-    setConfigField('contrast', currentContrast)
-    refreshAppearanceView()
-    return currentContrast
-  }
-
-  const setOuterBorder = (nextVal = null) => {
-    currentOuterBorder = typeof nextVal === 'boolean' ? nextVal : !currentOuterBorder
-    setConfigField('outerBorder', currentOuterBorder)
-    requestUrgentRedraw()
-    return currentOuterBorder
-  }
-
-  const setStatusBarLayout = nextLayout => {
-    currentStatusBarLayout = normalizeStatusBarLayout(nextLayout)
-    setConfigField('statusBarLayout', currentStatusBarLayout)
-    refreshAppearanceView()
-    return currentStatusBarLayout
-  }
-
-  const setProcessStyle = nextStyle => {
-    currentProcessStyle = normalizeProcessStyle(nextStyle)
-    setConfigField('processStyle', currentProcessStyle)
-    refreshAppearanceView()
-    return currentProcessStyle
-  }
-
-  const setShowSessionId = (nextVal = null) => {
-    currentShowSessionId = typeof nextVal === 'boolean' ? nextVal : !currentShowSessionId
-    setConfigField('showSessionId', currentShowSessionId)
-    refreshAppearanceView()
-    return currentShowSessionId
-  }
-
-  const setShowBranch = (nextVal = null) => {
-    currentShowBranch = typeof nextVal === 'boolean' ? nextVal : !currentShowBranch
-    setConfigField('showBranch', currentShowBranch)
-    refreshAppearanceView()
-    return currentShowBranch
-  }
-
-  const setShowSparkline = (nextVal = null) => {
-    currentShowSparkline = typeof nextVal === 'boolean' ? nextVal : !currentShowSparkline
-    setConfigField('showSparkline', currentShowSparkline)
-    refreshAppearanceView()
-    return currentShowSparkline
-  }
-
-  const setMascotMode = nextMode => {
-    const norm = typeof nextMode === 'string' ? nextMode.trim().toLowerCase() : 'idle'
-    mascotMode = MASCOT_MODES.includes(norm) ? norm : 'idle'
-    setConfigField('mascotMode', mascotMode)
-    requestUrgentRedraw()
-    return mascotMode
-  }
+  })
 
   const adjustSplitRatio = (delta = SPLIT_RATIO_STEP) => {
-    if (!split || panes.length < 2) {
-      toast.show(LABELS.noSplit, { level: 'warn', paneIndex: focus })
-      requestUrgentRedraw()
-      return false
-    }
     const { columns, rows } = screen.size()
-    const borderOn = currentOuterBorder && columns >= 30 && rows >= 8
-    const innerCols = borderOn ? columns - 2 : columns
-    const innerRows = borderOn ? rows - 2 : rows
-    const avail = orientation === 'horizontal'
-      ? Math.max(1, innerRows - 5)
-      : Math.max(1, innerCols - 3)
-    const minBound = orientation === 'horizontal' ? MIN_HORIZONTAL_PANE_HEIGHT : MIN_VERTICAL_PANE_WIDTH
-    if (avail <= minBound * 2) {
-      toast.show(LABELS.tooNarrow, { level: 'warn', paneIndex: focus })
+    const res = panes.adjustSplitRatio(delta, { columns, rows, outerBorder: appearance.outerBorder })
+    if (!res.ok) {
+      toast.show(res.reason === 'too-narrow' ? LABELS.tooNarrow : LABELS.noSplit, { level: 'warn', paneIndex: panes.focus })
       requestUrgentRedraw()
       return false
     }
-    const next = clampSplitRatio(splitRatio + delta, avail, minBound)
-    splitRatio = Math.round(next * 1000) / 1000
-    setConfigField('splitRatio', splitRatio)
-    screen.memo.clear()
-    for (const p of panes) paneCaches.get(p)?.clear()
-    const pct0 = Math.round(splitRatio * 100)
-    toast.show(LABELS.splitRatioPrefix + pct0 + '% / ' + (100 - pct0) + '%', { level: 'info', paneIndex: focus })
+    const pct0 = Math.round(res.ratio * 100)
+    toast.show(LABELS.splitRatioPrefix + pct0 + '% / ' + (100 - pct0) + '%', { level: 'info', paneIndex: panes.focus })
     requestUrgentRedraw()
     return true
   }
 
   const resetSplitRatio = () => {
-    if (!split || panes.length < 2) {
-      toast.show(LABELS.noSplit, { level: 'warn', paneIndex: focus })
+    const res = panes.resetSplitRatio()
+    if (!res.ok) {
+      toast.show(LABELS.noSplit, { level: 'warn', paneIndex: panes.focus })
       requestUrgentRedraw()
       return false
     }
-    splitRatio = DEFAULT_SPLIT_RATIO
-    setConfigField('splitRatio', splitRatio)
-    screen.memo.clear()
-    for (const p of panes) paneCaches.get(p)?.clear()
-    toast.show(LABELS.splitReset, { level: 'info', paneIndex: focus })
+    toast.show(LABELS.splitReset, { level: 'info', paneIndex: panes.focus })
     requestUrgentRedraw()
     return true
   }
 
-  const panelCwd = () => activeSessionPane()?.state?.header?.cwd || process.cwd()
-
-  const closePanelInstance = panel => {
-    if (!panel) return
-    if (activePanel === panel) {
-      try { activePanel.stop?.() } catch {}
-      activePanel = null
-      requestUrgentRedraw()
-      return
-    }
-    const idx = panes.indexOf(panel)
-    if (idx >= 0 && panes.length > 1) {
-      panes.splice(idx, 1)
-      try { panel.stop?.() } catch {}
-      toast.clearForPane(idx)
-      focus = Math.min(focus, panes.length - 1)
-      syncFocusedRefs()
-      if (panes.length === 1) split = false
-      requestUrgentRedraw()
-    }
-  }
-
-  const promotePanelToSplit = panel => {
-    if (!panel || activePanel !== panel) return
-    activePanel = null
-    openToolSplit(panel)
-  }
+  const panelCwd = () => panes.activeSessionPane()?.state?.header?.cwd || process.cwd()
 
   const insertMentionIntoComposer = mention => {
     const token = String(mention ?? '')
     if (!token) return
-    if (activePanel) {
-      try { activePanel.stop?.() } catch {}
-      activePanel = null
-    }
-    if (!isSessionPane(panes[focus])) {
-      const sp = activeSessionPane()
-      const targetIdx = sp ? panes.indexOf(sp) : -1
-      if (targetIdx >= 0 && targetIdx !== focus) {
-        setFocus(targetIdx, { preserveInput: true })
+    panes.closePanel()
+    if (!isSessionPane(panes.focusedPane)) {
+      const sp = panes.activeSessionPane()
+      const targetIdx = sp ? panes.panes.indexOf(sp) : -1
+      if (targetIdx >= 0 && targetIdx !== panes.focus) {
+        panes.setFocus(targetIdx, { preserveInput: true })
       }
     }
     const existing = String(ui.input ?? '')
@@ -678,7 +450,7 @@ export async function openSession({
       cwd: panelCwd(),
       isLocal: resolvedIsLocalHost,
       rpc,
-      sessionId: activeSessionPane()?.sessionId ?? null,
+      sessionId: panes.activeSessionPane()?.sessionId ?? null,
       initialPath: subpath,
       onUpdate: () => requestUrgentRedraw(),
       onInsertMention: mention => insertMentionIntoComposer(mention),
@@ -686,12 +458,12 @@ export async function openSession({
         const res = copyWithFallback(text, { stream })
         toast.show(
           res.ok ? (LABELS.pathCopied + clipFlat(text, 40)) : (LABELS.pathCopy + clipFlat(text, 40)),
-          { level: res.ok ? 'info' : 'warn', paneIndex: focus },
+          { level: res.ok ? 'info' : 'warn', paneIndex: panes.focus },
         )
       },
-      onPromoteSplit: () => promotePanelToSplit(p),
-      onClose: () => closePanelInstance(p),
-      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: focus }),
+      onPromoteSplit: () => panes.promotePanel(p),
+      onClose: () => panes.closePane(p),
+      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: panes.focus }),
     })
     return p
   }
@@ -704,76 +476,31 @@ export async function openSession({
       // The verdict goes back to the pane: the panel's own "已复制" notice is
       // gated on it, so a failed copy must not read as a success.
       onCopy: text => copyWithFallback(text, { stream }),
-      onPromoteSplit: () => promotePanelToSplit(p),
-      onClose: () => closePanelInstance(p),
-      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: focus }),
+      onPromoteSplit: () => panes.promotePanel(p),
+      onClose: () => panes.closePane(p),
+      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: panes.focus }),
     })
     return p
   }
 
   const openFilesView = (subpath = '') => {
-    try { activePanel?.stop?.() } catch {}
-    activePanel = makeFilePane(subpath)
-    activePanel.start()
+    panes.openPanel(makeFilePane(subpath))
     requestUrgentRedraw()
   }
 
   const openGitView = () => {
-    try { activePanel?.stop?.() } catch {}
-    activePanel = makeGitPane()
-    activePanel.start()
+    panes.openPanel(makeGitPane())
     requestUrgentRedraw()
   }
 
   const openFilesSplit = (subpath = '') => {
-    if (activePanel) {
-      try { activePanel.stop?.() } catch {}
-      activePanel = null
-    }
+    panes.closePanel()
     openToolSplit(makeFilePane(subpath))
   }
 
   const openGitSplit = () => {
-    if (activePanel) {
-      try { activePanel.stop?.() } catch {}
-      activePanel = null
-    }
+    panes.closePanel()
     openToolSplit(makeGitPane())
-  }
-
-  const layout = {
-    panes,
-    get activePanel() { return activePanel },
-    getActivePanel: () => activePanel,
-    activeSessionPane,
-    syncFocusedRefs,
-    get prefix() { return prefix },
-    set prefix(value) { prefix = value },
-    get split() { return split },
-    set split(value) { split = value },
-    get orientation() { return orientation },
-    set orientation(value) { orientation = value },
-    get splitRatio() { return splitRatio },
-    set splitRatio(value) { splitRatio = value },
-    get focus() { return focus },
-    set focus(value) { focus = value },
-    get state() { return state },
-    set state(value) { state = value },
-    get extra() { return extra },
-    set extra(value) { extra = value },
-    setFocus,
-    openSplit,
-    openToolSplit,
-    openSplitPicker,
-    openSplitNew,
-    openRecentSwitcher,
-    adjustSplitRatio,
-    resetSplitRatio,
-    swapPanes,
-    paneIndexAt,
-    historyPrev,
-    historyNext,
-    goHome: () => requestExit('home'),
   }
 
   const bottom = createBottom({ layers, keymap, state: ui, onRedraw: requestUrgentRedraw })
@@ -781,50 +508,18 @@ export async function openSession({
   screenView = createScreenView({
     screen,
     keymap,
-    details,
-    theme,
-    getTheme: () => theme,
-    capability: theme.capability,
+    appearance,
     panes,
     layers,
     ui,
     toast,
     cursor: () => bottom.cursor,
     getUnitCache: pane => paneCaches.get(pane),
-    syntaxHighlight: useSyntaxHighlight,
-    codeBlockPrefix: useCodeBlockPrefix,
-    codeBlockNumbers: true,
-    sidepanelWorkState: useSidepanelWorkState,
-    outerBorder: currentOuterBorder,
-    getOuterBorder: () => currentOuterBorder,
-    asciiArt: currentAsciiArt,
-    getAsciiArt: () => currentAsciiArt,
-    statusBarLayout: currentStatusBarLayout,
-    getStatusBarLayout: () => currentStatusBarLayout,
-    processStyle: currentProcessStyle,
-    getProcessStyle: () => currentProcessStyle,
-    showSessionId: currentShowSessionId,
-    getShowSessionId: () => currentShowSessionId,
-    showBranch: currentShowBranch,
-    getShowBranch: () => currentShowBranch,
-    showSparkline: currentShowSparkline,
-    getShowSparkline: () => currentShowSparkline,
     isLocalHost: resolvedIsLocalHost,
-    getIsLocalHost: () => resolvedIsLocalHost,
-    getActivePanel: () => activePanel,
-    getActiveSessionPane: activeSessionPane,
-    getMascotMode: () => mascotMode,
-    splitRatio: () => splitRatio,
     hasPendingFor: sid => {
       const target = String(sid)
       return pending.first?.agentId !== undefined && String(pending.first.agentId) === target
     },
-    focus: () => focus,
-    split: () => split,
-    orientation: () => orientation,
-    prefix: () => prefix,
-    state: () => state,
-    extra: () => extra,
   })
   const redraw = () => {
     scheduler.markDrawn()
@@ -837,14 +532,14 @@ export async function openSession({
   // while the session is idle.
   const ANIM_TICK_MS = 100
   let animTimer = null
-  const animating = () => Boolean(extra?.running) || panes.some(pane => Boolean(pane?.extra?.running))
+  const animating = () => Boolean(panes.extra?.running) || panes.panes.some(pane => Boolean(pane?.extra?.running))
   const startAnimation = () => {
     if (animTimer || finished) return
     animTimer = setInterval(() => {
       if (finished || !animating()) return
       const phase = spinPhase(Date.now())
-      if (extra) extra.spin = phase
-      for (const pane of panes) {
+      if (panes.extra) panes.extra.spin = phase
+      for (const pane of panes.panes) {
         if (pane?.extra?.running) pane.extra.spin = phase
       }
       requestRedraw({ urgent: false })
@@ -861,7 +556,7 @@ export async function openSession({
     const item = pending.first
     if (!item) return
     if (!ui.clientId) {
-      toast.show(LABELS.streamNotReady, { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.streamNotReady, { level: 'warn', paneIndex: panes.focus })
       return
     }
     // Take the lock before the await. `item` is a snapshot taken before the request,
@@ -895,7 +590,7 @@ export async function openSession({
       await Promise.race([attempt, deadline])
       pending.markAnswered(item.eventId)
       pending.remove(item.eventId)
-      toast.show(outcome.kind === 'result' ? LABELS.submitted : LABELS.handedOff, { level: 'success', paneIndex: focus })
+      toast.show(outcome.kind === 'result' ? LABELS.submitted : LABELS.handedOff, { level: 'success', paneIndex: panes.focus })
     } catch (error) {
       // The card may be gone by now (dropped after a reconnect); then there is
       // nothing to report and no attempt to count.
@@ -910,11 +605,11 @@ export async function openSession({
         // stale here, or three slow answers would read as a broken event stream.
         toast.show(
           LABELS.submitTimeout(failures, settleDeadlineLabel(settleDeadlineMs)) + tail,
-          { level: 'error', paneIndex: focus },
+          { level: 'error', paneIndex: panes.focus },
         )
       } else {
         const msg = clipFlat(stripTerminalControls(String(error?.message ?? error), { preserveNewlines: false }), 40)
-        toast.show(LABELS.submitFailedNth(failures) + msg + tail, { level: 'error', paneIndex: focus })
+        toast.show(LABELS.submitFailedNth(failures) + msg + tail, { level: 'error', paneIndex: panes.focus })
       }
     } finally {
       if (timer) {
@@ -934,7 +629,7 @@ export async function openSession({
     if (!item) return
     pending.markAnswered(item.eventId)
     pending.remove(item.eventId)
-    toast.show(LABELS.discardedLocally, { level: 'warn', paneIndex: focus })
+    toast.show(LABELS.discardedLocally, { level: 'warn', paneIndex: panes.focus })
     requestUrgentRedraw()
   }
 
@@ -950,7 +645,7 @@ export async function openSession({
     const question = item.questions[0] ?? {}
     const selected = [...item.selected]
     if (selected.length === 0) {
-      toast.show(LABELS.pickFirst, { level: 'warn', paneIndex: focus })
+      toast.show(LABELS.pickFirst, { level: 'warn', paneIndex: panes.focus })
       return
     }
     await settlePending({ kind: 'result', value: { answers: [{ id: question.id, selected }] } })
@@ -973,8 +668,7 @@ export async function openSession({
     finished = true
     stopAnimation()
     scheduler.dispose()
-    try { activePanel?.stop?.() } catch {}
-    activePanel = null
+    panes.closePanel()
     if (restored) return
     restored = true
     screen.onResize = null
@@ -987,13 +681,11 @@ export async function openSession({
     rpc,
     ui,
     panes,
-    details,
+    appearance,
     noteTimer,
     toast,
     // The /copy path inherits this stream; createActions forwards it to the command ctx.
     stream,
-    syntaxHighlight: useSyntaxHighlight,
-    codeBlockPrefix: useCodeBlockPrefix,
     redraw,
     restore,
     onExit: () => requestExit('quit'),
@@ -1003,49 +695,23 @@ export async function openSession({
     openSplitNew,
     openRecentSwitcher,
     recordHistory,
-    setTheme,
-    getThemeName: () => currentThemeName,
-    setArtPack,
-    getArtPack: () => currentArtPack,
-    setContrast,
-    getContrast: () => currentContrast,
-    getPalette: () => paletteOf(theme, theme.capability),
-    getCapability: () => theme.capability,
     getWidth: () => screen.size().columns,
-    setOuterBorder,
-    getStatusBarLayout: () => currentStatusBarLayout,
-    setStatusBarLayout,
-    getProcessStyle: () => currentProcessStyle,
-    setProcessStyle,
-    getShowSessionId: () => currentShowSessionId,
-    setShowSessionId,
-    getShowBranch: () => currentShowBranch,
-    setShowBranch,
-    getShowSparkline: () => currentShowSparkline,
-    setShowSparkline,
-    getMascotMode: () => mascotMode,
-    setMascotMode,
     workspaces,
     keymap,
     jumpToSeq: screenView.jumpToSeq,
     jumpSearch: screenView.jumpSearch,
-    openInPane: pane => nextId => openInPane(pane)(nextId),
-    activeSessionPane,
     openFilesView,
     openGitView,
     openFilesSplit,
     openGitSplit,
-    get focus() { return focus },
-    get state() { return state },
-    get extra() { return extra },
   })
   const submit = actions.submit
   const cancel = actions.cancel
 
   const completions = createCompletions(ui, {
     rpc,
-    getSessionId: () => activeSessionPane()?.sessionId,
-    getCwd: () => state?.header?.cwd,
+    getSessionId: () => panes.activeSessionPane()?.sessionId,
+    getCwd: () => panes.state?.header?.cwd,
     getWorkspaces: () => workspaces?.state?.items,
     onUpdate: requestUrgentRedraw,
   })
@@ -1086,7 +752,7 @@ export async function openSession({
     answerPending,
     toggleOption,
     discardPending,
-    isSplit: () => split,
+    isSplit: () => panes.split,
   }))
   const completionLayer = createCompletionLayer({ ui, refreshCompletions, requestRedraw: requestUrgentRedraw, submit })
   layers.push({
@@ -1120,11 +786,12 @@ export async function openSession({
   const { scrollBy: sessionScrollBy } = createScrolling({
     panes,
     screen,
-    getFocus: () => focus,
-    isSplit: () => split,
+    getFocus: () => panes.focus,
+    isSplit: () => panes.split,
     redraw,
   })
   const scrollBy = (lines, targetIndex = null) => {
+    const activePanel = panes.activePanel
     if (activePanel) {
       if (activePanel.kind === 'git') {
         const steps = Math.max(1, Math.min(5, Math.abs(Math.trunc(lines))))
@@ -1136,8 +803,9 @@ export async function openSession({
       redraw()
       return
     }
-    const idx = (typeof targetIndex === 'number' && panes[targetIndex]) ? targetIndex : focus
-    const target = panes[idx]
+    const paneList = panes.panes
+    const idx = (typeof targetIndex === 'number' && paneList[targetIndex]) ? targetIndex : panes.focus
+    const target = paneList[idx]
     if (target && !isSessionPane(target)) {
       if (target.kind === 'git') {
         const steps = Math.max(1, Math.min(5, Math.abs(Math.trunc(lines))))
@@ -1155,24 +823,45 @@ export async function openSession({
   // Anything typed while the background query was in flight belongs to the user.
   if (replayedInput) {
     const replay = replayedInput
-    replayedInput = ''
     queueMicrotask(() => { try { input.emit?.('data', replay) } catch {} })
   }
 
   // All key handling lives in its own module; it only needs the state below.
   const detachKeys = attachKeys({
-    layout, ui, pending, layers, details, bottom, config: safeConfig, isApproval, keymap,
-    getProcessStyle: () => currentProcessStyle,
-    answerApproval, answerPending, settlePending, toggleOption,
-    refreshCompletions, redraw, requestRedraw: requestUrgentRedraw, noteTimer, restore, toast,
+    panes,
+    appearance,
+    ui,
+    pending,
+    layers,
+    bottom,
+    keymap,
+    refreshCompletions,
+    redraw,
+    requestRedraw: requestUrgentRedraw,
+    noteTimer,
+    restore,
     onExit: requestExit,
-    submit, cancel, scrollBy, moveAnchor: screenView.moveAnchor,
+    onHome: () => requestExit('home'),
+    openSplitPicker,
+    openSplitNew,
+    openRecentSwitcher,
+    swapPanes,
+    adjustSplitRatio,
+    resetSplitRatio,
+    paneIndexAt,
+    historyPrev,
+    historyNext,
+    submit,
+    cancel,
+    scrollBy,
+    moveAnchor: screenView.moveAnchor,
     jumpSearch: screenView.jumpSearch,
     cycleCodeBlock: screenView.cycleCodeBlock,
+    toast,
   }, input)
 
   const liveTick = setInterval(() => {
-    if (!finished && panes.some(p => p.extra?.running && p.extra?.turnStartedAt != null)) {
+    if (!finished && panes.panes.some(p => p.extra?.running && p.extra?.turnStartedAt != null)) {
       requestRedraw({ urgent: false })
     }
   }, 1000)
@@ -1183,7 +872,7 @@ export async function openSession({
   process.on('SIGTERM', onSignal)
 
   // Panes own their own follow streams and queue probes; main only starts them.
-  for (const pane of panes) pane.start()
+  for (const pane of panes.panes) pane.start()
   // Approvals and questions arrive on the Host-wide stream; the module filters
   // them down to the Sessions this view is watching.
   const eventsHandle = startEvents({
@@ -1197,10 +886,10 @@ export async function openSession({
     onReady: () => requestRedraw({ urgent: false }),
     onRedraw: () => requestRedraw({ urgent: false }),
     onCard: note => {
-      toast.show(note, { level: 'warn', paneIndex: focus })
-      if (useBellOnPending) ringBell()
+      toast.show(note, { level: 'warn', paneIndex: panes.focus })
+      if (appearance.bellOnPending) ringBell()
     },
-    onNote: note => { toast.show(note, { level: 'warn', paneIndex: focus }) },
+    onNote: note => { toast.show(note, { level: 'warn', paneIndex: panes.focus }) },
   })
 
   try {
@@ -1209,6 +898,7 @@ export async function openSession({
     return (await exitPromise) ?? { action: 'quit' }
   } finally {
     finished = true
+    unsubscribeAppearance()
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
     if (initialPromptTimer !== null) {
@@ -1219,11 +909,7 @@ export async function openSession({
     try { detachKeys?.() } catch {}
     try { eventsHandle?.abort?.() } catch {}
     try { workspaces?.stop?.() } catch {}
-    try { activePanel?.stop?.() } catch {}
-    activePanel = null
-    for (const pane of panes) {
-      try { pane.stop?.() } catch {}
-    }
+    panes.stopAll()
     toast.dispose()
     scheduler.dispose()
     restore()

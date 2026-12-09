@@ -2,13 +2,14 @@
 // /fork, /trajectory, /sessions, /split, /find, /export.
 import fs from 'node:fs'
 import path from 'node:path'
-import { titleOf, shortCwd, shortAge, eventText } from '../render/text.mjs'
+import { shortCwd, shortAge, eventText } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
 import { resolveExportFormat, formatSession } from './export-format.mjs'
-import { buildSessionIndex, filterSessions, groupByWorkspace } from './session-index.mjs'
+import { buildSessionIndex, filterSessions, groupByWorkspace } from '../session/session-index.mjs'
+import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
 
 // Notes, titles and hints for the session commands.
 const LABELS = Object.freeze({
@@ -158,20 +159,29 @@ export function searchableEventText(ev) {
 }
 
 export async function runSessionCommand(text, ctx) {
-  const { state, rpc, ui, noteTimer, redraw, openInPane, sessionId, workspaces, jumpToSeq, formatNoteError, notifyNote } = ctx
+  const { state, rpc, ui, noteTimer, redraw, panes, workspaces, jumpToSeq } = ctx
+  const fmtError = ctx.formatNoteError ?? formatNoteError
+  const notify = ctx.notifyNote ?? notifyNote
+  const sessionId = ctx.sessionId ?? panes?.activeSessionPane?.()?.sessionId
+  const openInPane = nextId => (typeof panes?.retargetPane === 'function'
+    ? panes.retargetPane(panes.activeSessionPane?.(), nextId)
+    : ctx.openInPane?.(nextId))
+  const openSplit = typeof panes?.openSplit === 'function'
+    ? id => panes.openSplit(id)
+    : ctx.openSplit
   const registry = workspaces?.state
 
   if (text === '/rename' || text.startsWith('/rename ')) {
     const title = cleanInline(text.slice(7))
     if (!title) {
-      notifyNote(ctx, LABELS.usageRename, { level: 'warn' })
+      notify(ctx, LABELS.usageRename, { level: 'warn' })
     } else {
       try {
         const value = await rpc('session/rename', { request: { sessionId, title } })
         state?.mergeProjections?.({ title: value?.title ?? title })
-        notifyNote(ctx, LABELS.renamed + clipFlat(value?.title ?? title, 40), { level: 'success' })
+        notify(ctx, LABELS.renamed + clipFlat(value?.title ?? title, 40), { level: 'success' })
       } catch (error) {
-        notifyNote(ctx, formatNoteError(LABELS.renameFailed, error, 60), { level: 'error' })
+        notify(ctx, fmtError(LABELS.renameFailed, error, 60), { level: 'error' })
       }
     }
     redraw(); return true
@@ -188,9 +198,9 @@ export async function runSessionCommand(text, ctx) {
         if (!value?.sessionId) throw new Error(LABELS.missingSessionId)
         openInPane(value.sessionId)
         const shortId = cleanInline(value.sessionId).replace('session-', '').slice(0, 8)
-        notifyNote(ctx, LABELS.created + shortId + LABELS.createdMid + label, { level: 'success' })
+        notify(ctx, LABELS.created + shortId + LABELS.createdMid + label, { level: 'success' })
       } catch (error) {
-        notifyNote(ctx, formatNoteError(LABELS.createFailed, error, 60), { level: 'error' })
+        notify(ctx, fmtError(LABELS.createFailed, error, 60), { level: 'error' })
       }
     }
 
@@ -238,7 +248,7 @@ export async function runSessionCommand(text, ctx) {
       const idx = Number(rawArg) - 1
       const chosen = idx >= 0 && idx < wsItems.length ? wsItems[idx] : null
       if (!chosen) {
-        notifyNote(ctx, LABELS.noSuchWsPrefix + rawArg + LABELS.noSuchWsMid + wsItems.length + LABELS.noSuchWsSuffix, { level: 'warn' })
+        notify(ctx, LABELS.noSuchWsPrefix + rawArg + LABELS.noSuchWsMid + wsItems.length + LABELS.noSuchWsSuffix, { level: 'warn' })
         redraw(); return true
       }
       const title = cleanInline(chosen.title) || shortCwd(chosen.path)
@@ -249,7 +259,7 @@ export async function runSessionCommand(text, ctx) {
     const rawTarget = (rawArg === '.' ? state.header?.cwd : rawArg) || state.header?.cwd
     const target = rawTarget ? stripTerminalControls(rawTarget, { preserveNewlines: false }).trim() : ''
     if (!target) {
-      notifyNote(ctx, LABELS.usageNew, { level: 'warn' })
+      notify(ctx, LABELS.usageNew, { level: 'warn' })
     } else {
       const matched = wsItems.find(ws => normPath(ws.path) === normPath(target))
       if (matched) {
@@ -266,7 +276,7 @@ export async function runSessionCommand(text, ctx) {
     try {
       const value = await rpc(archive ? 'workspace/archiveSession' : 'workspace/unarchiveSession', { request: { sessionId } })
       const ids = value?.archivedSessionIds ?? []
-      notifyNote(
+      notify(
         ctx,
         archive
           ? (ids.includes(sessionId) ? LABELS.archived : LABELS.archiveNotApplied)
@@ -276,9 +286,9 @@ export async function runSessionCommand(text, ctx) {
     } catch (error) {
       const message = String(error?.message ?? error)
       if (/session-active/.test(message)) {
-        notifyNote(ctx, LABELS.runningCannotArchive, { level: 'warn' })
+        notify(ctx, LABELS.runningCannotArchive, { level: 'warn' })
       } else {
-        notifyNote(ctx, formatNoteError(archive ? LABELS.archiveFailed : LABELS.unarchiveFailed, error, 50), { level: 'error' })
+        notify(ctx, fmtError(archive ? LABELS.archiveFailed : LABELS.unarchiveFailed, error, 50), { level: 'error' })
       }
     }
     redraw(); return true
@@ -293,9 +303,9 @@ export async function runSessionCommand(text, ctx) {
       if (!value?.sessionId) throw new Error(LABELS.missingNewSessionId)
       openInPane(value.sessionId)
       const shortId = cleanInline(value.sessionId).replace('session-', '').slice(0, 8)
-      notifyNote(ctx, LABELS.forked + shortId, { level: 'success' })
+      notify(ctx, LABELS.forked + shortId, { level: 'success' })
     } catch (error) {
-      notifyNote(ctx, formatNoteError(LABELS.forkFailed, error, 60), { level: 'error' })
+      notify(ctx, fmtError(LABELS.forkFailed, error, 60), { level: 'error' })
     }
     redraw(); return true
   }
@@ -306,7 +316,7 @@ export async function runSessionCommand(text, ctx) {
     if (outline.length === 0) {
       closeList(ui)
       ui.popupOverride = [LABELS.outlineLabel, LABELS.outlineEmpty]
-      notifyNote(ctx, LABELS.escClose, { level: 'info' })
+      notify(ctx, LABELS.escClose, { level: 'info' })
       redraw(); return true
     }
     const recent = outline.slice(-20).reverse()
@@ -320,7 +330,7 @@ export async function runSessionCommand(text, ctx) {
         onEnter: () => {
           const moved = jumpToSeq ? jumpToSeq(item.seq) : false
           closeList(ui)
-          notifyNote(
+          notify(
             ctx,
             moved ? LABELS.jumpedPrefix + item.turn + LABELS.jumpedSuffix : LABELS.turnNotLoaded,
             { level: moved ? 'info' : 'warn' },
@@ -350,7 +360,7 @@ export async function runSessionCommand(text, ctx) {
       const needle = String(query ?? '').trim()
       if (matched.length === 0) {
         closeList(ui)
-        notifyNote(ctx, LABELS.noMatchingSessions, { level: 'info' })
+        notify(ctx, LABELS.noMatchingSessions, { level: 'info' })
         redraw(); return true
       }
       const groups = groupByWorkspace(matched)
@@ -366,7 +376,7 @@ export async function runSessionCommand(text, ctx) {
       const foldedGroups = ui.sessionGroupsCollapsed
       ui.completions = []
       ui.popupOverride = null
-      const hint = typeof ctx.openSplit === 'function'
+      const hint = typeof openSplit === 'function'
         ? LABELS.pickSessHintBoth
         : LABELS.pickSessHintOne
       const showPanel = focusCwd => {
@@ -395,16 +405,16 @@ export async function runSessionCommand(text, ctx) {
               onEnter: () => {
                 closeList(ui)
                 openInPane(entry.id)
-                notifyNote(ctx, LABELS.switched + clipWithEllipsis(entry.title, 24), { level: 'info' })
+                notify(ctx, LABELS.switched + clipWithEllipsis(entry.title, 24), { level: 'info' })
                 redraw()
               },
-              ...(typeof ctx.openSplit === 'function'
+              ...(typeof openSplit === 'function'
                 ? {
                   keystrokes: {
                     s: () => {
                       closeList(ui)
-                      ctx.openSplit(entry.id)
-                      notifyNote(ctx, LABELS.splitOpened + clipWithEllipsis(entry.title, 24), { level: 'success' })
+                      openSplit(entry.id)
+                      notify(ctx, LABELS.splitOpened + clipWithEllipsis(entry.title, 24), { level: 'success' })
                       redraw()
                     },
                   },
@@ -428,14 +438,14 @@ export async function runSessionCommand(text, ctx) {
       showPanel()
       if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     } catch (error) {
-      notifyNote(ctx, formatNoteError(LABELS.searchFailed, error, 50), { level: 'error' })
+      notify(ctx, fmtError(LABELS.searchFailed, error, 50), { level: 'error' })
     }
     redraw(); return true
   }
 
   if (text === '/recent') {
     if (typeof ctx.openRecentSwitcher === 'function') await ctx.openRecentSwitcher()
-    else notifyNote(ctx, LABELS.noRecentSupport, { level: 'warn' })
+    else notify(ctx, LABELS.noRecentSupport, { level: 'warn' })
     redraw(); return true
   }
 
@@ -443,39 +453,39 @@ export async function runSessionCommand(text, ctx) {
     const arg = cleanInline(text.slice(6))
     if (!arg) {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker(null)
-      else notifyNote(ctx, LABELS.noSplitPicker, { level: 'warn' })
+      else notify(ctx, LABELS.noSplitPicker, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'recent') {
       if (typeof ctx.openRecentSwitcher === 'function') await ctx.openRecentSwitcher()
-      else notifyNote(ctx, LABELS.noRecentSupport, { level: 'warn' })
+      else notify(ctx, LABELS.noRecentSupport, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'vertical' || arg === 'v') {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker('vertical')
-      else notifyNote(ctx, LABELS.noSplitPicker, { level: 'warn' })
+      else notify(ctx, LABELS.noSplitPicker, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'horizontal' || arg === 'h') {
       if (typeof ctx.openSplitPicker === 'function') await ctx.openSplitPicker('horizontal')
-      else notifyNote(ctx, LABELS.noSplitPicker, { level: 'warn' })
+      else notify(ctx, LABELS.noSplitPicker, { level: 'warn' })
       redraw(); return true
     }
     if (arg === 'new') {
       if (typeof ctx.openSplitNew === 'function') {
         await ctx.openSplitNew()
-      } else if (typeof ctx.openSplit === 'function') {
+      } else if (typeof openSplit === 'function') {
         try {
           const targetCwd = state.header?.cwd || ctx.cwd || process.cwd()
           const created = await rpc('session/create', { request: { cwd: targetCwd } })
           if (!created?.sessionId) throw new Error(LABELS.missingSessionId)
-          ctx.openSplit(created.sessionId)
-          notifyNote(ctx, LABELS.splitCreated + cleanInline(created.sessionId).replace('session-', '').slice(0, 8), { level: 'success' })
+          openSplit(created.sessionId)
+          notify(ctx, LABELS.splitCreated + cleanInline(created.sessionId).replace('session-', '').slice(0, 8), { level: 'success' })
         } catch (error) {
-          notifyNote(ctx, formatNoteError(LABELS.splitCreateFailed, error, 50), { level: 'error' })
+          notify(ctx, fmtError(LABELS.splitCreateFailed, error, 50), { level: 'error' })
         }
       } else {
-        notifyNote(ctx, LABELS.noSplitSupport, { level: 'warn' })
+        notify(ctx, LABELS.noSplitSupport, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -484,7 +494,7 @@ export async function runSessionCommand(text, ctx) {
       if (typeof ctx.openFilesSplit === 'function') {
         ctx.openFilesSplit(subpath)
       } else {
-        notifyNote(ctx, LABELS.noFilesSplit, { level: 'warn' })
+        notify(ctx, LABELS.noFilesSplit, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -492,45 +502,45 @@ export async function runSessionCommand(text, ctx) {
       if (typeof ctx.openGitSplit === 'function') {
         ctx.openGitSplit()
       } else {
-        notifyNote(ctx, LABELS.noGitSplit, { level: 'warn' })
+        notify(ctx, LABELS.noGitSplit, { level: 'warn' })
       }
       redraw(); return true
     }
     try {
       const result = await rpc('session/list', { _request: {} })
+      const all = Array.isArray(result?.items) ? result.items : []
+      const archivedIds = new Set()
+      for (const item of all) {
+        if (item?.sessionId && registry?.isArchived(item.sessionId)) archivedIds.add(item.sessionId)
+      }
+      const { entries } = buildSessionIndex(all, { archived: archivedIds })
       const needle = arg.toLowerCase()
-      const visible = (result?.items ?? []).filter(item => item?.origin !== 'subagent' && !registry?.isArchived(item.sessionId))
-      const exact = visible.find(item => String(item.sessionId).toLowerCase() === needle)
-      const matches = exact
-        ? [exact]
-        : visible.filter(item =>
-          String(item.sessionId ?? '').toLowerCase().startsWith(needle)
-          || titleOf(item).toLowerCase().includes(needle),
-        )
+      const exact = entries.find(item => item.id.toLowerCase() === needle)
+      const matches = exact ? [exact] : filterSessions(entries, arg).matched
       if (matches.length === 0) {
-        notifyNote(ctx, LABELS.noMatchPrefix + clipFlat(arg, 24) + LABELS.noMatchSuffix, { level: 'warn' })
-      } else if (matches.length === 1 && typeof ctx.openSplit === 'function') {
-        ctx.openSplit(matches[0].sessionId)
-        notifyNote(ctx, LABELS.splitOpened + clipWithEllipsis(titleOf(matches[0]), 24), { level: 'success' })
-      } else if (typeof ctx.openSplit === 'function') {
+        notify(ctx, LABELS.noMatchPrefix + clipFlat(arg, 24) + LABELS.noMatchSuffix, { level: 'warn' })
+      } else if (matches.length === 1 && typeof openSplit === 'function') {
+        openSplit(matches[0].id)
+        notify(ctx, LABELS.splitOpened + clipWithEllipsis(matches[0].title, 24), { level: 'success' })
+      } else if (typeof openSplit === 'function') {
         ui.completions = []
         ui.popupOverride = null
         openList(ui, {
           title: LABELS.splitMatchTitlePrefix + clipFlat(arg, 16) + LABELS.splitMatchTitleMid + matches.length + LABELS.splitMatchTitleSuffix,
           hint: LABELS.splitPickHint,
           rows: matches.slice(0, 40).map(item => ({
-            label: clipWithEllipsis(titleOf(item), 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
+            label: clipWithEllipsis(item.title, 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
             onEnter: () => {
               closeList(ui)
-              ctx.openSplit(item.sessionId)
-              notifyNote(ctx, LABELS.splitOpened + clipWithEllipsis(titleOf(item), 24), { level: 'success' })
+              openSplit(item.id)
+              notify(ctx, LABELS.splitOpened + clipWithEllipsis(item.title, 24), { level: 'success' })
               redraw()
             },
           })),
         })
       }
     } catch (error) {
-      notifyNote(ctx, formatNoteError(LABELS.splitFetchFailed, error, 50), { level: 'error' })
+      notify(ctx, fmtError(LABELS.splitFetchFailed, error, 50), { level: 'error' })
     }
     redraw(); return true
   }
@@ -541,9 +551,9 @@ export async function runSessionCommand(text, ctx) {
       if (ui.search?.query) {
         ui.search = null
         closeList(ui)
-        notifyNote(ctx, LABELS.searchCleared, { level: 'info' })
+        notify(ctx, LABELS.searchCleared, { level: 'info' })
       } else {
-        notifyNote(ctx, LABELS.usageFind, { level: 'warn' })
+        notify(ctx, LABELS.usageFind, { level: 'warn' })
       }
       redraw(); return true
     }
@@ -559,9 +569,9 @@ export async function runSessionCommand(text, ctx) {
         const hit = ui.search.matches[nextIdx]
         ui.anchor = hit.unitId
         jumpToSeq?.(hit.seq)
-        notifyNote(ctx, LABELS.hitPrefix + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info' })
+        notify(ctx, LABELS.hitPrefix + (nextIdx + 1) + '/' + len + ' (#' + hit.seq + ')', { level: 'info' })
       } else {
-        notifyNote(ctx, LABELS.noSearchResults, { level: 'info' })
+        notify(ctx, LABELS.noSearchResults, { level: 'info' })
       }
       redraw(); return true
     }
@@ -591,7 +601,7 @@ export async function runSessionCommand(text, ctx) {
     if (chronoMatches.length === 0 && !hasStreamMatch) {
       ui.search = null
       closeList(ui)
-      notifyNote(ctx, LABELS.notInLoadedPrefix + clipFlat(query, 24) + LABELS.quoteSuffix, { level: 'info' })
+      notify(ctx, LABELS.notInLoadedPrefix + clipFlat(query, 24) + LABELS.quoteSuffix, { level: 'info' })
       redraw(); return true
     }
     ui.search = {
@@ -603,7 +613,7 @@ export async function runSessionCommand(text, ctx) {
     if (chronoMatches.length === 0 && hasStreamMatch) {
       closeList(ui)
       ui.anchor = 'stream'
-      notifyNote(ctx, LABELS.streamHitPrefix + clipFlat(query, 20) + LABELS.streamHitSuffix, { level: 'info' })
+      notify(ctx, LABELS.streamHitPrefix + clipFlat(query, 20) + LABELS.streamHitSuffix, { level: 'info' })
       redraw(); return true
     }
     const popupMatches = chronoMatches.slice(-40).reverse()
@@ -622,7 +632,7 @@ export async function runSessionCommand(text, ctx) {
             if (foundIdx >= 0) ui.search.index = foundIdx
           }
           const moved = jumpToSeq ? jumpToSeq(hit.seq) : false
-          notifyNote(
+          notify(
             ctx,
             moved ? LABELS.locatedPrefix + hit.seq : LABELS.notInVisibleHistory,
             { level: moved ? 'info' : 'warn' },
@@ -671,7 +681,7 @@ export async function runSessionCommand(text, ctx) {
     }
 
     if (parseError) {
-      notifyNote(ctx, parseError, { level: 'warn' })
+      notify(ctx, parseError, { level: 'warn' })
       redraw(); return true
     }
 
@@ -692,13 +702,13 @@ export async function runSessionCommand(text, ctx) {
           }
       await writer(outPath, content)
       const bytes = Buffer.byteLength(content, 'utf8')
-      notifyNote(
+      notify(
         ctx,
         LABELS.exportedPrefix + resolvedFormat.toUpperCase() + LABELS.exportedMid + clipFlat(path.basename(outPath), 24) + LABELS.exportedOpen + bytes + LABELS.exportedClose,
         { level: 'success' },
       )
     } catch (error) {
-      notifyNote(ctx, formatNoteError(LABELS.exportFailed, error, 50), { level: 'error' })
+      notify(ctx, fmtError(LABELS.exportFailed, error, 50), { level: 'error' })
     }
     redraw(); return true
   }
