@@ -42,12 +42,20 @@ const KEYWORDS = {
   md: new Set([]),
 }
 
-const NUMBER_RE = /^(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/
-const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*/
+const NUMBER_RE = /(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)/y
+const IDENT_RE = /[A-Za-z_][A-Za-z0-9_]*/y
+const RUST_CHAR_RE = /'(?:\\.|[^'\\])'/y
+const BOUNDARY_CHAR_RE = /[A-Za-z0-9_$]/
+const NUM_TRAIL_RE = /[A-Za-z_$]/
 const C_COMMENT_LANGS = new Set(['js', 'ts', 'sql', 'rust', 'go', 'c', 'cpp', 'zig', 'css'])
 const HASH_COMMENT_LANGS = new Set(['py', 'sh', 'toml', 'yaml'])
 const TRIPLE_STR_LANGS = new Set(['py', 'toml'])
 const BACKTICK_STR_LANGS = new Set(['js', 'ts', 'go'])
+
+const matchSticky = (re, str, pos) => {
+  re.lastIndex = pos
+  return re.exec(str)
+}
 
 const normalizeState = state => (state && typeof state === 'object'
   ? { inBlockComment: state.inBlockComment ?? null, stringQuote: state.stringQuote ?? null }
@@ -134,7 +142,7 @@ export function highlightCodeLine(line, lang, palette, { enabled = true, state =
 
     const ch = raw[i]
     const isQuote = ch === '"'
-      || (ch === "'" && key !== 'json' && (key !== 'rust' || /^'(?:\\.|[^'\\])'/.test(raw.slice(i))))
+      || (ch === "'" && key !== 'json' && (key !== 'rust' || Boolean(matchSticky(RUST_CHAR_RE, raw, i))))
       || (ch === '`' && BACKTICK_STR_LANGS.has(key))
 
     if (isQuote) {
@@ -145,22 +153,25 @@ export function highlightCodeLine(line, lang, palette, { enabled = true, state =
       continue
     }
 
-    const prevCh = i > 0 ? raw[i - 1] : ''
-    const atBoundary = !/[A-Za-z0-9_$]/.test(prevCh)
+    const atBoundary = i === 0 || !BOUNDARY_CHAR_RE.test(raw[i - 1])
     if (atBoundary) {
-      const numMatch = raw.slice(i).match(NUMBER_RE)
-      if (numMatch && !/[A-Za-z_$]/.test(raw[i + numMatch[0].length] ?? '')) {
-        out += wrap(numMatch[0], numCol)
-        i += numMatch[0].length
-        continue
-      }
-      const idMatch = raw.slice(i).match(IDENT_RE)
-      if (idMatch) {
-        const word = idMatch[0]
-        const lookup = key === 'sql' ? word.toUpperCase() : word
-        out += kws.has(lookup) ? wrap(word, kwCol) : word
-        i += word.length
-        continue
+      const code = ch.charCodeAt(0)
+      if (code >= 0x30 && code <= 0x39) {
+        const numMatch = matchSticky(NUMBER_RE, raw, i)
+        if (numMatch && !NUM_TRAIL_RE.test(raw[i + numMatch[0].length] ?? '')) {
+          out += wrap(numMatch[0], numCol)
+          i += numMatch[0].length
+          continue
+        }
+      } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code === 0x5f) {
+        const idMatch = matchSticky(IDENT_RE, raw, i)
+        if (idMatch) {
+          const word = idMatch[0]
+          const lookup = key === 'sql' ? word.toUpperCase() : word
+          out += kws.has(lookup) ? wrap(word, kwCol) : word
+          i += word.length
+          continue
+        }
       }
     }
 

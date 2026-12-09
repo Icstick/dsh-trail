@@ -96,3 +96,37 @@ test('highlightCodeLine preserves codeSurface background after every token reset
   assert.ok(parts[1].startsWith(pal.codeSurface), 'expected codeSurface after const reset: ' + JSON.stringify(parts[1]))
   assert.ok(parts[2].startsWith(pal.codeSurface), 'expected codeSurface after number reset: ' + JSON.stringify(parts[2]))
 })
+
+test('sticky /y tokenizer preserves exact token boundaries, Rust char vs lifetime, SQL case-insensitivity, and long-line O(L) behavior', () => {
+  const numCol = pal.warning || pal.job || pal.inlineCode || ''
+  const kwCol = pal.accent || pal.codeHeader || pal.bold || ''
+  const strCol = pal.success || pal.inlineCode || pal.tool || ''
+
+  // Numbers vs adjacent identifiers: 1abc must not highlight '1' as number, foo1 must not highlight '1'
+  const mixed = highlightCodeLine('let a = 0xFF_00 + 3.14e-2 + 1abc + foo1', 'js', pal)
+  assert.equal(stripAnsi(mixed.line), 'let a = 0xFF_00 + 3.14e-2 + 1abc + foo1')
+  assert.ok(mixed.line.includes(numCol + '0xFF_00' + pal.reset))
+  assert.ok(mixed.line.includes(numCol + '3.14e-2' + pal.reset))
+  assert.equal(mixed.line.includes(numCol + '1' + pal.reset), false)
+
+  // SQL keywords match case-insensitively
+  const sql = highlightCodeLine('select id from users where 1 = 1', 'sql', pal)
+  assert.equal(stripAnsi(sql.line), 'select id from users where 1 = 1')
+  assert.ok(sql.line.includes(kwCol + 'select' + pal.reset))
+  assert.ok(sql.line.includes(kwCol + 'from' + pal.reset))
+  assert.ok(sql.line.includes(kwCol + 'where' + pal.reset))
+
+  // Rust char literal vs lifetime
+  const rust = highlightCodeLine("fn f<'a>(c: char) { let x = '\\n'; let y = 'z'; }", 'rust', pal)
+  assert.equal(stripAnsi(rust.line), "fn f<'a>(c: char) { let x = '\\n'; let y = 'z'; }")
+  assert.ok(rust.line.includes(strCol + "'\\n'" + pal.reset))
+  assert.ok(rust.line.includes(strCol + "'z'" + pal.reset))
+  assert.equal(rust.line.includes(strCol + "'a"), false)
+
+  // Long line scales cleanly without O(L^2) slicing overhead
+  const longLine = 'const x = ' + Array.from({ length: 1000 }, (_, i) => `v${i} + ${i}`).join(' + ')
+  const longRes = highlightCodeLine(longLine, 'js', pal)
+  assert.equal(stripAnsi(longRes.line), longLine)
+  assert.ok(longRes.line.includes(kwCol + 'const' + pal.reset))
+  assert.ok(longRes.line.includes(numCol + '999' + pal.reset))
+})

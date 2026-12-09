@@ -369,4 +369,70 @@ test('compact and compactAsync retry Windows transient rename errors (EPERM/EACC
   assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), [])
 })
 
+test('appendFrame invalidates cached position and permissions across compaction, rotation, truncation, and dir removal', async () => {
+  const dir = tmp()
+  const sub = path.join(dir, 'nested')
+  const file = cachePath(sub, 'rotate-session')
+
+  // Warm appends avoid per-frame lstat/stat/chmod calls
+  appendFrame(file, { type: 'snapshot', cursor: 1 }, 10)
+  const origLstat = fs.lstatSync
+  const origStat = fs.statSync
+  const origChmod = fs.chmodSync
+  let statOrChmodCalls = 0
+  fs.lstatSync = (...args) => { statOrChmodCalls += 1; return origLstat(...args) }
+  fs.statSync = (...args) => { statOrChmodCalls += 1; return origStat(...args) }
+  fs.chmodSync = (...args) => { statOrChmodCalls += 1; return origChmod(...args) }
+  try {
+    for (let seq = 2; seq <= 20; seq += 1) {
+      appendFrame(file, { type: 'event', event: { seq } }, seq * 10)
+    }
+    assert.equal(statOrChmodCalls, 0, 'warm appendFrame should not invoke stat/lstat/chmod')
+  } finally {
+    fs.lstatSync = origLstat
+    fs.statSync = origStat
+    fs.chmodSync = origChmod
+  }
+
+  // Compaction (sync & async) resets cached position cleanly
+  appendFrame(file, { type: 'snapshot', cursor: 21 }, 210)
+  const syncCompacted = compact(file)
+  assert.deepEqual(syncCompacted, { kept: 1, dropped: 20, missing: false })
+  appendFrame(file, { type: 'event', event: { seq: 22 } }, 220)
+  assert.deepEqual(readCache(file).frames.map(f => f.type), ['snapshot', 'event'])
+
+  appendFrame(file, { type: 'snapshot', cursor: 23 }, 230)
+  const asyncCompacted = await compactAsync(file)
+  assert.deepEqual(asyncCompacted, { kept: 1, dropped: 2, missing: false })
+  appendFrame(file, { type: 'event', event: { seq: 24 } }, 240)
+  assert.deepEqual(readCache(file).frames.map(f => f.frame.cursor ?? f.frame.event?.seq), [23, 24])
+
+  // External log rotation to another file + pre-seeded torn replacement
+  const rotated = file + '.1'
+  fs.renameSync(file, rotated)
+  fs.writeFileSync(file, '{"v":1,"at":1,"type":"ev')
+  appendFrame(file, { type: 'event', event: { seq: 25 } }, 250)
+  const afterRotate = readCache(file)
+  assert.equal(afterRotate.bad, 1)
+  assert.deepEqual(afterRotate.frames.map(f => f.frame.event.seq), [25])
+
+  // External truncation & deletion
+  fs.truncateSync(file, 0)
+  appendFrame(file, { type: 'snapshot', cursor: 26 }, 260)
+  assert.deepEqual(readCache(file).frames.map(f => f.frame.cursor), [26])
+
+  fs.unlinkSync(file)
+  appendFrame(file, { type: 'snapshot', cursor: 27 }, 270)
+  assert.deepEqual(readCache(file).frames.map(f => f.frame.cursor), [27])
+
+  // Directory deletion resets dir verification cache and recreates dir cleanly
+  fs.rmSync(sub, { recursive: true, force: true })
+  appendFrame(file, { type: 'snapshot', cursor: 28 }, 280)
+  assert.deepEqual(readCache(file).frames.map(f => f.frame.cursor), [28])
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(sub).mode & 0o777, 0o700)
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  }
+})
+
 

@@ -50,17 +50,31 @@ export function decodeLine(line) {
   return { at, type: parsed.type, frame: { ...parsed.frame, type: parsed.type } }
 }
 
-/** True when the file is empty or its last byte is a newline. */
-function endsAtLineBreak(file) {
-  let size
-  try { size = fs.statSync(file).size } catch { return true }
-  if (size === 0) return true
-  const fd = fs.openSync(file, 'r')
-  try {
-    const last = Buffer.alloc(1)
-    fs.readSync(fd, last, 0, 1, size - 1)
-    return last[0] === 0x0a
-  } finally { fs.closeSync(fd) }
+const MAX_APPEND_CACHE_ENTRIES = 1024
+const verifiedDirs = new Set()
+const verifiedFiles = new Set()
+const filePosCache = new Map()
+
+function touchBoundedSet(set, key) {
+  if (set.has(key)) return
+  if (set.size >= MAX_APPEND_CACHE_ENTRIES) {
+    set.delete(set.values().next().value)
+  }
+  set.add(key)
+}
+
+function setFilePosCache(resolvedFile, size, ino) {
+  if (filePosCache.has(resolvedFile)) filePosCache.delete(resolvedFile)
+  else if (filePosCache.size >= MAX_APPEND_CACHE_ENTRIES) {
+    filePosCache.delete(filePosCache.keys().next().value)
+  }
+  filePosCache.set(resolvedFile, { size, ino })
+}
+
+function invalidateAppendCache(file) {
+  const resolvedFile = path.resolve(file)
+  verifiedFiles.delete(resolvedFile)
+  filePosCache.delete(resolvedFile)
 }
 
 function isAsciiWhitespaceOnly(buf) {
@@ -269,14 +283,60 @@ export function scanCacheSync(file, onEntry) {
 export function appendFrame(file, frame, at = Date.now()) {
   const line = encodeFrame(frame, at)
   if (line === null) return null
-  ensurePrivateDir(path.dirname(file))
-  ensurePrivateFile(file)
-  // A writer killed mid-line leaves half a JSON object behind. Appending on top of
-  // it would glue the next frame to the fragment, and the whole line would fail to
-  // parse: one bad byte would cost every frame written after the restart.
-  if (!endsAtLineBreak(file)) fs.appendFileSync(file, '\n', { mode: 0o600 })
-  fs.appendFileSync(file, line + '\n', { mode: 0o600 })
-  ensurePrivateFile(file)
+
+  const dir = path.dirname(file)
+  const resolvedDir = path.resolve(dir)
+  const resolvedFile = path.resolve(file)
+
+  if (!verifiedDirs.has(resolvedDir)) {
+    ensurePrivateDir(dir)
+    touchBoundedSet(verifiedDirs, resolvedDir)
+  }
+
+  let fd
+  try {
+    fd = fs.openSync(file, 'a+', 0o600)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    verifiedDirs.delete(resolvedDir)
+    invalidateAppendCache(resolvedFile)
+    ensurePrivateDir(dir)
+    touchBoundedSet(verifiedDirs, resolvedDir)
+    fd = fs.openSync(file, 'a+', 0o600)
+  }
+
+  try {
+    const st = fs.fstatSync(fd)
+    const cached = filePosCache.get(resolvedFile)
+    const posMatches = cached !== undefined && st.size === cached.size && st.ino === cached.ino
+    if (!posMatches) invalidateAppendCache(resolvedFile)
+
+    const needsPermCheck = !verifiedFiles.has(resolvedFile)
+      || (process.platform !== 'win32' && (st.mode & 0o077) !== 0)
+    if (needsPermCheck) {
+      ensurePrivateFile(file)
+      touchBoundedSet(verifiedFiles, resolvedFile)
+    }
+
+    // A writer killed mid-line leaves half a JSON object behind. Appending on top of
+    // it would glue the next frame to the fragment, and the whole line would fail to
+    // parse: one bad byte would cost every frame written after the restart.
+    let needsNewline = false
+    if (st.size > 0 && !posMatches) {
+      const last = Buffer.allocUnsafe(1)
+      fs.readSync(fd, last, 0, 1, st.size - 1)
+      needsNewline = last[0] !== 0x0a
+    }
+
+    const payload = Buffer.from((needsNewline ? '\n' : '') + line + '\n', 'utf8')
+    writeAllSync(fd, payload, payload.byteLength)
+    setFilePosCache(resolvedFile, st.size + payload.byteLength, st.ino)
+  } catch (error) {
+    invalidateAppendCache(resolvedFile)
+    throw error
+  } finally {
+    fs.closeSync(fd)
+  }
   return file
 }
 
@@ -348,8 +408,12 @@ export function compact(file, options = {}) {
   const tracker = createCompactionTracker()
   const { missing } = scanFileLinesSync(file, tracker.onLine, () => {})
   const plan = tracker.plan(missing)
-  if (plan.skip) return plan.result
+  if (plan.skip) {
+    if (missing) invalidateAppendCache(file)
+    return plan.result
+  }
 
+  invalidateAppendCache(file)
   const staging = prepareCompactionStaging(file)
   let srcFd = null
   let dstFd = null
@@ -371,6 +435,7 @@ export function compact(file, options = {}) {
     dstFd = null
     renameWithRetrySync(staging, file, options)
     ensurePrivateFile(file)
+    invalidateAppendCache(file)
   } catch (error) {
     if (srcFd !== null) { try { fs.closeSync(srcFd) } catch { /* ignore */ } }
     if (dstFd !== null) { try { fs.closeSync(dstFd) } catch { /* ignore */ } }
@@ -388,8 +453,12 @@ export async function compactAsync(file, options = {}) {
   const tracker = createCompactionTracker()
   const { missing } = await scanFileLinesAsync(file, tracker.onLine, () => {})
   const plan = tracker.plan(missing)
-  if (plan.skip) return plan.result
+  if (plan.skip) {
+    if (missing) invalidateAppendCache(file)
+    return plan.result
+  }
 
+  invalidateAppendCache(file)
   const staging = prepareCompactionStaging(file)
   let srcFh = null
   let dstFh = null
@@ -411,6 +480,7 @@ export async function compactAsync(file, options = {}) {
     dstFh = null
     await renameWithRetryAsync(staging, file, options)
     ensurePrivateFile(file)
+    invalidateAppendCache(file)
   } catch (error) {
     if (srcFh !== null) { try { await srcFh.close() } catch { /* ignore */ } }
     if (dstFh !== null) { try { await dstFh.close() } catch { /* ignore */ } }
@@ -443,6 +513,7 @@ export function createCacheWriter(file) {
 
   const ensureOpen = async () => {
     if (fh) return fh
+    invalidateAppendCache(file)
     ensurePrivateDir(path.dirname(file))
     ensurePrivateFile(file)
     const handle = await fs.promises.open(file, 'a+', 0o600)
@@ -494,6 +565,7 @@ export function createCacheWriter(file) {
     }),
     close: () => serialize(async () => {
       await closeHandle()
+      invalidateAppendCache(file)
     }),
   }
 }

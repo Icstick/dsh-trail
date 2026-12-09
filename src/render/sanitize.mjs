@@ -66,10 +66,29 @@ function isBidiControlOrSeparator(code) {
 export const SANITIZE_TIERS = Object.freeze(['transport', 'display', 'archive'])
 
 function resolveSanitizeTier(options, fallback) {
-  const opts = options && typeof options === 'object' ? options : {}
-  if (SANITIZE_TIERS.includes(opts.tier)) return opts.tier
-  if (typeof opts.preserveNewlines === 'boolean') return opts.preserveNewlines ? 'display' : 'transport'
+  if (!options || typeof options !== 'object') return fallback
+  const t = options.tier
+  if (t === 'transport' || t === 'display' || t === 'archive') return t
+  if (typeof options.preserveNewlines === 'boolean') return options.preserveNewlines ? 'display' : 'transport'
   return fallback
+}
+
+/**
+ * Fast-path predicate: true when `str` consists solely of characters that the
+ * state machine passes through verbatim under `tier` (printable ASCII 0x20..0x7e,
+ * plus `\n` for display/archive and `\t` for archive). Any C0/C1, ESC, `\r`,
+ * DEL, or non-ASCII (including Bidi controls) returns false so the full
+ * state machine handles it.
+ */
+function isCleanAsciiForTier(str, tier) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code >= 0x20 && code <= 0x7e) continue
+    if (code === 0x0a && tier !== 'transport') continue
+    if (code === 0x09 && tier === 'archive') continue
+    return false
+  }
+  return true
 }
 
 /**
@@ -96,8 +115,11 @@ export function createControlStripper(options) {
 
   const push = chunk => {
     if (chunk === null || chunk === undefined) return ''
-    const str = String(chunk)
+    const str = typeof chunk === 'string' ? chunk : String(chunk)
     if (str.length === 0) return ''
+    if (state === STATE_TEXT && !dropNextLowSurrogate && isCleanAsciiForTier(str, tier)) {
+      return str
+    }
 
     let startIndex = 0
     if (dropNextLowSurrogate) {
@@ -308,10 +330,13 @@ export function createControlStripper(options) {
 /** One-shot sanitization for terminal text using the same ECMA-48 state machine. */
 export function stripTerminalControls(text, options) {
   if (text === null || text === undefined) return ''
-  const { maxBuffer = 4096 } = options && typeof options === 'object' ? options : {}
+  const str = typeof text === 'string' ? text : String(text)
+  if (str.length === 0) return ''
   const tier = resolveSanitizeTier(options, 'transport')
+  if (isCleanAsciiForTier(str, tier)) return str
+  const maxBuffer = options && typeof options === 'object' ? options.maxBuffer : 4096
   const stripper = createControlStripper({ tier, maxBuffer })
-  const out = stripper.push(text)
+  const out = stripper.push(str)
   stripper.flush()
   return out
 }

@@ -241,3 +241,66 @@ test('clipTailTo preserves SGR and OSC 8 styles, handles CJK/ZWJ, and enforces m
   assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 1, ''), '')
   assert.equal(clipTailTo('\x1b[31m你好\x1b[0m', 2, ''), '\x1b[31m好\x1b[0m')
 })
+
+test('highlightAnsi never splits VS15/VS16/combining/ZWJ sequences and caches query regexes', () => {
+  const opts = { highlight: '\x1b[7m', reset: '\x1b[0m' }
+
+  // Searching for bare U+2699 inside U+2699 U+FE0E keeps the variation selector attached
+  const gearLine = '\x1b[33m\u2699\uFE0E\x1b[0m read_file · src/a.mjs'
+  const hlGear = highlightAnsi(gearLine, '\u2699', opts)
+  assert.equal(stripAnsi(hlGear), stripAnsi(gearLine))
+  assert.equal(visibleWidth(hlGear), visibleWidth(gearLine))
+  assert.equal(/\u2699(?!\uFE0E)/.test(hlGear), false, 'VS15 must stay attached to U+2699: ' + JSON.stringify(hlGear))
+  assert.ok(hlGear.includes('\x1b[7m\u2699\uFE0E\x1b[0m'))
+
+  // Plain-text VS15 symbols (U+2699, U+2696, U+2726, U+2716) and VS16 heart
+  for (const sym of ['\u2699\uFE0E', '\u2696\uFE0E', '\u2726\uFE0E', '\u2716\uFE0E', '\u2764\uFE0F']) {
+    const base = sym[0]
+    const hl = highlightAnsi(`pre ${sym} post`, base, opts)
+    assert.equal(stripAnsi(hl), `pre ${sym} post`)
+    assert.equal(visibleWidth(hl), visibleWidth(`pre ${sym} post`))
+    assert.ok(hl.includes(`\x1b[7m${sym}\x1b[0m`), 'whole selector sequence highlighted: ' + JSON.stringify(hl))
+  }
+
+  // Combining mark and ZWJ emoji are not split mid-grapheme
+  const accent = highlightAnsi('cafe\u0301', 'e', opts)
+  assert.equal(accent, 'caf\x1b[7me\u0301\x1b[0m')
+  const zwj = highlightAnsi('hi 👨‍👩‍👧‍👦 bye', '👨', opts)
+  assert.equal(zwj, 'hi \x1b[7m👨‍👩‍👧‍👦\x1b[0m bye')
+
+  // Repeated calls with same query & explicit RegExp query work identically
+  assert.equal(highlightAnsi('alpha beta', 'BETA', opts), 'alpha \x1b[7mbeta\x1b[0m')
+  assert.equal(highlightAnsi('Beta gamma', 'BETA', opts), '\x1b[7mBeta\x1b[0m gamma')
+  assert.equal(highlightAnsi('foo 123 bar', /\d+/, opts), 'foo \x1b[7m123\x1b[0m bar')
+})
+
+test('visibleWidth ASCII fast path, charWidth CJK branches, wrap array purity, and SGR state convergence', () => {
+  // Printable ASCII fast path vs ANSI-wrapped ASCII vs control/non-ASCII slow path
+  assert.equal(visibleWidth('hello world! ~09'), 16)
+  assert.equal(visibleWidth('\x1b[38;2;1;2;3mhello\x1b[0m'), 5)
+  assert.equal(visibleWidth('a\tb\n'), 9)
+  assert.equal(charWidth(0x4e00), 2)
+  assert.equal(charWidth(0x9fff), 2)
+  assert.equal(charWidth(0xac00), 2)
+  assert.equal(charWidth(0xd7a3), 2)
+  assert.equal(charWidth(0xd7b0), 0)
+  assert.equal(charWidth(0xfe0e), 0)
+  assert.equal(charWidth(0x0301), 0)
+  assert.equal(charWidth(0x00e9), 1)
+
+  // wrap() never attaches non-index properties onto arrays
+  const wrapped = wrap('\x1b[31mhello world\x1b[0m', 5)
+  assert.equal(Object.hasOwn(wrapped, '_pendingTokens'), false)
+  assert.deepEqual(Object.keys(wrapped), wrapped.map((_, idx) => String(idx)))
+
+  // Converging SGR state: 100 foreground overrides without \x1b[0m do not accumulate
+  const manyFg = Array.from({ length: 100 }, (_, i) => `\x1b[38;5;${(i % 200) + 16}m${String.fromCharCode(65 + (i % 26))}`).join('') + '\x1b[0m'
+  const lines = wrap(manyFg, 10)
+  assert.equal(lines.length, 10)
+  assert.ok(lines[1].startsWith('\x1b[38;5;25m'), 'only latest active fg carried over: ' + JSON.stringify(lines[1]))
+  assert.ok(lines[9].startsWith('\x1b[38;5;105m'), 'line 9 carries only 1 active fg: ' + JSON.stringify(lines[9]))
+  assert.equal((lines[9].match(/\x1b\[38;5;/g) || []).length, 11)
+
+  const tailed = clipTailTo(manyFg, 6)
+  assert.ok(tailed.startsWith('…\x1b[38;5;111m'), 'clipTailTo carries only latest fg: ' + JSON.stringify(tailed))
+})

@@ -16,10 +16,14 @@ const QUOTE = /^\s*(>+)\s?(.*)$/
 const HR = /^\s*(?:(-{3,})|(\*{3,})|(_{3,}))\s*$/
 const TABLE_ROW = /^\s*\|.*\|\s*$/
 const TABLE_SEP = /^\s*\|(?:\s*:?-{1,}:?\s*\|)+\s*$/
+const UNSAFE_URL_RE = /[\x00-\x1f\x7f\x80-\x9f\x07\x1b]/
+const INLINE_ESCAPE_RE = /[\\`*_{}[\]()#+\-.!~|]/
+const LEADING_PIPE_RE = /^\|/
+const TRAILING_PIPE_RE = /\|$/
 
 const isSafeHttpUrl = rawUrl => {
   const trimmed = String(rawUrl ?? '').trim()
-  if (!trimmed || /[\x00-\x1f\x7f\x80-\x9f\x07\x1b]/.test(trimmed)) return null
+  if (!trimmed || UNSAFE_URL_RE.test(trimmed)) return null
   if (stripTerminalControls(trimmed, { preserveNewlines: false }) !== trimmed) return null
   try {
     const parsed = new URL(trimmed)
@@ -77,7 +81,7 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
   let out = ''
   let i = 0
   while (i < str.length) {
-    if (str[i] === '\\' && i + 1 < str.length && /[\\`*_{}[\]()#+\-.!~|]/.test(str[i + 1])) {
+    if (str[i] === '\\' && i + 1 < str.length && INLINE_ESCAPE_RE.test(str[i + 1])) {
       out += str[i + 1]
       i += 2
       continue
@@ -183,7 +187,7 @@ function renderInline(text, palette, { osc8 = true, baseColor = '', attrs = {} }
 }
 
 const splitPipeCells = row => {
-  const trimmed = row.trim().replace(/^\|/, '').replace(/\|$/, '')
+  const trimmed = row.trim().replace(LEADING_PIPE_RE, '').replace(TRAILING_PIPE_RE, '')
   const cells = []
   let cur = ''
   for (let i = 0; i < trimmed.length; i += 1) {

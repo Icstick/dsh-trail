@@ -70,6 +70,7 @@ test('resolveExportFormat handles explicit flags, extension auto-detection, and 
 })
 
 test('escapeHtml and formatSessionHtml produce XSS-safe self-contained HTML5 with optional tools', () => {
+  assert.equal(escapeHtml('plain text 123'), 'plain text 123')
   assert.equal(escapeHtml(`<a href="'&'">`), '&lt;a href=&quot;&#39;&amp;&#39;&quot;&gt;')
 
   const html = formatSessionHtml(sampleState(), {

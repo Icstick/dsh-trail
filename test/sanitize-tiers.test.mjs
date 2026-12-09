@@ -83,3 +83,33 @@ test('exported Markdown still redacts control sequences from tool text', () => {
   const md = formatSessionMarkdown(state)
   assert.equal(md.includes(String.fromCharCode(0x1b)), false, 'an escape must not survive into a file')
 })
+
+test('stripTerminalControls ASCII fast path matches createControlStripper state machine across all three tiers', () => {
+  const slowStrip = (input, tier) => {
+    const stripper = createControlStripper({ tier })
+    return stripper.push(input) + stripper.flush()
+  }
+
+  const corpus = [
+    '',
+    'plain printable ASCII 0123456789 !@#$%^&*()_+-=[]{}|;:\'",.<>/?`~',
+    'line1\nline2\nline3',
+    'col1\tcol2\tcol3',
+    'line1\r\nline2\tindented',
+    'esc\x1b[31mred\x1b[0m\t\n',
+    'c1\x9b31m\x9d0;title\x9c\x90dcs\x9c',
+    'bidi\u202e;\u202c\u2066\u2069\u061c\u200e\u200f\u2028\u2029',
+    '中文 🚀 \u2699\uFE0E e\u0301 \t\n',
+  ]
+
+  // Include every single-byte char 0x00..0xff
+  for (let code = 0; code <= 0xff; code += 1) {
+    corpus.push('a' + String.fromCharCode(code) + 'b')
+  }
+
+  for (const tier of SANITIZE_TIERS) {
+    for (const input of corpus) {
+      assert.equal(stripTerminalControls(input, { tier }), slowStrip(input, tier), `mismatch for tier=${tier} input=${JSON.stringify(input)}`)
+    }
+  }
+})

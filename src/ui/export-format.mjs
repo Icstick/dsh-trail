@@ -39,13 +39,22 @@ export function resolveExportFormat({ format = null, path: targetPath = '' } = {
   return 'md'
 }
 
+const HTML_HAS_SPECIAL_RE = /[&<>"']/
+const HTML_ESCAPE_RE = /[&<>"']/g
+const HTML_ESCAPE_MAP = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+const NEWLINE_RE = /\n/g
+
 export function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+  const str = String(value ?? '')
+  if (!HTML_HAS_SPECIAL_RE.test(str)) return str
+  HTML_ESCAPE_RE.lastIndex = 0
+  return str.replace(HTML_ESCAPE_RE, ch => HTML_ESCAPE_MAP[ch])
 }
 
 function renderBodyHtml(text) {
@@ -62,7 +71,7 @@ function renderBodyHtml(text) {
     if (textBuf.length === 0) return
     const chunk = textBuf.join('\n')
     if (chunk.trim()) {
-      parts.push('<div class="prose">' + escapeHtml(chunk).replace(/\n/g, '<br>\n') + '</div>')
+      parts.push('<div class="prose">' + escapeHtml(chunk).replace(NEWLINE_RE, '<br>\n') + '</div>')
     }
     textBuf = []
   }
