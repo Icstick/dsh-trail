@@ -1,6 +1,8 @@
 # dsh-trail 代码库深度分析、架构深化与演进计划（v0.5.5 → v0.6.0）
 
 > 本文档综合 2026-12-06 对 `dsh-trail`（`v0.5.4`）全仓 115 个源码模块、类型声明、构建分发脚本、安装器、CI/Release 工作流与测试套件的深度审计结果，以及经逐项论证定型的 8 项架构深化方案（`1A–8D`）。相关领域词汇见 [CONTEXT.md](../CONTEXT.md)，首批不可逆或易被误改的架构决定见 [docs/adr/](../docs/adr/)。
+>
+> **2026-12-09 进展更新（`v0.5.6` · `dev @ a6c9f33` · `master @ 638b767` · 122 个 `.mjs` 模块）**：Phase 0（`v0.5.5`，`5926828`）、`R4`（`64c9886`）、`R5`、`R7` 三档净化与导出统一（`173c237`/`760888e`/`525536a`/`f0545f8`）、`R8`（`0f3a73a`）、`R9` 全仓文案表收口（`6053d87`）、候选项 1 `dsh-trail/core` 零越层（`a6c9f33`/`638b767`/`7da3074`，`dist/core.mjs` 降至 ~264 KB），以及视觉升级（`ade877e` 弹窗下侧栏变暗、`2ee035d` 10px Quadrant Logo B + 新 Q 版鲸鱼/猫娘立绘与 `maxRows` 高度适配）均已落地；同步新增宽屏侧边栏工作台抽屉、256 色抖动与主题联动 Logo、双语语言包等后续扩展规划。
 
 ---
 
@@ -71,12 +73,12 @@ flowchart TD
 
 | 编号 | 原 [docs/backlog.md](../docs/backlog.md) 状态 | 代码实测结论 |
 |---|---|---|
-| **R3**（`.nsi` 语法未本机验） | 未关闭 | **升级为 `P0-1` 运行期 Bug**：`deploy/windows/dsh-trail.nsi:73-97` 虽能过 `makensis`，但运行时查错注册表键且传错寄存器大小写，导致 Windows 安装器**完全无法写入 PATH** |
-| **R4**（`install.ps1` ubuntu skip） | 未关闭 | **已实际完成**（2026-12-08）：三处 `t.skip` 换成解释器查找，非 Windows 走 `pwsh`，PATH 探测与两条校验和用例在 ubuntu / macos 上真跑；`RegistryValueKind` 随 .NET 运行时各平台可用（Linux pwsh 实测），写回类型那半条一并覆盖。只有两种解释器都缺的机器才 skip，且写明理由 |
-| **R5**（Actions 未锁 SHA） | 文档未划掉 | **已实际完成**（提交 `26e1967` / `086c2c2` 已锁定全部 17 处 Action SHA 并加 `persist-credentials: false`），需同步划掉 |
-| **R7**（净化器单档毁掉 Tab） | 未关闭 | 仍开放：`src/render/sanitize.mjs:158-161` 无条件将 `\t` 转空格，破坏导出与 `/copy` 中的 Makefile/Go/TSV（见候选项 6） |
-| **R8**（`durationMs >= 0` 恒真） | 未关闭 | 仍开放且实际存在 **3 处**：`test/api.test.mjs:654`、`test/e2e/tier1-sdk.test.mjs:198`、`test/e2e/tier2-sdk.test.mjs:157` |
-| **R9**（界面文案散落无 i18n） | 未关闭 | 仍开放，且存在 5 类结构性阻塞（硬编码列宽 `prefixPlainW = 13`、以中文文本作 Map key、`\uXXXX` 字面量、字符串拼接中文前缀等） |
+| **R3**（`.nsi` 语法未本机验） | 已关闭 | **已随 `v0.5.5` 修复（`P0-1`）**：修复 `deploy/windows/dsh-trail.nsi` 子键与寄存器大小写问题 |
+| **R4**（`install.ps1` ubuntu skip） | 已关闭 | **已实际完成**（2026-12-08，`64c9886`）：三处 `t.skip` 换成解释器查找，非 Windows 走 `pwsh`，PATH 探测与两条校验和用例在 ubuntu / macos 上真跑；`RegistryValueKind` 随 .NET 运行时各平台可用（Linux pwsh 实测），写回类型那半条一并覆盖。只有两种解释器都缺的机器才 skip，且写明理由 |
+| **R5**（Actions 未锁 SHA） | 已关闭 | **已实际完成**（提交 `26e1967` / `086c2c2` 已锁定全部 17 处 Action SHA 并加 `persist-credentials: false`） |
+| **R7**（净化器单档毁掉 Tab） | 已关闭 | **已完成**（`173c237` / `760888e` / `525536a` / `f0545f8`）：落地 `transport` / `display` / `archive` 三档净化、统一 `src/render/fence.mjs` 与 `rawTextOf`，并删除 `src/ui/sanitize.mjs` |
+| **R8**（`durationMs >= 0` 恒真） | 已关闭 | **已完成**（`0f3a73a`）：已收紧原 3 处 `durationMs >= 0` 恒真断言 |
+| **R9**（界面文案散落无 i18n） | 第一阶段完成 | **全仓 `LABELS` 文案收口已完成**（`6053d87`，覆盖 40+ 模块），`background.mjs:paintCollapsed` 已参数化；剩余 2 处结构耦合（`render-process-group.mjs:68` `prefixPlainW = 13`、`sidepanel.mjs:23-29` `SECTION_ICONS` 中文键）与双语包切换归入 Phase 3 §5.3 |
 | **文档漂移** | — | [docs/state.md](../docs/state.md) 停留在 `v0.5.0`、仍写「文件/git 面板未做」「101 文件 / 1021 用例」「5 文件白名单」；[docs/backlog.md](../docs/backlog.md) 仍标 D4/Phase 6 待做；[spike/README.md](../spike/README.md) 列出 5 个不存在的脚本并漏掉 7 个实际脚本 |
 
 ---
@@ -114,6 +116,8 @@ flowchart TD
 ---
 
 ## 三、Phase 0（`v0.5.5`）：P0/P1 实锤缺陷止血、类型门禁与文档对齐
+
+> 状态：✅ 已随 `v0.5.5`（`5926828`）完成合入与发版，当前版本 `v0.5.6`。
 
 本阶段目标：**只修已验证缺陷、类型断口与文档漂移，不做大范围结构重组**，使桌面安装包、SDK 类型、MCP、守护与核心体验立即处于可靠基线。
 
@@ -156,7 +160,7 @@ flowchart TD
 
 ### 4.1 Phase 1：无头核心、回合状态机、净化导出、守护与 MCP（波次一）
 
-#### 1.1 候选项 1：收紧 `dsh-trail/core` 的无头接缝（ADR-0002）
+#### 1.1 候选项 1：收紧 `dsh-trail/core` 的无头接缝（ADR-0002） `[✅ 已完成 · a6c9f33]`
 - **目标模块与接缝**：`src/core/client.mjs`、`src/api.mjs`、`src/connect/attach.mjs`、`src/connect/probe.mjs`、`src/config.mjs`、`src/session/pending.mjs`、`src/ui/workspaces.mjs`、`src/ui/session-index.mjs`、`src/ui/export-md.mjs`、`src/ui/background.mjs`、`src/ui/theme.mjs`、`src/mcp/server.mjs`、`scripts/build-bundle.mjs`。
 - **改动落点**：
   1. **Host 配置与探测分离**：将 `probeHost` 移回 `connect/probe.mjs`；将 `resolveHost` / `cookiePathFor` / `hostKey` 拆到无依赖的 `src/connect/host-config.mjs`（`config.mjs` 原样重导出保兼容），使 `attach.mjs` 不再引入 `smol-toml`、`theme.mjs`、`art-pack.mjs`、`detail.mjs`、`keymap.mjs`。
@@ -165,6 +169,7 @@ flowchart TD
   4. **纯导出与谓词剥离**：`isApproval` / `isQuestion` 移出带 `render/*` 的 `pending.mjs` 放入纯协议谓词模块（`pending.mjs` 重导出）；将 `classifyInboxOrUserEvent` 与 `formatSessionMarkdown` / `extractSessionExportData` 从 `src/ui/` 迁入 `src/session/`，保持 `client.exportMarkdown()` 留在 `dsh-trail/core`。
   5. **MCP 与 Bundle**：`src/mcp/server.mjs` 改为从 `../core/client.mjs` 导入；`scripts/build-bundle.mjs` 屏蔽未用的 `ws/lib/websocket-server.js`；`test/core-entry.test.mjs` 升级为解析 esbuild metafile 的**传递闭包守卫**（断言 `src/ui/*`、`src/daemon/*`、`smol-toml` 计数为 `0`）。
 - **收益**：`dist/core.mjs` 彻底剥离 ~36 KB `ui`/`daemon` + `smol-toml` + ~14.6 KB `ws` 服务端代码；**Locality** 提升，UI 改动永不污染核心库；**测试面**在核心接缝上形成自动化静态防线。
+- **实际落地映射（`60c716b` / `d662f6a` / `7da3074` / `638b767` / `a6c9f33`）**：已实际拆出 `src/paths.mjs`、`src/connect/host.mjs`、`src/cache.mjs`、`src/replay.mjs`、`src/private-fs.mjs` 及 `src/session/{classify,session-index,workspaces}.mjs`，`test/core-entry.test.mjs` 越层上限已锁死为 `0`，`dist/core.mjs` 从 `276 KB` 降至 `264 KB`（`1206/1206` 通过）。
 
 #### 1.2 候选项 2：深模块 `TurnTracker` 与 `$events` 自洽模块
 - **目标模块与接缝**：`src/core/client.mjs`、`src/session/turn-tracker.mjs`（新）、`src/session/prompt.mjs`、`src/session/turn-events.mjs`、`src/session/turn-recorder.mjs`、`src/session/frames.mjs`、`src/event-stream.mjs`。
@@ -174,19 +179,20 @@ flowchart TD
   3. **`$events` 封装深化**：`event-stream.mjs` 彻底隐藏 `pending` Map 与 `listeners` Set（改为 `listPending()` / `subscribe()` / `clearPendingFor(id)` 方法），精简 10 回调袋，断线立即清理关联旧 `clientId` 的过期 **PendingRequest**，并在**仅当存在活跃订阅者时**按退避自动重连（无订阅者时不挂后台循环）。
 - **收益**：**Locality** 把回合语义与并发竞态收于一处；**Leverage** 为 SDK/MCP/CLI 提供同一确定性引擎；**测试面**直接喂帧单测全部复杂场景，不再依赖 mock WebSocket。
 
-#### 1.3 候选项 6：三档 **SanitizeTier**（R7）与统一导出提取（ADR-0004）
+#### 1.3 候选项 6：三档 **SanitizeTier**（R7）与统一导出提取（ADR-0004） `[✅ 核心已完成 · 173c237 / 760888e / 525536a]`
 - **目标模块与接缝**：`src/render/sanitize.mjs`、`src/ui/sanitize.mjs`（删）、`src/render/text.mjs`、`src/session/export-md.mjs`（自 `ui/` 迁来）、`src/ui/export-format.mjs`、`src/ui/background.mjs`、`src/ui/markdown.mjs`、`src/ui/cmd-view.mjs`。
 - **改动落点**：
   1. 在 `sanitize.mjs` 显式建立 `tier: 'transport' | 'display' | 'archive'`（兼容旧 `preserveNewlines` 过渡参数）：`transport` 折叠空白为单行；`display` 保留 `\n` 并把 `\t` 展成两空格；`archive` **保留 `\t` 与 `\n`**，三档均剥离 ECMA-48、危险 C0/C1 与 Unicode Bidi。加入干净 ASCII 快速通道（跳过 7 闭包状态机分配）。
   2. 将导出（MD/HTML/JSON）、`/copy`（含 `/copy code`）与 `dsh-trail copy` 全量切至 `archive`；清除内部 2–3 次重复净化（`export-md`、`render-events`、`render-tools`、`render-process-group`、`diff`）；删除死文件 `src/ui/sanitize.mjs`（迁移 `test/typography.test.mjs`）。
   3. 统一 `titleOf`、`rawTextOf`（消除 4 份 `agent/inbox/spliced` 提取）与 `markdown.mjs`/`export-format.mjs` 共用围栏代码块扫描。
 - **收益**：彻底解决 R7（Makefile/Go/TSV 导出与复制不再毁缩进），大幅削减热点字符串扫描分配，三档行为各有独立测试锚点。
+- **当前状态**：三档 `SanitizeTier` 落地（`173c237`）、统一 `src/render/fence.mjs`（`760888e`）、`rawTextOf` 收口（`525536a`）、`/copy code` Tab 端到端测试（`f0545f8`）与 `src/ui/sanitize.mjs` 删除均已完成；仅剩可选的 `sanitize.mjs` 干净 ASCII 快速通道与重复净化热点清理可并入 Phase 3 性能波次。
 
 #### 1.4 候选项 8：守护基础设施拆分、MCP 工具深化与诊断/入口瘦身
-- **目标模块与接缝**：`src/daemon/service.mjs` → `src/fs-private.mjs` + `src/daemon/{lock,ipc,pid}.mjs`；`src/daemon/cache.mjs`；`src/mcp/{tools,confirm,server,transport}.mjs`；`src/cli/doctor.mjs`；`src/main.mjs` → `src/cli/{serve-cmd,mcp-cmd}.mjs`。
+- **目标模块与接缝**：`src/daemon/service.mjs` → `src/private-fs.mjs`（已落地）+ `src/daemon/{lock,ipc,pid}.mjs`；`src/cache.mjs`（自 `daemon/cache.mjs` 迁出）；`src/mcp/{tools,confirm,server,transport}.mjs`；`src/cli/doctor.mjs`；`src/main.mjs` → `src/cli/{serve-cmd,mcp-cmd}.mjs`。
 - **改动落点**：
-  1. **守护与权限底层**：将 `ensurePrivateDir` / `ensurePrivateFile` 提至 `src/fs-private.mjs`（`config.mjs` 同步复用不再自写）；`daemon/service.mjs` 拆为 `lock.mjs`（含非破坏性只读 `isServeLockHeld`）、`ipc.mjs`（Named Pipe / UDS + post-listen error 处理）、`pid.mjs`（`service.mjs` 若仍保留对外则只作内部/导出装配）；合并 `daemon/cache.mjs` 同步/异步行扫描器与压缩核心并补齐 Windows 重命名重试。
-  2. **MCP 工具与自愈**：`mcp/tools.mjs` 引入 Schema 驱动的通用校验器（仅留 `create_session` 互斥字段与 `answer_pending` `oneOf` 钩子）；合并 `confirm.mjs` 写工具表与摘要模板进单一 `TOOL_SPECS`（同时补全 MCP `annotations`: `readOnlyHint`/`destructiveHint`）；移除 `transport.mjs:205` 硬编码的 `ERR_ELICITATION_TIMEOUT`；`mcp/server.mjs` 在连接或 RPC 报传输断线时复位连接状态支持自动重连。
+  1. **守护与权限底层**：`ensurePrivateDir` / `ensurePrivateFile` 已在 `a6c9f33` 迁至 `src/private-fs.mjs`、帧缓存格式已迁至顶层 `src/cache.mjs`（`config.mjs` 与 `daemon/*` 复用）；后续只需拆 `daemon/service.mjs` 为 `lock.mjs`（含非破坏性只读 `isServeLockHeld`）、`ipc.mjs`（Named Pipe / UDS + post-listen error 处理）、`pid.mjs`，并合并 `src/cache.mjs` 同步/异步行扫描器与压缩核心及补齐 Windows 重命名重试。
+  2. **MCP 工具与自愈**：`mcp/tools.mjs` 引入 Schema 驱动的通用校验器（仅留 `create_session` 互斥字段与 `answer_pending` `oneOf` 钩子）；合并 `confirm.mjs` 写工具表与摘要模板进单一 `TOOL_SPECS`（同时补全 MCP `annotations`: `readOnlyHint`/`destructiveHint`）；移除 `transport.mjs:205` 硬编码的 `ERR_ELICITATION_TIMEOUT`；`mcp/server.mjs` 在连接或 RPC 报传输断线时复位连接状态支持自动重连；建立在 `TOOL_SPECS` 之上后可按需扩展只读工具（见 §5.5）。
   3. **`doctor.mjs` 与 `main.mjs`**：将 `runDoctor` 拆为 5 个纯/可注入域模块（`runtime` / `config-daemon` / `auth` / `tools` / `hosts`），复用 `config.mjs` `DEFAULT_CONFIG`、`connect/credentials.mjs` 导出的 `mintCookieFromSecret` 与 `connect/probe.mjs`；将 `runServe` 与 `runMcp` 迁出 `main.mjs`，集中 `init`/`where` 与连接配置构建。
 - **收益**：新增 MCP 工具只声明一处即可同步 Schema/权限/审批摘要/注解；`doctor` 消除与 `config` 漂移并支持按域单测。
 
@@ -239,13 +245,12 @@ flowchart TD
 - [src/connect/probe.mjs](../src/connect/probe.mjs#L27-L76)：`listenerPorts` 改异步 `execFile` + 超时与足够 `maxBuffer`，消除 Windows 启动/`reprobe()` 时 `tasklist` 阻塞事件循环 300–800ms。
 - [src/daemon/cache.mjs](../src/daemon/cache.mjs#L251-L263)：`appendFrame` 缓存目录/文件权限确认态与流位置，减少每帧 6–8 次同步 syscall。
 
-### 5.3 i18n 结构前置解耦（Backlog R9 第一阶段）
-- 先消除阻止外部化文案的 5 项结构耦合（不急于立刻翻英文，但让后续加语言包变成纯数据工作）：
-  1. `render-process-group.mjs:40` 硬编码 `prefixPlainW = 13` 改用 `visibleWidth(...)` 动态计算；
-  2. `sidepanel.mjs:24-30` `SECTION_ICONS` 改用英文语义键（`'context'` / `'model'` / `'session'` / `'progress'`）而非中文标题文本；
-  3. `background.mjs:193-207` `paintCollapsed` 直接按分段渲染，不再反解析格式化后的中文前缀字符串；
-  4. 清理 `screen-layout.mjs` / `screen-composer.mjs` / `view.mjs` 中的 `\uXXXX` 转义中文与 `'已' + rawEnglish` 拼接，统一收进文案常量表；
-  5. 统一混杂中英文片段（`lines`/`行`、`finished`/`完成`、`+N more`/`行未显示`）。
+### 5.3 i18n 剩余结构解耦与双语语言包（Backlog R9 续篇）
+- `6053d87` 已完成全仓 40+ 模块的 `LABELS` 文案表收口，且 `background.mjs:paintCollapsed` 已完成参数化；在此基础上清理剩余结构耦合，并正式提供中/英语言包切换：
+  1. [src/ui/render-process-group.mjs](../src/ui/render-process-group.mjs#L68) 硬编码 `prefixPlainW = 13` 改用 `visibleWidth(...)` 动态计算；
+  2. [src/ui/sidepanel.mjs](../src/ui/sidepanel.mjs#L23-L29) `SECTION_ICONS` 改用英文语义键（`'context'` / `'model'` / `'session'` / `'progress'` / `'mascot'`）而非中文标题文本；
+  3. 统一残余中英混排单位片段（如 `lines`/`行`、`finished`/`完成`、`+N more`/`行未显示`）；
+  4. 新增语言包切换机制（`/lang` 命令或 `config.toml` 配置项，内置 `zh-CN` / `en` 两套完整文案包）。
 
 ### 5.4 工程质量、CI 门禁与测试补强
 - **TypeScript 真实编译门禁**：在 `package.json` / CI 中接入 `tsc --noEmit`，同时校验 `types/index.d.ts`、`types/core.d.ts` 与最小消费者示例。
@@ -254,6 +259,14 @@ flowchart TD
   - 为当前零直测的 19 个核心子模块补齐单测（重点：`TurnTracker`、`AppearanceStore`、`PaneManager`、`panel-base`、`FoldState`、`session-metrics`、`daemon/control`、`cli/args`、`doctor` 5 域、`mcp/tools` Schema 校验与定时器释放）；
   - 修复 `test/prod-dist.test.mjs` 仅查 `.nsi` 文本与漏测 `dist/core.mjs` / `import 'dsh-trail/core'` 的盲区；为 R4 补齐非 Windows 下安装脚本纯函数用例；
   - `npm run check` 扩展为检查全仓 `src/**/*.mjs`；将 `harness.self.test.mjs` 与 `tier3-*`/`tier4-*` 纳入 CI；在 `.github/workflows/release.yml` 评估补齐 `win32-arm64` 安装器产物。
+
+### 5.5 体验、视觉与生态扩展（2026-12-09 新增规划）
+1. **宽屏侧边栏工作台抽屉化（Sidepanel Drawer / Tabs）**：在 `>=120` 列宽屏将 [src/ui/sidepanel.mjs](../src/ui/sidepanel.mjs) 升级为可切换 Tab 的工作台抽屉（`进展/看板娘` · `Files` · `Git`），复用 Phase 2.2 落地的 **Pane** / `panel-base` 接缝，在会话内无需切出全屏或手动 `/split` 即可侧览目录与 Git diff（前置依赖：`refactor/pane-seam-and-panels`）。
+2. **像素画与 Logo 视觉精修（延续 `2ee035d`）**：
+   - 在 [src/ui/ascii-art.mjs](../src/ui/ascii-art.mjs)（与 `2.3` `src/ui/ansi.mjs` 协同）为 `ansi256` 降级路径补齐有序 Bayer 抖动与感知均匀色差（如 OKLab），缓解 256 色 SSH 终端上的立绘与渐变色带（依 [ADR-0005](../docs/adr/0005-preserve-hand-tuned-ansi256-tables.md) 保持 `theme.mjs`/`art-pack.mjs` 手写表不动）；
+   - Logo B 渐变色随 `theme` / `artPack` 自适应联动（`engineering` 冷青/钢蓝、`atelier` 鲸蓝→星紫粉、`paper-light` 浅色主题自动切深色字阶防发白）。
+3. **MCP 只读生态工具按需扩展**：在 `8B` 完成 `TOOL_SPECS` 单一元数据、MCP `annotations`（`readOnlyHint` / `destructiveHint`）与断线自动重连后，按需新增只读工作区文件/Git 变更摘要、队列查询等 MCP 工具。
+4. **克制边界重申**：继续不纳入依赖 Host 未开放 RPC 的 `D5`（服务端全文搜索）与 `D6`（删除会话），也不突破 [ADR-0001](../docs/adr/0001-zero-runtime-dependency-row-renderer.md) 与 [docs/backlog.md](../docs/backlog.md) §F 红线（不换 Ink/Ratatui 等重框架、不上 Kitty/Sixel 原生图片协议、`/files` 与 `/git` 维持只读边界）。
 
 ---
 
@@ -276,10 +289,13 @@ flowchart LR
   P2B["refactor/pane-seam-and-panels\n(候选项 4: Pane 接缝 + 共用面板 + /git 对齐)"]
   P2C["refactor/view-fold-metrics-ansi\n(候选项 5: FoldState + 指标 + ansi.mjs)"]
   P2D["refactor/shared-input-cards-lists\n(候选项 7: 编辑/分帧 + card + list-layer /)"]
+  P2E["feat/sidepanel-workbench-drawer\n(侧边栏 Tab 抽屉: 看板娘/Files/Git)"]
+  P2F["feat/pixel-art-dither-and-logo-theme\n(256 色 Bayer+OKLab 抖动 + 主题联动 Logo B)"]
 
   P3A["feat/ws-mux-and-abort-flow\n(v0.6: 单连接 remote.mux + AbortSignal)"]
   P3B["perf/hotpaths-and-async-probe\n(v0.6: syntax/y + width + 异步 probe)"]
-  P3C["refactor/i18n-prep-and-ci-gates\n(v0.6: R9 清单解耦 + 全仓测试/CI 补强)"]
+  P3C["refactor/i18n-prep-and-ci-gates\n(v0.6: R9 剩余解耦 + 全仓测试/CI 补强)"]
+  P3D["feat/i18n-locale-pack\n(R9 续篇: 双语语言包 zh-CN/en)"]
 
   P0A --> P0B --> P0C
   P0C --> P1A --> P1B
@@ -288,32 +304,36 @@ flowchart LR
   P1C --> P2C
   P1B --> P2A
   P2A --> P2B --> P2D
-  P2A --> P2C
+  P2B --> P2E
+  P2A --> P2C --> P2F
   P1D --> P3A
   P2C --> P3B
   P2D --> P3C
   P3A --> P3C
-  P3B --> P3C
+  P3B --> P3C --> P3D
 ```
 
 ### 短分支里程碑清单
 
-| 阶段 / 版本 | 建议短分支 | 核心交付物 | 合入退出门禁 |
-|---|---|---|---|
-| **Phase 0 (`v0.5.5`)** | `fix/p0-installer-types-mcp` | `P0-1`（NSIS）、`P0-2`（`types/core.d.ts` + `tsc`）、`P0-3`（`export_markdown` 15s 泄漏） | `npm test`（`mcp-server` < 2s）+ `tsc --noEmit` + `workflow_dispatch` NSIS |
-| **Phase 0 (`v0.5.5`)** | `fix/p0-connect-daemon-core` | `P0-4`（`serve --detach` SSH）、`P0-5`（`relay` 错误分级）、`P0-6`（去 `process.exit`）、`P0-7`（首轮与竞态）、`P0-8`（git symlink） | 全套单测 + 新增回归锚点全绿 |
-| **Phase 0 (`v0.5.5`)** | `fix/p1-tui-export-docs` | `P1-1`–`P1-12` + 死导入清理 + R8 3 处断言 + `state`/`backlog`/`spike` 文档对齐 | `npm test` + `NO_COLOR=1 npm test` + E2E `tier1`–`tier4` + 发 `v0.5.5` |
-| **Phase 1 (深化 I)** | `refactor/core-headless-seam` | 候选项 1：`core` 零 `ui`/`daemon`/`smol-toml`，回放注入，`attach` 状态结构化，`ws` 服务端裁剪 | `dist/core.mjs` 传递闭包零 UI/daemon + `tsc` + `prod-dist` |
-| **Phase 1 (深化 I)** | `refactor/turn-tracker-and-events` | 候选项 2：`TurnTracker` 深模块吸收 3 浅模块 + `$events` 封装与活跃重连 | `TurnTracker` 纯喂帧全场景单测 + E2E SDK 全绿 |
-| **Phase 1 (深化 I)** | `refactor/sanitize-tiers-and-export` | 候选项 6：三档 **SanitizeTier**（R7）+ ASCII 快路 + 导出统一 + 删 `ui/sanitize.mjs` | 三档对抗测试 + Makefile Tab 导出/复制测试 |
-| **Phase 1 (深化 I)** | `refactor/daemon-mcp-doctor` | 候选项 8：`service` 拆 4 模块 + `cache` 去重与 Win 重试 + MCP Schema 校验/注解/重连 + `doctor`/`main` 拆分 | `service`/`cache`/`mcp`/`doctor` 单测 + `tier1/2-mcp` E2E |
-| **Phase 2 (深化 II)** | `refactor/appearance-and-pane-manager` | 候选项 3：共享 **AppearanceStore** + 独占 **PaneManager** + 去 40 字段兼容壳 | `session-*`/`home`/`commands` + `tier1/2-appearance` E2E |
-| **Phase 2 (深化 II)** | `refactor/pane-seam-and-panels` | 候选项 4：统一 **Pane** 接缝 + `panel-base` + 删 `file-pane`/`git-pane` + `/git` `i` 与 `/` | **Pane** 三适配器契约测试 + `tier2-panels` E2E |
-| **Phase 2 (深化 II)** | `refactor/view-fold-metrics-ansi` | 候选项 5：**FoldState**（去 5 `WeakMap`）+ `session-metrics` 记忆化/异步 git + `ansi.mjs` + 缓存前置 | `golden-frames` 逐字节对比 + `view`/`status-bar`/`sidepanel` 全绿 |
-| **Phase 2 (深化 II)** | `refactor/shared-input-cards-lists` | 候选项 7：共享编辑/分帧 + 删 `home-menu` + 复用 `card.mjs` + `list-layer` `/` 过滤 | `bottom`/`home`/`list-layer`/`picker` + `tier1/2-tui` E2E |
-| **Phase 3 (`v0.6.0`)** | `feat/ws-mux-and-abort-flow` | 单连接 `/api/remote.mux` 多路复用 + 端到端 `AbortSignal` 传播 | `stream`/`rpc`/`attach`/live 测试 + 断流/背压压测 |
-| **Phase 3 (`v0.6.0`)** | `perf/hotpaths-and-async-probe` | `syntax /y` + `width` 快路 + 异步 `probe` + `ascii-sprites` 惰性 + `cache` 减 syscall | `npm run test:pressure` + 基准对比验证 |
-| **Phase 3 (`v0.6.0`)** | `refactor/i18n-prep-and-ci-gates` | R9 结构解耦与清单化 + 慢 runner 去脆化 + 补齐直测盲区 + CI `tier3/4` & `harness.self` | 全平台 CI 绿 + 发 `v0.6.0` |
+| 阶段 / 版本 | 建议短分支 | 状态 | 核心交付物 | 合入退出门禁 |
+|---|---|---|---|---|
+| **Phase 0 (`v0.5.5`)** | `fix/p0-installer-types-mcp` | ✅ 已完成 (`v0.5.5`) | `P0-1`（NSIS）、`P0-2`（`types/core.d.ts` + `tsc`）、`P0-3`（`export_markdown` 15s 泄漏） | `npm test`（`mcp-server` < 2s）+ `tsc --noEmit` + `workflow_dispatch` NSIS |
+| **Phase 0 (`v0.5.5`)** | `fix/p0-connect-daemon-core` | ✅ 已完成 (`v0.5.5`) | `P0-4`（`serve --detach` SSH）、`P0-5`（`relay` 错误分级）、`P0-6`（去 `process.exit`）、`P0-7`（首轮与竞态）、`P0-8`（git symlink） | 全套单测 + 新增回归锚点全绿 |
+| **Phase 0 (`v0.5.5`)** | `fix/p1-tui-export-docs` | ✅ 已完成 (`5926828`) | `P1-1`–`P1-12` + 死导入清理 + R8 3 处断言 + `state`/`backlog`/`spike` 文档对齐 | `npm test` + `NO_COLOR=1 npm test` + E2E `tier1`–`tier4` + 发 `v0.5.5` |
+| **Phase 1 (深化 I)** | `refactor/core-headless-seam` | ✅ 已完成 (`a6c9f33`) | 候选项 1：`core` 零 `ui`/`daemon`/`smol-toml`，回放注入，`attach` 状态结构化，`ws` 服务端裁剪 | `dist/core.mjs` 传递闭包零 UI/daemon + `tsc` + `prod-dist` |
+| **Phase 1 (深化 I)** | `refactor/turn-tracker-and-events` | ⏳ 待实施 | 候选项 2：`TurnTracker` 深模块吸收 3 浅模块 + `$events` 封装与活跃重连 | `TurnTracker` 纯喂帧全场景单测 + E2E SDK 全绿 |
+| **Phase 1 (深化 I)** | `refactor/sanitize-tiers-and-export` | ✅ 核心已完成 (`173c237`) | 候选项 6：三档 **SanitizeTier**（R7）+ ASCII 快路 + 导出统一 + 删 `ui/sanitize.mjs` | 三档对抗测试 + Makefile Tab 导出/复制测试 |
+| **Phase 1 (深化 I)** | `refactor/daemon-mcp-doctor` | ⏳ 待实施 | 候选项 8：`service` 拆 4 模块 + `cache` 去重与 Win 重试 + MCP Schema 校验/注解/重连 + `doctor`/`main` 拆分 | `service`/`cache`/`mcp`/`doctor` 单测 + `tier1/2-mcp` E2E |
+| **Phase 2 (深化 II)** | `refactor/appearance-and-pane-manager` | ⏳ 待实施 | 候选项 3：共享 **AppearanceStore** + 独占 **PaneManager** + 去 40 字段兼容壳 | `session-*`/`home`/`commands` + `tier1/2-appearance` E2E |
+| **Phase 2 (深化 II)** | `refactor/pane-seam-and-panels` | ⏳ 待实施 | 候选项 4：统一 **Pane** 接缝 + `panel-base` + 删 `file-pane`/`git-pane` + `/git` `i` 与 `/` | **Pane** 三适配器契约测试 + `tier2-panels` E2E |
+| **Phase 2 (深化 II)** | `refactor/view-fold-metrics-ansi` | ⏳ 待实施 | 候选项 5：**FoldState**（去 5 `WeakMap`）+ `session-metrics` 记忆化/异步 git + `ansi.mjs` + 缓存前置 | `golden-frames` 逐字节对比 + `view`/`status-bar`/`sidepanel` 全绿 |
+| **Phase 2 (深化 II)** | `refactor/shared-input-cards-lists` | ⏳ 待实施 | 候选项 7：共享编辑/分帧 + 删 `home-menu` + 复用 `card.mjs` + `list-layer` `/` 过滤 | `bottom`/`home`/`list-layer`/`picker` + `tier1/2-tui` E2E |
+| **Phase 2 (体验扩展)** | `feat/sidepanel-workbench-drawer` | 🆕 新增规划 | 宽屏 `sidepanel` Tab 抽屉化（`进展/看板娘` · `Files` · `Git`），复用 **Pane** / `panel-base` | `sidepanel` / `session-screen` 单测 + `tier1/2-tui` 断点/切 Tab E2E |
+| **Phase 2 (视觉精修)** | `feat/pixel-art-dither-and-logo-theme` | 🆕 新增规划 | `ascii-art.mjs` 256 色 Bayer 有序抖动 + OKLab 感知色差，Logo B 随 `theme`/`artPack` 自适应联动 | `ascii-art` / `theme` 单测 + `tier1/2-artpack` E2E（含 `NO_COLOR`/`ansi256`） |
+| **Phase 3 (`v0.6.0`)** | `feat/ws-mux-and-abort-flow` | ⏳ 待实施 | 单连接 `/api/remote.mux` 多路复用 + 端到端 `AbortSignal` 传播 | `stream`/`rpc`/`attach`/live 测试 + 断流/背压压测 |
+| **Phase 3 (`v0.6.0`)** | `perf/hotpaths-and-async-probe` | ⏳ 待实施 | `syntax /y` + `width` 快路 + 异步 `probe` + `ascii-sprites` 惰性 + `cache` 减 syscall | `npm run test:pressure` + 基准对比验证 |
+| **Phase 3 (`v0.6.0`)** | `refactor/i18n-prep-and-ci-gates` | ⏳ 待实施 | R9 剩余结构解耦 + 慢 runner 去脆化 + 补齐直测盲区 + CI `tier3/4` & `harness.self` | 全平台 CI 绿 + 发 `v0.6.0` |
+| **Phase 3 (双语扩展)** | `feat/i18n-locale-pack` | 🆕 新增规划 | 基于 `LABELS` 表与解耦后的结构支持 `/lang` 与 `config.toml` 双语切换（`zh-CN` / `en`） | 全量英文文案单测 + `golden-frames` / `tier1-tui` 双语回归 |
 
 ---
 
