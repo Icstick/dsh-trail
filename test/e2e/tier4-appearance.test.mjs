@@ -195,7 +195,10 @@ test('A1: Default Launch (C+2), streaming tool chain, inline diff, auto-collapse
     }],
   })
 
-  const boot = await tui.waitForScreenFrame(f => f.plainRows.join('\n').includes('42%'))
+  const boot = await tui.waitForScreenFrame(f => {
+    const joined = f.plainRows.join('\n')
+    return joined.includes('42%') && joined.includes('git:feat/bottom-status')
+  })
   assertFrameBounds(boot.rows.join('\r\n'), 120, 35, 'A1-boot')
   const bootChrome = assertNoLegacyBottomStatus(boot.plainRows, 'C')
   assert.equal(bootChrome.topBarRows.length, 1)

@@ -79,7 +79,7 @@ flowchart TD
 | **R7**（净化器单档毁掉 Tab） | 已关闭 | **已完成**（`173c237` / `760888e` / `525536a` / `f0545f8`）：落地 `transport` / `display` / `archive` 三档净化、统一 `src/render/fence.mjs` 与 `rawTextOf`，并删除 `src/ui/sanitize.mjs` |
 | **R8**（`durationMs >= 0` 恒真） | 已关闭 | **已完成**（`0f3a73a`）：已收紧原 3 处 `durationMs >= 0` 恒真断言 |
 | **R9**（界面文案散落无 i18n） | 第一阶段完成 | **全仓 `LABELS` 文案收口已完成**（`6053d87`，覆盖 40+ 模块），`background.mjs:paintCollapsed` 已参数化；剩余 2 处结构耦合（`render-process-group.mjs:68` `prefixPlainW = 13`、`sidepanel.mjs:23-29` `SECTION_ICONS` 中文键）与双语包切换归入 Phase 3 §5.3 |
-| **文档漂移** | — | [docs/state.md](../docs/state.md) 停留在 `v0.5.0`、仍写「文件/git 面板未做」「101 文件 / 1021 用例」「5 文件白名单」；[docs/backlog.md](../docs/backlog.md) 仍标 D4/Phase 6 待做；[spike/README.md](../spike/README.md) 列出 5 个不存在的脚本并漏掉 7 个实际脚本 |
+| **文档漂移** | — | ✅ **已随第 5 波收口同步**：[docs/state.md](../docs/state.md)、[docs/backlog.md](../docs/backlog.md)、[spike/README.md](../spike/README.md) 与本里程碑表已按 2026-12-09 `dev` 真实架构与脚本状态对齐 |
 
 ---
 
@@ -321,19 +321,19 @@ flowchart LR
 | **Phase 0 (`v0.5.5`)** | `fix/p0-connect-daemon-core` | ✅ 已完成 (`v0.5.5`) | `P0-4`（`serve --detach` SSH）、`P0-5`（`relay` 错误分级）、`P0-6`（去 `process.exit`）、`P0-7`（首轮与竞态）、`P0-8`（git symlink） | 全套单测 + 新增回归锚点全绿 |
 | **Phase 0 (`v0.5.5`)** | `fix/p1-tui-export-docs` | ✅ 已完成 (`5926828`) | `P1-1`–`P1-12` + 死导入清理 + R8 3 处断言 + `state`/`backlog`/`spike` 文档对齐 | `npm test` + `NO_COLOR=1 npm test` + E2E `tier1`–`tier4` + 发 `v0.5.5` |
 | **Phase 1 (深化 I)** | `refactor/core-headless-seam` | ✅ 已完成 (`a6c9f33`) | 候选项 1：`core` 零 `ui`/`daemon`/`smol-toml`，回放注入，`attach` 状态结构化，`ws` 服务端裁剪 | `dist/core.mjs` 传递闭包零 UI/daemon + `tsc` + `prod-dist` |
-| **Phase 1 (深化 I)** | `refactor/turn-tracker-and-events` | ⏳ 待实施 | 候选项 2：`TurnTracker` 深模块吸收 3 浅模块 + `$events` 封装与活跃重连 | `TurnTracker` 纯喂帧全场景单测 + E2E SDK 全绿 |
-| **Phase 1 (深化 I)** | `refactor/sanitize-tiers-and-export` | ✅ 核心已完成 (`173c237`) | 候选项 6：三档 **SanitizeTier**（R7）+ ASCII 快路 + 导出统一 + 删 `ui/sanitize.mjs` | 三档对抗测试 + Makefile Tab 导出/复制测试 |
-| **Phase 1 (深化 I)** | `refactor/daemon-mcp-doctor` | ⏳ 待实施 | 候选项 8：`service` 拆 4 模块 + `cache` 去重与 Win 重试 + MCP Schema 校验/注解/重连 + `doctor`/`main` 拆分 | `service`/`cache`/`mcp`/`doctor` 单测 + `tier1/2-mcp` E2E |
-| **Phase 2 (深化 II)** | `refactor/appearance-and-pane-manager` | ⏳ 待实施 | 候选项 3：共享 **AppearanceStore** + 独占 **PaneManager** + 去 40 字段兼容壳 | `session-*`/`home`/`commands` + `tier1/2-appearance` E2E |
-| **Phase 2 (深化 II)** | `refactor/pane-seam-and-panels` | ⏳ 待实施 | 候选项 4：统一 **Pane** 接缝 + `panel-base` + 删 `file-pane`/`git-pane` + `/git` `i` 与 `/` | **Pane** 三适配器契约测试 + `tier2-panels` E2E |
-| **Phase 2 (深化 II)** | `refactor/view-fold-metrics-ansi` | ⏳ 待实施 | 候选项 5：**FoldState**（去 5 `WeakMap`）+ `session-metrics` 记忆化/异步 git + `ansi.mjs` + 缓存前置 | `golden-frames` 逐字节对比 + `view`/`status-bar`/`sidepanel` 全绿 |
-| **Phase 2 (深化 II)** | `refactor/shared-input-cards-lists` | ⏳ 待实施 | 候选项 7：共享编辑/分帧 + 删 `home-menu` + 复用 `card.mjs` + `list-layer` `/` 过滤 | `bottom`/`home`/`list-layer`/`picker` + `tier1/2-tui` E2E |
-| **Phase 2 (体验扩展)** | `feat/sidepanel-workbench-drawer` | 🆕 新增规划 | 宽屏 `sidepanel` Tab 抽屉化（`进展/看板娘` · `Files` · `Git`），复用 **Pane** / `panel-base` | `sidepanel` / `session-screen` 单测 + `tier1/2-tui` 断点/切 Tab E2E |
-| **Phase 2 (视觉精修)** | `feat/pixel-art-dither-and-logo-theme` | 🆕 新增规划 | `ascii-art.mjs` 256 色 Bayer 有序抖动 + OKLab 感知色差，Logo B 随 `theme`/`artPack` 自适应联动 | `ascii-art` / `theme` 单测 + `tier1/2-artpack` E2E（含 `NO_COLOR`/`ansi256`） |
-| **Phase 3 (`v0.6.0`)** | `feat/ws-mux-and-abort-flow` | ⏳ 待实施 | 单连接 `/api/remote.mux` 多路复用 + 端到端 `AbortSignal` 传播 | `stream`/`rpc`/`attach`/live 测试 + 断流/背压压测 |
-| **Phase 3 (`v0.6.0`)** | `perf/hotpaths-and-async-probe` | ⏳ 待实施 | `syntax /y` + `width` 快路 + 异步 `probe` + `ascii-sprites` 惰性 + `cache` 减 syscall | `npm run test:pressure` + 基准对比验证 |
-| **Phase 3 (`v0.6.0`)** | `refactor/i18n-prep-and-ci-gates` | ⏳ 待实施 | R9 剩余结构解耦 + 慢 runner 去脆化 + 补齐直测盲区 + CI `tier3/4` & `harness.self` | 全平台 CI 绿 + 发 `v0.6.0` |
-| **Phase 3 (双语扩展)** | `feat/i18n-locale-pack` | 🆕 新增规划 | 基于 `LABELS` 表与解耦后的结构支持 `/lang` 与 `config.toml` 双语切换（`zh-CN` / `en`） | 全量英文文案单测 + `golden-frames` / `tier1-tui` 双语回归 |
+| **Phase 1 (深化 I)** | `refactor/turn-tracker-and-events` | ✅ 已完成 (`e378a18`) | 候选项 2：`TurnTracker` 深模块吸收 3 浅模块 + `$events` 封装与活跃重连 | `TurnTracker` 纯喂帧全场景单测 + E2E SDK 全绿 |
+| **Phase 1 (深化 I)** | `refactor/sanitize-tiers-and-export` | ✅ 已完成 (`173c237` / `7950008`) | 候选项 6：三档 **SanitizeTier**（R7）+ ASCII 快路 + 导出统一 + 删 `ui/sanitize.mjs` | 三档对抗测试 + Makefile Tab 导出/复制测试 |
+| **Phase 1 (深化 I)** | `refactor/daemon-mcp-doctor` | ✅ 已完成 (`8b3573e`) | 候选项 8：`service` 拆 `pid`/`lock`/`ipc`/`control` + `cache` 去重与 Win 重试 + MCP Schema 校验/注解/重连 + `doctor`/`main` 拆分 | `service`/`cache`/`mcp`/`doctor` 单测 + `tier1/2-mcp` E2E |
+| **Phase 2 (深化 II)** | `refactor/appearance-and-pane-manager` | ✅ 已完成 (`dd238c3`) | 候选项 3：共享 **AppearanceStore** + 独占 **PaneManager** + 去 40 字段兼容壳 | `session-*`/`home`/`commands` + `tier1/2-appearance` E2E |
+| **Phase 2 (深化 II)** | `refactor/pane-seam-and-panels` | ✅ 已完成 (`ad5b40a`) | 候选项 4：统一 **Pane** 接缝 + `panel-base` + 删 `file-pane`/`git-pane` + `/git` `i` 与 `/` | **Pane** 三适配器契约测试 + `tier2-panels` E2E |
+| **Phase 2 (深化 II)** | `refactor/view-fold-metrics-ansi` | ✅ 已完成 (`1094c09`) | 候选项 5：**FoldState**（去 5 `WeakMap`）+ `session-metrics` 记忆化/异步 git + `ansi.mjs` + 缓存前置 | `golden-frames` 逐字节对比 + `view`/`status-bar`/`sidepanel` 全绿 |
+| **Phase 2 (深化 II)** | `refactor/shared-input-cards-lists` | ✅ 已完成 (`3b3bb7c`) | 候选项 7：共享编辑/分帧 + 删 `home-menu` + 复用 `card.mjs` + `list-layer` `/` 过滤 | `bottom`/`home`/`list-layer`/`picker` + `tier1/2-tui` E2E |
+| **Phase 2 (体验扩展)** | `feat/sidepanel-workbench-drawer` | ✅ 已完成 (`6fa97e6`) | 宽屏 `sidepanel` Tab 抽屉化（`进展/看板娘` · `Files` · `Git`），复用 **Pane** / `panel-base` | `sidepanel` / `session-screen` 单测 + `tier1/2-tui` 断点/切 Tab E2E |
+| **Phase 2 (视觉精修)** | `feat/pixel-art-dither-and-logo-theme` | ✅ 已完成 (`746b01b`) | `ascii-art.mjs` 256 色 Bayer 有序抖动 + OKLab 感知色差，Logo B 随 `theme`/`artPack` 自适应联动 | `ascii-art` / `theme` 单测 + `tier1/2-artpack` E2E（含 `NO_COLOR`/`ansi256`） |
+| **Phase 3 (`v0.6.0`)** | `feat/ws-mux-and-abort-flow` | ✅ 已完成 (`0ee0d6c`) | 单连接 `/api/remote.mux` 多路复用 + 端到端 `AbortSignal` 传播 | `stream`/`rpc`/`attach`/live 测试 + 断流/背压压测 |
+| **Phase 3 (`v0.6.0`)** | `perf/hotpaths-and-async-probe` | ✅ 已完成 (`7950008` / `0ee0d6c`) | `syntax /y` + `width` 快路 + 异步 `probe` + `ascii-sprites` 惰性 + `cache` 减 syscall | `npm run test:pressure` + 基准对比验证 |
+| **Phase 3 (`v0.6.0`)** | `refactor/i18n-prep-and-ci-gates` | ✅ 已完成（第 5 波） | 慢 runner 去脆化 + 补齐 `args`/`daemon-control`/`doctor-domains`/`mcp-tools-schema` 盲区 + CI `tier3/4` & `harness.self` + 文档同步 | 全量单测 + `NO_COLOR=1` + E2E `harness.self`/`tier3`/`tier4` + CI |
+| **Phase 3 (双语扩展)** | `feat/i18n-locale-pack` | ✅ 已落地（第 5 波） | R9 剩余结构解耦 + 基于 `LABELS` 表的零越层动态双语引擎与 `/lang`、`config.toml` 双语切换（`zh-CN` / `en`） | 全量英文文案单测 + `core-entry` 零越层 + `golden-frames` / `tier1-tui` 双语回归 |
 
 ---
 

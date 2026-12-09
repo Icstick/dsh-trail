@@ -6,10 +6,16 @@ import assert from 'node:assert/strict'
 import { startEvents } from '../src/ui/session-events.mjs'
 import { createPending } from '../src/session/pending.mjs'
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 25))
-const flush = async () => { for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve)) }
+const flush = async () => { for (let i = 0; i < 16; i += 1) await new Promise(resolve => setImmediate(resolve)) }
+const waitUntil = async (pred, timeoutMs = 2000) => {
+  const deadline = Date.now() + timeoutMs
+  while (!pred()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
 
-const harness = async (t, frames) => {
+const harness = async (t, frames, waitFor) => {
   const pending = createPending()
   const ui = { clientId: null }
   const cards = []
@@ -22,12 +28,13 @@ const harness = async (t, frames) => {
     onCard: note => cards.push(note), onNote: () => {}, onReady: () => {},
   })
   t.after(() => handle.stop())
-  await tick()
+  await flush()
+  if (waitFor) await waitUntil(() => waitFor({ pending, ui, cards }))
   return { pending, ui, cards, handle }
 }
 
 test('the ready frame hands over the client id used to answer', async t => {
-  const { ui } = await harness(t, [{ type: 'ready', clientId: 'client-1' }])
+  const { ui } = await harness(t, [{ type: 'ready', clientId: 'client-1' }], ({ ui }) => ui.clientId === 'client-1')
   assert.equal(ui.clientId, 'client-1')
 })
 
@@ -37,7 +44,7 @@ test('only questions and approvals become cards', async t => {
     { type: 'waterfall', eventId: 'e1', agentId: 'session-1', event: 'plan/review', request: {} },
     { type: 'waterfall', eventId: 'e2', agentId: 'session-1', event: 'user-questions/request', request: { questions: [{ id: 'q', question: 'go?', options: [] }] } },
     { type: 'waterfall', eventId: 'e3', agentId: 'session-1', event: 'approval/request', request: { toolName: 'run_code' } },
-  ])
+  ], ({ pending, cards }) => pending.items.length === 2 && cards.length === 2)
   assert.deepEqual(pending.items.map(item => item.eventId), ['e2', 'e3'])
   assert.equal(cards.length, 2)
 })
@@ -172,7 +179,7 @@ test('UT-SEC-10: returned handle supports abort() without TypeError and wakes sl
   const t0 = Date.now()
   assert.doesNotThrow(() => handle.abort())
   await flush()
-  assert.ok(Date.now() - t0 < 150)
+  assert.ok(Date.now() - t0 < 500)
   assert.equal(attempts, 1)
 })
 

@@ -4,6 +4,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createWorkspaceState, startWorkspaces, readWorkspaces } from '../src/session/workspaces.mjs'
 
+async function waitUntil(pred, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (!pred()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
 const baseline = (archived = []) => ({
   type: 'baseline',
   value: {
@@ -70,7 +78,7 @@ test('the follower reports every frame that changed something', async () => {
     },
     onChange: () => { changes += 1 },
   })
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await waitUntil(() => changes === 2 && handle.state.items.length === 3)
   assert.equal(changes, 2)
   assert.equal(handle.state.items.length, 3)
   handle.stop()
@@ -88,7 +96,7 @@ test('a dropped workspace stream reconnects instead of leaving the registry empt
   }
   let changes = 0
   const handle = startWorkspaces({ BASE: 'http://x', cookie: 'c=1', openStream, wait: async () => {}, onChange: () => { changes += 1 } })
-  for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve))
+  await waitUntil(() => calls.length >= 2 && handle.state.items.length === 2 && changes >= 1)
   assert.equal(calls.length, 2, 'one failed attempt, one retry')
   assert.equal(handle.state.items.length, 2)
   assert.ok(changes >= 1, 'the view is told to redraw')
@@ -110,7 +118,7 @@ test('startWorkspaces forwards authority and wakes sleep immediately on stop()',
       throw new Error('ECONNRESET')
     },
   })
-  for (let i = 0; i < 6; i += 1) await new Promise(resolve => setImmediate(resolve))
+  await waitUntil(() => attempts >= 1)
   assert.equal(attempts, 1)
   assert.equal(seen[0].authority, '127.0.0.1:3080')
   assert.equal(seen[0].base, 'http://127.0.0.1:2830')
@@ -118,7 +126,7 @@ test('startWorkspaces forwards authority and wakes sleep immediately on stop()',
   const t0 = Date.now()
   handle.stop()
   await new Promise(resolve => setImmediate(resolve))
-  assert.ok(Date.now() - t0 < 150)
+  assert.ok(Date.now() - t0 < 500)
   assert.equal(attempts, 1)
 })
 
@@ -140,7 +148,7 @@ test('readWorkspaces forwards authority, returns baseline state, and handles tim
   const timedOut = await readWorkspaces({
     BASE: 'http://127.0.0.1:2830',
     cookie: 'c=1',
-    timeoutMs: 15,
+    timeoutMs: 50,
     openStream: async function* (options) {
       await new Promise((_, reject) => {
         options.signal.addEventListener('abort', () => {

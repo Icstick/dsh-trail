@@ -74,7 +74,7 @@ jobs:
         run: npm run build
 
   e2e:
-    name: E2E tier1+tier2 (ubuntu)
+    name: E2E harness + tier1-tier4 (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -91,14 +91,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # tier1-sdk / tier2-sdk import dist/*.mjs and dist/ is gitignored, so the
-      # bundles must exist before the e2e tiers run.
+      # tier1-sdk / tier2-sdk / tier3 / tier4 import dist/*.mjs and dist/ is
+      # gitignored, so the bundles must exist before the e2e tiers run.
       - name: Build bundles
         run: npm run build
 
       # Files are named on purpose: `node --test <directory>` is not how these
       # suites are run, and `npm test` (test/*.test.mjs) never reaches test/e2e/.
-      - name: E2E tier1 + tier2 (isolated state)
+      - name: E2E harness + tier1-tier4 (isolated state)
         shell: bash
         run: |
           set -euo pipefail
@@ -108,6 +108,7 @@ jobs:
           export DSH_TRAIL_CONFIG="$ISO/config.toml"
           export DSH_TRAIL_CACHE="$ISO/cache"
           node --test --test-concurrency=2 \
+            test/e2e/harness/harness.self.test.mjs \
             test/e2e/tier1-appearance.test.mjs \
             test/e2e/tier1-artpack.test.mjs \
             test/e2e/tier1-mcp.test.mjs \
@@ -118,7 +119,11 @@ jobs:
             test/e2e/tier2-mcp.test.mjs \
             test/e2e/tier2-panels.test.mjs \
             test/e2e/tier2-sdk.test.mjs \
-            test/e2e/tier2-tui.test.mjs
+            test/e2e/tier2-tui.test.mjs \
+            test/e2e/tier3-appearance.test.mjs \
+            test/e2e/tier3-pairwise.test.mjs \
+            test/e2e/tier4-appearance.test.mjs \
+            test/e2e/tier4-scenarios.test.mjs
 
   pressure:
     name: Pressure bench (ubuntu)

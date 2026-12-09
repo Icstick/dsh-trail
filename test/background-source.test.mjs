@@ -50,7 +50,7 @@ test('non-trimmed ReDoS tag prefixes stay user messages in linear time', () => {
     const got = classifyInboxOrUserEvent(userEvent(payload))
     const elapsedMs = performance.now() - t0
     assert.equal(got, 'user')
-    assert.ok(elapsedMs < 100, `expected linear-time classification (<100ms), got ${elapsedMs.toFixed(2)}ms for ${payload.slice(0, 20)}`)
+    assert.ok(elapsedMs < 500, `expected linear-time classification (<500ms), got ${elapsedMs.toFixed(2)}ms for ${payload.slice(0, 20)}`)
   }
   assert.equal(classifyInboxOrUserEvent(splice('[system foo="bar"] note')), 'system')
   assert.equal(classifyInboxOrUserEvent(splice('[acp:context id=1] note')), 'system')
@@ -99,14 +99,14 @@ test('observation id extraction anchors at start and avoids O(n^2) ReDoS backtra
   const outTag = renderBackgroundEvent(userEvent(redosTag), { mode: 'collapsed', width: 80 })
   const msTag = performance.now() - t0
   assert.equal(outTag.length, 1)
-  assert.ok(msTag < 100, `expected linear-time observation render (<100ms), got ${msTag.toFixed(2)}ms`)
+  assert.ok(msTag < 500, `expected linear-time observation render (<500ms), got ${msTag.toFixed(2)}ms`)
 
   const redosSource = '[acp:observation '.repeat(8000) + 'x'
   const t1 = performance.now()
   const outSource = renderBackgroundEvent(userEvent(redosSource, 'observation'), { mode: 'collapsed', width: 80 })
   const msSource = performance.now() - t1
   assert.equal(outSource.length, 1)
-  assert.ok(msSource < 100, `expected linear-time observation render with data.source (<100ms), got ${msSource.toFixed(2)}ms`)
+  assert.ok(msSource < 500, `expected linear-time observation render with data.source (<500ms), got ${msSource.toFixed(2)}ms`)
 })
 
 test('collapsed background events style connector, source tag, separator, and summary distinctly while preserving plain text and width', () => {

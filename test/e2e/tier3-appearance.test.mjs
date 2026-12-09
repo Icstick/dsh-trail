@@ -192,7 +192,10 @@ test('PA01: C + Style 2 + 145x40 + border=T + T/T/T + truecolor + sidepanel + in
       chunks: ['Stream ', 'with ', 'sidepanel ', 'streaming ', 'output ', 'PA01_DONE'],
     },
   })
-  const idleFrame = await tui.waitForScreenFrame(f => f.plainRows.join('\n').includes('PA01_READY') && f.plainRows.join('\n').includes('上下文'))
+  const idleFrame = await tui.waitForScreenFrame(f => {
+    const joined = f.plainRows.join('\n')
+    return joined.includes('PA01_READY') && joined.includes('上下文') && joined.includes('feat/pa01')
+  })
   const idleTop = locateChrome(idleFrame, 'C').topBarRows[0]
   assert.ok(idleTop.includes('#pa01') && idleTop.includes('feat/pa01') && idleTop.includes('42%'))
 

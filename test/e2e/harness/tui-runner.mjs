@@ -1358,6 +1358,7 @@ export function createTempArtPackWorkspace(options = {}) {
     })
 
     git(['init', '-q'])
+    git(['config', 'core.autocrlf', 'false'])
     git(['config', 'user.email', 'e2e@local.invalid'])
     git(['config', 'user.name', 'E2E Runner'])
 

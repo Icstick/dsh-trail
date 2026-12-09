@@ -1,9 +1,34 @@
-# 当前状态（2026-12-06 · v0.5.4）
+# 当前状态（2026-12-09 · v0.5.6）
 
 `dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
 
-Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独立产品化与跨平台分发 `M-PROD`）已全部落地并完成离线闭环验证。
+Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独立产品化与跨平台分发 `M-PROD`）、`v0.5.5` Phase 0 止血发版、`v0.5.6` 六平台发布验收，以及 `plan/plan.md` 第 1–5 波架构深化与收口均已落地。
+
+---
+
+## 0.5.6 – 第 5 波架构演进与收口（2026-12-09）
+
+在 `v0.5.0`–`v0.5.5` 基线之上，`dev` 至第 5 波收口完成了以下结构性升级（对应 [../plan/plan.md](../plan/plan.md) 第 1–5 波）：
+
+- **无头核心与回合引擎（Wave 1）**：
+  - `dsh-trail/core` 零越层（`a6c9f33` / `638b767`）：拆分 `src/paths.mjs`、`src/connect/host.mjs`、`src/cache.mjs`、`src/replay.mjs`、`src/private-fs.mjs` 与 `src/session/{classify,session-index,workspaces}.mjs`，`test/core-entry.test.mjs` 传递闭包守卫锁死 `ui`/`daemon`/`smol-toml` 越层为 `0`。
+  - **`TurnTracker` + `$events` 封装**（`e378a18`）：`src/session/turn-tracker.mjs` 吸收原 `prompt`/`turn-events`/`turn-recorder` 三枚浅模块，纯同步确定性裁决回合归属与终态；`src/event-stream.mjs` 封装内部集合、清理过期 `clientId` 待答项，并仅在有活跃订阅者时按退避重连。
+  - **三档净化与统一提取（R7）**（`173c237` / `760888e` / `525536a` / `f0545f8`）：`src/render/sanitize.mjs` 提供 `transport` / `display` / `archive` 三档（`archive` 保留 `\t`/`\n` 并剥离控制符与 Bidi）；`src/render/fence.mjs` 与 `rawTextOf` 统一提取，删除 `src/ui/sanitize.mjs`。
+  - **守护拆分、MCP 深化与 `doctor` 五域**（`8b3573e`）：`daemon/service.mjs` 拆出 `src/daemon/{pid,lock,ipc,control}.mjs`（含非破坏性只读锁探测与 Named Pipe/UDS `nonce` 握手）；`src/cli/doctor/{runtime,config-daemon,auth,tools,hosts}.mjs` 按 5 个可注入域独立；`src/cli/{serve-cmd,mcp-cmd}.mjs` 从 `main.mjs` 剥离；`src/mcp/tools.mjs` 引入 `TOOL_SPECS`（含 `readOnlyHint`/`destructiveHint` `annotations`）、JSON Schema 通用校验器与断线重连。
+- **TUI 状态、接缝、工作台与渲染（Wave 2 & 视觉/工作台扩展）**：
+  - **`AppearanceStore` + `PaneManager`**（`dd238c3`）：Home 与会话 TUI 共享 `src/ui/appearance-store.mjs` 管理外观选项、`config.toml` 持久化与订阅；`src/ui/pane-manager.mjs` 独占分格增删、焦点切换与关闭清理回调。
+  - **`Pane` 接缝 + `panel-base` + `/git` 对齐**（`ad5b40a`）：抽取 `src/ui/panel-base.mjs`（列表视口、`realpathSync` 护栏、`keymap` 归一），删除浅包装 `file-pane.mjs`/`git-pane.mjs`，`/git` 对齐 `i` 插入 `@路径`、`/` 实时过滤与复制状态校验。
+  - **`FoldState` + `session-metrics` + `ansi.mjs`**（`1094c09`）：`view-folding.mjs` 用显式 `FoldState` Map 取代 5 张 `WeakMap`；`src/ui/session-metrics.mjs` 记忆化指标并改 `resolveGitBranch` 为后台异步刷新；`src/ui/ansi.mjs` 统一 SGR 解析、能力嗅探与 O(1) `rgbToAnsi256`。
+  - **共享输入、卡片与可过滤列表**（`3b3bb7c`）：抽取 `src/ui/input-editor.mjs`、`src/ui/raw-screen.mjs`，复用 `card.mjs`，为 `list-layer.mjs` 增加 `/` 实时过滤与高亮，删除 `src/cli/home-menu.mjs`。
+  - **宽屏 `/sidebar` 三页签抽屉**（`6fa97e6`）：`src/ui/sidepanel-drawer.mjs` 在 `>=120` 列支持 `进展/看板娘` · `Files` · `Git` 侧栏工作台抽屉。
+  - **OKLab+Bayer 抖动与主题联动 Logo B**（`2ee035d` / `746b01b`）：首页升级 10px Quadrant Logo B 与 Q 版鲸鱼/猫娘立绘（含 `maxRows` 适配与惰性 `getDuoSceneSprite()`），`ansi.mjs`/`ascii-art.mjs` 落地 4×4 Bayer 有序抖动与 OKLab 感知色差，Logo B 随 `theme`/`artPack` 自适应配色。
+- **传输多路复用与热点优化（Wave 3 & 4）**：
+  - **单连接 `/api/remote.mux` 与 `AbortSignal`**（`0ee0d6c`）：`ConnectionManager` 复用单条 WebSocket 通道承载 `session/follow`、`$events` 与 `workspace/follow`，全链路透传 `AbortSignal`，`probe.mjs` 改为异步端口探测。
+  - **热点优化**（`7950008`）：`syntax.mjs` `/y` 粘性正则零拷贝、`width.mjs` ASCII 快速路径与高亮正则缓存、`sanitize.mjs` 干净 ASCII 快路、`cache.mjs` 减少每帧 syscall。
+- **收口（Wave 5）**：
+  - **R9 双语语言包**：清除 `render-process-group.mjs` `prefixPlainW=13` 与 `sidepanel.mjs` `SECTION_ICONS` 中文键等结构耦合，提供零越层动态双语引擎（`zh-CN` / `en`）与 `/lang` 切换、`config.toml` `locale` 持久化。
+  - **测试补盲与 CI 门禁**：补齐 `args`、`daemon-control`、`doctor-domains`、`mcp-tools-schema` 单测，去脆化慢 runner 时间阈值与竞态等待，修复 Windows `createTempArtPackWorkspace` `core.autocrlf=false`，并在 `.github/workflows/ci.yml` 纳入 `harness.self.test.mjs`、`tier3-*.test.mjs` 与 `tier4-*.test.mjs`。
 
 ---
 
@@ -125,28 +150,34 @@ Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独�
 
 | 项 | 影响 | 备注 |
 |---|---|---|
-| 跨平台非 `win32-x64` 实机运行 | `darwin`/`linux`/`win32-arm64` 实机未在本地执行 | 依赖 `.github/workflows/release.yml` 矩阵跑通；逻辑已覆单测 |
+| 跨平台六平台发版验证 | `v0.5.6` 已跑通 | `release.yml` 6 平台 `Build & Smoke` + `Windows installer` + `Checksums & Publish Release` 全绿 |
 | 集成测试依赖真实 Host | 需要 `DSH_TRAIL_BASE` | 不设就跳过，离线单测仍可跑 |
 | 会话搜索受限于部署 | `/sessions` 是客户端过滤 | Host 侧 `session/search` 被禁用 |
 | 不能删会话 | — | Host 没暴露删除 RPC |
 | 复制依赖终端支持 OSC52 | 不支持的终端里 OSC52 不可用 | Phase 1（D7）已补充失败提示，引导改用 `dsh-trail copy <id> [seq]` 输出到 stdout 接 `clip` / `pbcopy` / `xclip` |
-| `NO_COLOR` 压过显式 `colorMode` | 0.4.0 基线里带 `NO_COLOR=1` 时 3 条颜色探测用例受环境左右 | Phase 1（D13）已修正优先级为 `FORCE_COLOR` → 显式 `colorMode` → `NO_COLOR` |
-| 文件 / git 面板 | 0.5.0 已落地：`/files` 只读文件浏览器、`pane.kind` 分屏、`/git` 只读面板；边界与分期见 [backlog.md](backlog.md) 的 C 线 |
+| 文件 / git 面板与侧栏抽屉 | 已落地 | `/files` 只读文件浏览器、`/git` 只读面板（支持 `i` 插入 `@路径`、`/` 过滤）及 `>=120` 列 `/sidebar` 三页签抽屉均已上线 |
 
 ## 测试
 
 ```bash
-npm run check     # 入口语法检查（node --check src/main.mjs）
-npm test          # 离线单元测试（test/ 顶层 90 个文件；用例数以本次运行为准）
-npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
+npm run check         # 全仓 src/**/*.mjs 语法检查（scripts/check-syntax.mjs）
+npm run check:types   # TypeScript 声明与消费者校验（tsc -p tsconfig.json）
+npm test              # 离线单元测试（test/*.test.mjs）
+npm run test:pressure # 200 MB 缓存扫描 & 10 万帧压力基准
+npm run test:live     # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
 
-### 单元测试套件清单（106 个测试文件）
+### 单元测试套件清单（118 个测试文件，随 P3D 增至 119 个）
 
-`test/` 顶层 90 个 `.test.mjs`、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 1 个自检套件，合计 106 个测试文件（2026-12-06 实测，含本轮新增的 `installer-nsis`、`fresh-session-turn` 与 `serve-lock-readonly`）。（`0.4.0` 基线里 `NO_COLOR=1` 下有 3 条显式 `colorMode` 用例受环境影响，已在 Phase 1 D13 修正。）
+`test/` 顶层 102 个 `.test.mjs`（含第 5 波新增 `args`、`daemon-control`、`doctor-domains`、`mcp-tools-schema`；`feat/i18n-locale-pack` 另含 `i18n.test.mjs`）、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 1 个自检套件，合计 118 个测试文件（2026-12-09 实测）。`.github/workflows/ci.yml` 的 `e2e` job 已显式纳入 `harness.self.test.mjs` 及 `tier1`–`tier4` 全部分层套件。
 
 | 套件 | 覆盖 |
 |---|---|
+| `ansi` | SGR 解析/合并、`rgbToAnsi256`、OKLab 感知映射与 4×4 Bayer 抖动 |
+| `appearance-store` | 共享 `AppearanceStore` 默认值、归一化、订阅通知与 `config.toml` 持久化 |
+| `args` | `cli/args.mjs` 全部值参数/布尔开关/位置参数、`--` 界限、错误边界与 `formatUsage` |
+| `art-packs` | `default`/`engineering`/`atelier` 元数据与 `buildThemeSig` 缓存键 |
+| `ascii-art` | Logo B 渲染、256 色抖动降级与 `getDuoSceneSprite` 惰性构建 |
 | `attach` | 自动探测触发规则、随机端口发现后重签 `authority` cookie、真实 `connected`/`auth_failed`/`disconnected` 预检、热切节点与 `--boot` |
 | `boot` | `cookieFromLaunch` 源/回环/跳转/超时与 body 取消、`bootHost` profile 校验与 `cmd.exe` 引号防注入 |
 | `bottom` | Grapheme 光标移动、撤销分组、退格、清空、层优先、粘贴节流 |
@@ -157,55 +188,61 @@ npm run test:live # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2）�
 | `commands` | `/` 补全、9 类 `/details` 参数补全、`applyCompletion` |
 | `commands-run` | `/model` `/trajectory` `/details` `/sessions` `/copy code` `/quit` 与 Toast 提示 |
 | `config` | 配置路径、环境变量、`MAX_CONFIG_BYTES`、TOML 校验（`allow_insecure`/`theme`/`colorMode`/`details`/`~` 展开） |
+| `core-entry` | `dist/core.mjs` 传递闭包守卫（零 `ui/`、`daemon/`、`smol-toml` 越层） |
 | `credentials` | `.credentials.yaml` `browser-session` 严格解析、CRLF 拒绝、密钥清零与 POSIX `0600` 警告 |
+| `daemon-control` | `daemon/control.mjs` 只读锁探针、日志截尾、状态探测、`nonce` 鉴权停止与 `--detach` 生命周期 |
 | `detail` | 9 个类别（含 `system`/`job`/`approval`）与档位、拒绝非法档位 |
+| `diff` | 双栏行号 diff 渲染与内联 SGR 树轨保留 |
 | `digest` | `cacheDigest` O(1) 扫描与 `digestLine` 离开摘要格式 |
 | `doctor` | `--host`/`--all-hosts`/`--json`/`--verbose`、5 域只读诊断、`0/1/2` 退出码、零密文与控制符泄露 |
+| `doctor-domains` | `doctor/{runtime,config-daemon,auth,tools,hosts}.mjs` 5 域纯/可注入直测 |
 | `edge` | 空会话、超长行、一列终端、畸形帧 |
 | `event-text` | 复制出去的是文字（含去控制符），不是画面 |
 | `golden-frames` | `145/100/66` 列典型场景与浮层黄金帧快照回归 |
 | `home` | 新会话居中输入框、Grapheme 编辑与退出时 50ms 定时器清理 |
+| `input-editor` | 共享 Grapheme 光标编辑与终端分帧/粘贴状态机 |
 | `keymap` | 规格解析、平台修饰键标签、每个默认绑定 |
 | `layers` | 浮层替换、优先级顺序、`handleKey` 顶层优先分发 |
-| `list-layer` | 可操作面板的移动、滚动窗口溢出提示、执行、`Esc` |
+| `list-layer` | 可操作面板的移动、`/` 实时过滤、滚动窗口溢出提示、执行、`Esc` |
 | `markdown` | 流式与落盘统一、标题/嵌套列表/引用/水平线/CJK 表格、安全 OSC 8、无右框代码块 |
-| `pane` | 断流重连与 `throughSeq` 续传、stop、retarget、`>3000` 滑窗后 `loadOlder` |
+| `mcp-server` / `mcp-stdio` / `mcp-transport` / `mcp-tools-schema` | stdio MCP 协议、重连自愈、`TOOL_SPECS`/`annotations`、JSON Schema 校验、`create_session`/`answer_pending` 约束及定时器零泄漏 |
+| `pane` / `pane-manager` / `panel-base` | 断流重连与 `throughSeq` 续传、`PaneManager` 独占格控制、`panel-base` 安全护栏与 `/git` 对齐 |
 | `pending` | 问题卡与审批卡、去重、上限、`stripTerminalControls` 净化 |
 | `picker` | 会话选择器宽度计算、CJK 不错位与 bracketed paste 净化 |
 | `plain` | `list`/`tail`/`copy` 非 TTY 输出、`createControlStripper` 分片净化与后台事件格式 |
-| `probe` | 仅保留 Host 类进程端口、特权端口与非 loopback 丢弃、401+`unauthorized`、1 KiB 截断与 `darwin` `lsof` |
-| `prod-dist` | `package.json` 白名单、`.gitignore`、`deploy/local/` 隔离、`deploy/*` 模板（XML/`ps1` 引号）、Bundle 与 `sea-config.json` |
-| `relay` | 续传点、退避封顶、5 次同错放弃、瞬态磁盘错误重试、可中断 `sleep` |
+| `probe` | 仅保留 Host 类进程端口、特权端口与非 loopback 丢弃、401+`unauthorized`、1 KiB 截断与异步探测 |
+| `prod-dist` | `package.json` 白名单（8 文件）、`.gitignore`、`deploy/local/` 隔离、`deploy/*` 模板、Bundle 与 `sea-config.json` |
+| `relay` | 续传点、退避封顶、永久协议错放弃、瞬态网络/磁盘错误重试、可中断 `sleep` |
 | `render-events` | 13+ 类事件各自渲染、3 档详细度与后台消息折叠 |
 | `replay` | 回放顺序、窗口从最后 snapshot 起、missing 时纯透传、不破坏 seq 去重 |
 | `responsive` | 断点、侧栏宽度、窄屏状态栏 |
 | `rpc` | `isLoopbackHost`、`assertTransportPolicy` 非回环明文阻断、`authority`、16 MiB 上限与超时 |
 | `runtime` | `isSea` / `isBundle` / `runtimeMode`、编译期版本注入与 SEA 资产回退 |
-| `sanitize` | ECMA-48 CSI/OSC/DCS/PM/SOS/APC/C0/C1 剥离与流式跨 chunk 截断状态机 |
+| `sanitize` / `sanitize-tiers` | ECMA-48 CSI/OSC/DCS/PM/SOS/APC/C0/C1/Bidi 剥离与 `transport`/`display`/`archive` 三档净化 |
 | `screen` | 尺寸下限、每格独立滚动钳制、`│` 边距、无硬编码 SGR、侧栏拼接 |
 | `scrolling` | 上下滚动偏移边界与重置 |
-| `serve` | 一会话一 relay、启动时压缩、同错误不刷屏、`anyGaveUp`/stop 干净 |
-| `service` | `0o700`/`0o600` 权限、`serve.lock` 排他锁、Named Pipe/UDS + `nonce` 握手、Windows 零盲杀与 `darwin` `ps` |
+| `serve` / `serve-lock-readonly` / `service` | 一会话一 relay、只读锁探针、Named Pipe/UDS + `nonce` 握手、Windows 零盲杀与 `darwin` `ps` |
 | `session-actions` | `/quit` 还原终端并退出、发送失败还原草稿 |
 | `session-completions` | `@` 路径、`/` 命令、索引复位 |
 | `session-events` | `ready` 取 `clientId`、提问/审批进待答栈、`$events` 退避重连与中止清理 |
 | `session-keys` | 前缀键与滚动键走键位表、配置覆盖生效、Ctrl+C 三级 |
+| `session-metrics` | 记忆化会话指标、上下文压力与后台异步 `resolveGitBranch` |
 | `session-screen` | 全屏渲染管线、浮层合成与分屏行隔离 |
-| `session-view` | 装配 `syntaxHighlight`/`codeBlockPrefix`/`sidepanelWorkState`/`onTrim` 与 `noteTimer`/信号清理 |
-| `sidepanel` | 面板内容、宽度、`sidepanelWorkState` 摘要与正文拼接 |
+| `session-turn-tracker` | `TurnTracker` 纯喂帧回合归属、排他与终态裁决 |
+| `session-view` | 装配 `AppearanceStore`/`PaneManager`/`FoldState` 与清理回调 |
+| `sidepanel` / `sidepanel-drawer` | 面板内容、宽度、宽屏 `/sidebar` 三页签抽屉与正文拼接 |
 | `store` | snapshot/event/stream 归约、去重、前插、`>3000 && scroll===0` 裁剪重置 `hasMore=true`、实时推进 `cursor` |
-| `stream` | `openStream` `authority`/非回环阻断/`maxPayload`/`maxInbox` 背压暂停恢复与 ping 心跳 |
+| `stream` | `openStream` `/api/remote.mux` 多路复用、`authority`/非回环阻断/`maxPayload`/`maxInbox` 背压与心跳 |
 | `symbols` | 行首符号带 U+FE0E、宽度不变、源码里没有裸符号（反例守卫） |
-| `syntax` | `highlightCodeLine` 多语言着色、零改动源码字符与未知语言安全回退 |
+| `syntax` | `highlightCodeLine` 多语言着色、`/y` 粘性词法扫描、零改动源码字符 |
 | `theme` | 6 套现代预设 + 旧别名兼容、4 级 `detectColorCapability`（含 `NO_COLOR`/`COLORTERM`）、自定义覆盖 |
 | `tui-background` | `[work-state]`/`[acp:observation]` 识别与 `/details system` 三档折叠展开 |
 | `tui-overlays` | `card` 圆角框、`toast` 胶囊、紧凑 `completion` 与 `pending-layer`/`list-layer` 交互 |
 | `tunnel` | SSH `--` 防注入、前导 `-` 拒绝、端口校验、占用检查与异常子进程回收 |
 | `typography` | CJK 避头尾禁则、软折行、连续 `▎` 竖轨与悬挂缩进 |
 | `verify` | `verify/{j1,stream,stream2}` 配置解析、`DSH_TRAIL_CWD`、timer/abort 清理 |
-| `view` | 用户消息、助手文本、工具行、折叠提示、状态栏（`●`/`○ 重连中`、仅以图标指示在线态） |
-| `view-units` | `createUnitCache`/`evictUnitCacheSeqs`、单元层与扁平层一致、每条单元有 id |
-| `width` | `Intl.Segmenter` Grapheme/ZWJ/VS16/Tab 宽度、CJK 换行、`clipTo`/`padTo` |
+| `view` / `view-units` | `FoldState`、消息/工具单元缓存、状态栏与折叠状态 |
+| `width` | `Intl.Segmenter` Grapheme/ZWJ/VS16/Tab 宽度、ASCII 快路、CJK 换行、`clipTo`/`padTo` |
 | `workspaces` | 工作区排序/重命名/删除与多格切换 |
 
 ### 集成测试清单（2 个文件 / 8 个用例，需 `DSH_TRAIL_BASE`）
@@ -262,19 +299,19 @@ icacls "<WORKSPACE_PATH>" /grant "<USERNAME>:(OI)(CI)F"
 
 ## 代码结构
 
-共 **115 个 `.mjs` 文件 / 38,308 行**（按 `.split('\n')` 计，2026-12-07 复核）。
+共 **138 个 `.mjs` 文件 / 42,518 行**（截至 2026-12-09 `dev` 实测；`feat/i18n-locale-pack` 另增 `src/i18n.mjs`、`src/i18n/en.mjs`）。
 
 | 目录 | 文件 | 行数 | 管什么 |
 |---|---|---|---|
-| 根 (`src/`) | 6 | 1,823 | `main.mjs`（CLI 装配与连接编排）、`config.mjs`（TOML 校验）、`runtime.mjs`（SEA/Bundle 运行期探测）、`api.mjs`（71 行门面，转出 SDK 面与 `createClient`）、`event-stream.mjs`（`$events` 流与待答表）、`predicates.mjs`（共享类型判定） |
-| `src/core/` | 1 | 1,170 | `client.mjs`：**不带 TUI 的客户端核心**（连接生命周期、RPC、follow/watch、待答、回合执行、Markdown 导出），`dsh-trail/core` 打的就是它 |
-| `src/cli/` | 13 | 4,717 | `doctor.mjs`（5 域只读自检）、`home*.mjs`（工作台菜单与视图）、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs`、`args.mjs` |
-| `src/connect/` | 8 | 1,818 | `attach.mjs`（自动探测与连通预检）、`stream.mjs`、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`、`credentials.mjs`、`sleep.mjs` |
-| `src/daemon/` | 7 | 1,962 | `service.mjs`（锁/Pipe/UDS/`nonce`/权限）、`cache.mjs`、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs`、`control.mjs` |
-| `src/mcp/` | 4 | 1,639 | `server.mjs`（stdio 服务端）、`tools.mjs`（8 个工具）、`transport.mjs`、`confirm.mjs`（写操作授权） |
-| `src/render/` | 5 | 686 | `sanitize.mjs`（ECMA-48 净化状态机，三档）、`text.mjs`（`rawTextOf` 唯一的事件文本读者）、`fence.mjs`（围栏解析，渲染/导出/复制共用）、`text-utils.mjs`、`symbols.mjs`（U+FE0E） |
-| `src/session/` | 9 | 1,309 | `store.mjs`（事件归约与 `>3000` 滑窗）、`pending.mjs`（审批/提问）、`frames.mjs`（帧→归一化）、`prompt.mjs`（选项归一化与请求匹配）、`turn-events.mjs`（回合判定）、`turn-recorder.mjs`（回合记录）、`classify.mjs`（spliced 事件分类与 work-state 解析）、`session-index.mjs`（会话行的归一/过滤/排序/分组）、`workspaces.mjs`（工作区流） |
-| `src/ui/` | 61 | 22,955 | 视图与渲染、顶栏（`status-bar`）、匹配高亮（`session-index` 只剩 `splitMatch`/`paintMatch`，列表逻辑在 `session/`）、文件浏览器（`file-browser`）、git 面板（`git-panel`）、diff、主题、Markdown、浮层与交互 |
+| 根 (`src/`) | 10 | 2,820 | `main.mjs`（CLI 装配）、`config.mjs`（TOML 校验与配置模板）、`runtime.mjs`、`api.mjs`（门面与 `createClient`）、`event-stream.mjs`（`$events` 自洽封装）、`predicates.mjs`、`paths.mjs`、`private-fs.mjs`、`cache.mjs`、`replay.mjs`（另有 `i18n.mjs` + `i18n/en.mjs` 双语引擎） |
+| `src/core/` | 1 | 824 | `client.mjs`：**零越层无头客户端核心**（连接生命周期、RPC、follow/watch、待答、回合执行、Markdown 导出），`dsh-trail/core` 打的就是它 |
+| `src/cli/` | 19 | 4,887 | `doctor.mjs` + `doctor/{runtime,config-daemon,auth,tools,hosts}.mjs`（5 域可注入自检）、`serve-cmd.mjs`、`mcp-cmd.mjs`、`home*.mjs`、`picker.mjs`、`plain.mjs`、`cache.mjs`、`commands.mjs`、`args.mjs` |
+| `src/connect/` | 9 | 2,664 | `attach.mjs`、`host.mjs`、`stream.mjs`（单连接 `/api/remote.mux` 多路复用）、`tunnel.mjs`、`rpc.mjs`、`boot.mjs`、`probe.mjs`（异步探测）、`credentials.mjs`、`sleep.mjs` |
+| `src/daemon/` | 10 | 1,465 | `pid.mjs`、`lock.mjs`、`ipc.mjs`、`control.mjs`、`service.mjs`（兼容转出）、`cache.mjs`、`relay.mjs`、`digest.mjs`、`replay.mjs`、`serve.mjs` |
+| `src/mcp/` | 4 | 1,648 | `server.mjs`（stdio 服务端 + 断线重连）、`tools.mjs`（`TOOL_SPECS` + Schema 校验 + `annotations`）、`transport.mjs`、`confirm.mjs` |
+| `src/render/` | 6 | 783 | `sanitize.mjs`（三档 ECMA-48/Bidi 净化 + ASCII 快路）、`text.mjs`（`rawTextOf`）、`fence.mjs`、`code-blocks.mjs`、`text-utils.mjs`、`symbols.mjs` |
+| `src/session/` | 7 | 1,678 | `turn-tracker.mjs`（同步回合状态机）、`store.mjs`、`pending.mjs`、`frames.mjs`、`classify.mjs`、`session-index.mjs`、`workspaces.mjs` |
+| `src/ui/` | 69 | 25,345 | `appearance-store.mjs`、`pane-manager.mjs`、`panel-base.mjs`、`sidepanel-drawer.mjs`、`session-metrics.mjs`、`ansi.mjs`、`input-editor.mjs`、`raw-screen.mjs`、`view*.mjs`、`render-*.mjs`、`screen*.mjs`、文件/Git 只读面板、OKLab+Bayer 抖动、主题与浮层 |
 | `src/verify/` | 3 | 404 | `stream2.mjs`、`stream.mjs`、`j1.mjs` |
 
 ---
