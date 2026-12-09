@@ -3,6 +3,9 @@
 // --boot <profile>. The child is deliberately not tied to our lifetime: a Host
 // outlives the client that started it.
 import process from 'node:process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { isLoopbackHost } from './rpc.mjs'
 
@@ -96,9 +99,14 @@ export function bootHost({
   // that, a quoted path is reported as "not a command".
   const quoted = /\s/.test(executable) ? '"' + executable + '"' : executable
   const line = [quoted, ...args].join(' ')
-  // stdout is kept: a web profile prints its launch URL there, and that URL
-  // carries the one-time token this client needs to get a session cookie.
-  const stdio = ['ignore', 'pipe', 'pipe']
+  // The Host outlives this client, so its output must not be a pipe. With a pipe,
+  // when this client exits the read end closes and the Host's next console.log
+  // dies on EPIPE -- a fault this side caused and cannot see. Point both streams
+  // at one file the Host keeps writing to; the launch URL (and its one-time
+  // token) is read back from there instead of from a live stream.
+  const logFile = path.join(os.tmpdir(), 'dsh-trail-boot-' + process.pid + '-' + Date.now() + '.log')
+  const logFd = fs.openSync(logFile, 'w', 0o600)
+  const stdio = ['ignore', logFd, logFd]
   // .exe can be spawned directly; a .cmd (or a bare name cmd has to resolve on
   // PATH) has to go through the command processor.
   const direct = platform !== 'win32' || /\.exe$/i.test(executable)
@@ -109,22 +117,15 @@ export function bootHost({
       // Without this Node re-quotes each argument and the path ends up double-quoted.
       windowsVerbatimArguments: true,
     })
-  let stderr = ''
-  let stdout = ''
-  child.stderr?.setEncoding?.('utf8')
-  child.stderr?.on?.('data', chunk => { stderr += chunk; if (stderr.length > 4000) stderr = stderr.slice(-4000) })
-  child.stdout?.setEncoding?.('utf8')
-  child.stdout?.on?.('data', chunk => { stdout += chunk; if (stdout.length > 8000) stdout = stdout.slice(-8000) })
-  // An 'error' event with no listener throws. A Host that writes after this client
-  // has closed its read end would take the client down with an EPIPE that belongs
-  // to the Host's side of the pipe; swallow it here and let the Host sort itself out.
-  child.stderr?.on?.('error', () => {})
-  child.stdout?.on?.('error', () => {})
+  // Our copy of the handle is only needed to start the child; the Host keeps
+  // writing to the file long after this process is gone.
+  try { fs.closeSync(logFd) } catch {}
+  const readLog = () => {
+    try { return fs.readFileSync(logFile, 'utf8') } catch { return '' }
+  }
   // The Host is meant to outlive this client, so it must not hold the process
   // open: without unref a `--boot ... list` prints its rows and then hangs.
   child.unref?.()
-  child.stderr?.unref?.()
-  child.stdout?.unref?.()
   let failure = null
   child.on?.('error', error => {
     failure = error?.code === 'ENOENT'
@@ -132,18 +133,20 @@ export function bootHost({
       : 'cannot start ' + executable + ': ' + (error?.message ?? error)
   })
   child.on?.('exit', code => {
-    if (code !== 0 && !failure) failure = 'dsh 退出了（' + code + '）：' + (stderr.trim().slice(0, 200) || 'no stderr')
+    if (code !== 0 && !failure) failure = 'dsh 退出了（' + code + '）：' + (readLog().trim().slice(0, 200) || 'no output')
   })
   return {
     pid: child.pid,
     get failure() { return failure },
-    stderr: () => stderr,
+    /** Everything the Host has written so far (stdout and stderr share the file). */
+    log: () => readLog(),
+    stderr: () => readLog().slice(-4000),
     describe: () => 'dsh ' + args.join(' '),
     /** The launch URL a web profile prints, once it appears. */
     async launchUrl(timeoutMs = 10_000) {
       const deadline = Date.now() + timeoutMs
       while (Date.now() < deadline) {
-        const match = /(https?:\/\/[^\s]+\?token=[A-Za-z0-9_-]+)/u.exec(stdout)
+        const match = /(https?:\/\/[^\s]+\?token=[A-Za-z0-9_-]+)/u.exec(readLog())
         if (match) return match[1]
         if (failure) throw new Error(failure)
         await new Promise(resolve => setTimeout(resolve, 200))
@@ -158,8 +161,9 @@ export function bootHost({
         if (await probe([base])) return true
         await new Promise(resolve => setTimeout(resolve, 500))
       }
+      const tail = readLog().trim()
       throw new Error('等了 ' + Math.round(timeoutMs / 1000) + ' 秒，Host 还没在 ' + base + ' 应答' +
-        (stderr.trim() ? '：' + stderr.trim().split('\n').slice(-2).join(' ') : ''))
+        (tail ? '：' + tail.split('\n').slice(-2).join(' ') : ''))
     },
   }
 }

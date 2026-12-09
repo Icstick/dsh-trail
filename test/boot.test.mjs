@@ -18,15 +18,20 @@ function fakeChild(pid = 4242) {
   return child
 }
 
-test('an EPIPE from the Host side of the pipe does not throw in this client', () => {
-  const child = fakeChild()
-  bootHost({ profile: 'web', spawnImpl: () => child })
-  // The Host writes after this client has let go of the read end. Node reports that
-  // as an 'error' event on the stream, and an unhandled 'error' event throws -- which
-  // would take the client down for a fault on the other side of the pipe.
-  const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
-  assert.doesNotThrow(() => child.stdout.emit('error', epipe()))
-  assert.doesNotThrow(() => child.stderr.emit('error', epipe()))
+test('the Host writes to a file, not a pipe, so nothing it writes can EPIPE this client', () => {
+  let options = null
+  bootHost({
+    profile: 'web',
+    spawnImpl: (_file, _args, opts) => { options = opts; return fakeChild() },
+  })
+  // A pipe would break the other way round: when this client exits, the read end
+  // closes and the Host's next write raises EPIPE inside a process we no longer
+  // control. File descriptors shared by both streams leave the Host free to keep
+  // writing after we are gone.
+  assert.ok(Array.isArray(options.stdio), 'stdio must be an array')
+  assert.equal(options.stdio[0], 'ignore')
+  assert.equal(typeof options.stdio[1], 'number', 'stdout must be an open file descriptor')
+  assert.equal(options.stdio[1], options.stdio[2], 'stdout and stderr share one file')
 })
 
 test('a profile name that could reach the shell is refused', () => {
