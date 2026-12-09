@@ -5,14 +5,11 @@ import process from 'node:process'
 import { randomUUID } from 'node:crypto'
 import { createConnectionManager } from '../connect/attach.mjs'
 import { openStream, followSession } from '../connect/stream.mjs'
-import { createEventStream } from '../event-stream.mjs'
+import { createEventStream, normalizePendingItem } from '../event-stream.mjs'
 import { createSessionState } from '../session/store.mjs'
 import { frameToSnapshot, frameToEvent, frameToAssistantStream, frameToUnknown } from '../session/frames.mjs'
-import { normalizePromptOptions, matchEventRequestId } from '../session/prompt.mjs'
-import { turnVerdictOf } from '../session/turn-events.mjs'
-import { createTurnRecorder } from '../session/turn-recorder.mjs'
-import { isPlainObject, isFiniteNumber, isPromiseLike } from '../predicates.mjs'
-import { isApproval, isQuestion } from '../session/pending.mjs'
+import { createTurnTracker, normalizePromptOptions } from '../session/turn-tracker.mjs'
+import { isPlainObject, isPromiseLike } from '../predicates.mjs'
 import { formatSessionMarkdown } from '../ui/export-md.mjs'
 
 function makeAbortError(reason) {
@@ -28,63 +25,6 @@ function makeTaggedError(message, code, extra) {
   err.code = code
   if (extra && typeof extra === 'object') Object.assign(err, extra)
   return err
-}
-
-function firstNonEmptyString(candidates) {
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
-  }
-  return ''
-}
-
-function normalizePendingItem(raw, source) {
-  if (!isPlainObject(raw)) return null
-  const requestId = raw.eventId != null
-    ? String(raw.eventId)
-    : (raw.requestId != null ? String(raw.requestId) : (raw.id != null ? String(raw.id) : ''))
-  if (!requestId) return null
-
-  const request = isPlainObject(raw.request) ? raw.request : raw
-  const eventName = typeof raw.event === 'string'
-    ? raw.event
-    : (typeof raw.type === 'string' ? raw.type : '')
-
-  let kind = null
-  if (isApproval(eventName) || raw.kind === 'approval') kind = 'approval'
-  else if (isQuestion(eventName) || raw.kind === 'question') kind = 'question'
-  else if (Array.isArray(request.questions) || Array.isArray(raw.questions)) kind = 'question'
-  else if (request.toolName !== undefined || raw.toolName !== undefined) kind = 'approval'
-  if (!kind) return null
-
-  const toolName = typeof request.toolName === 'string'
-    ? request.toolName
-    : (typeof raw.toolName === 'string' ? raw.toolName : undefined)
-  const callId = request.callId != null
-    ? String(request.callId)
-    : (raw.callId != null ? String(raw.callId) : undefined)
-  const reason = firstNonEmptyString([
-    request.displayReason?.zh,
-    request.displayReason?.en,
-    request.reason,
-    raw.reason,
-  ]) || undefined
-  const questions = Array.isArray(request.questions)
-    ? request.questions
-    : (Array.isArray(raw.questions) ? raw.questions : (kind === 'question' ? [] : undefined))
-
-  return {
-    requestId,
-    eventId: requestId,
-    sessionId: String(raw.agentId ?? raw.sessionId ?? ''),
-    kind,
-    event: eventName || (kind === 'approval' ? 'approval/request' : 'user-questions/request'),
-    ...(toolName !== undefined ? { toolName } : {}),
-    ...(callId !== undefined ? { callId } : {}),
-    ...(reason !== undefined ? { reason } : {}),
-    ...(questions !== undefined ? { questions } : {}),
-    request,
-    source,
-  }
 }
 
 function validatePendingResponse(response) {
@@ -199,27 +139,11 @@ export function createClient(options = {}) {
     return { controller, cleanup }
   }
 
-  // Client-scoped $events tracking for pending approvals/questions
-  // The $events stream — its websocket, its pending map and its listeners — lives
-  // in its own module. The names below are the same ones the rest of the closure
-  // used before, so this extraction moved one seam and nothing else.
+  // Client-scoped $events tracking for pending approvals/questions.
   const events = createEventStream({
     conn,
-    isClosed: () => closed,
     closeSignal: closeController.signal,
-    assertOpen,
-    makeClosedError,
-    makeAbortError,
-    trackTimer,
-    untrackTimer,
-    isPlainObject,
-    normalizePendingItem,
   })
-  const eventListeners = events.listeners
-  const pendingById = events.pending
-  const ensureEvents = events.ensure
-  const stopEventsStream = events.stop
-  const startEventsLoop = events.start
 
   const connect = async signal => {
     assertOpen()
@@ -455,47 +379,23 @@ export function createClient(options = {}) {
 
     const waitMs = watchMs ?? settleMs
     if (includeStream && typeof conn.openStream === 'function') {
-      await ensureEvents({ signal, settleMs: waitMs })
+      await events.ensure({ signal, settleMs: waitMs })
     }
 
-    let stateRes = null
     const sid = String(sessionId)
-    const stateItems = []
-    const stateIds = new Set()
     if (includeState) {
-      stateRes = await rpc('session/state', { request: { sessionId } }, signal)
+      const stateRes = await rpc('session/state', { request: { sessionId } }, signal)
       const statePending = Array.isArray(stateRes?.pendingInput) ? stateRes.pendingInput : []
-      for (const entry of statePending) {
-        const normalized = normalizePendingItem(
+      const stateItems = statePending
+        .map(entry => normalizePendingItem(
           isPlainObject(entry) ? { ...entry, sessionId: entry.sessionId ?? entry.agentId ?? sid } : entry,
           'state',
-        )
-        if (!normalized) continue
-        stateItems.push(normalized)
-        stateIds.add(normalized.requestId)
-      }
-      for (const [id, cached] of pendingById.entries()) {
-        if (cached.sessionId === sid && cached.source === 'state' && !stateIds.has(id)) {
-          pendingById.delete(id)
-        }
-      }
+        ))
+        .filter(Boolean)
+      events.syncStatePending(sid, stateItems)
     }
 
-    const merged = new Map()
-    for (const item of pendingById.values()) {
-      if (item.sessionId === sid) merged.set(item.requestId, item)
-    }
-
-    for (const normalized of stateItems) {
-      if (!merged.has(normalized.requestId)) {
-        merged.set(normalized.requestId, normalized)
-      }
-      if (!pendingById.has(normalized.requestId)) {
-        pendingById.set(normalized.requestId, normalized)
-      }
-    }
-
-    return Array.from(merged.values())
+    return events.listPending(sid)
   }
 
   const respondPending = async (sessionId, requestId, response, options = {}) => {
@@ -506,7 +406,7 @@ export function createClient(options = {}) {
     if (signal?.aborted) throw makeAbortError(signal.reason)
 
     const { outcome, expectedKind } = validatePendingResponse(response)
-    const cached = pendingById.get(String(requestId))
+    const cached = events.getPending(String(requestId))
     if (cached) {
       if (cached.sessionId && cached.sessionId !== String(sessionId)) {
         throw makeTaggedError(
@@ -524,7 +424,7 @@ export function createClient(options = {}) {
 
     let resolvedClientId = explicitClientId != null ? String(explicitClientId) : events.clientId()
     if (!resolvedClientId && typeof conn.openStream === 'function') {
-      const { clientId: ensuredClientId } = await ensureEvents({ signal, settleMs: 0 })
+      const { clientId: ensuredClientId } = await events.ensure({ signal, settleMs: 0 })
       resolvedClientId = events.clientId() ?? ensuredClientId
     }
     if (!resolvedClientId) {
@@ -536,7 +436,7 @@ export function createClient(options = {}) {
       eventId: String(requestId),
       outcome,
     }, signal)
-    pendingById.delete(String(requestId))
+    events.deletePending(String(requestId))
     return {
       ok: true,
       sessionId: String(sessionId),
@@ -568,70 +468,18 @@ export function createClient(options = {}) {
     } = normalizePromptOptions(options)
 
     const startedAt = Date.now()
-    const recorder = createTurnRecorder()
-    // One shape for the counters on every exit path, including the one that never
-    // starts: a cancelled prompt still returns what its callers destructure.
-    const statsOf = recorded => ({ ...recorded.stats, durationMs: Math.max(0, Date.now() - startedAt) })
+    let tracker = createTurnTracker({ sessionId, requestId, mode, assistantStream, startedAt })
     if (signal?.aborted) {
-      return {
-        sessionId: String(sessionId),
-        requestId: String(requestId),
-        status: 'cancelled',
-        text: '',
-        reasoning: '',
-        turn: null,
-        seq: null,
-        stats: statsOf(recorder.snapshot()),
-      }
+      return tracker.result('cancelled')
     }
 
     const { controller: opController, cleanup: cleanupLink } = createLinkedController(signal)
-    const seenSeqs = new Set()
-    let baselineSeq = null
-    let preCursor = null
-    let wasRunning = false
-    let preTurn = null
-    let initialQueueRemaining = 0
-    let promptSent = false
-    let sawTurnActivityAfterPrompt = false
-    let matchedOwnRequest = false
-    let priorTurnEnded = false
-    let activeTurnNum = null
-    let activeExcludedTurn = null
-    let pendingOtherTurns = 0
-    const excludedTurns = new Set()
-    let currentTurn = null
-    let lastSeq = null
-    let streamText = ''
-    let streamReasoning = ''
-    // Turn ownership for the case where preCursor is missing. A turn number is
-    // the only evidence left once the seq floor cannot be trusted: ours is a
-    // turn past the one the session was on, and every other number is history.
-    let ownTurnConfirmed = false
-    let ownedTurnNum = null
-    let foreignTurnFloor = null
     let outcome = null
-
     let timeoutTimer = null
     let snapshotFallbackTimer = null
-    let pendingListener = null
+    let unsubscribeEvents = null
     let onExternalAbort = null
     let onClientClose = null
-
-    const makeResult = (status, extra = {}) => {
-      const recorded = recorder.snapshot()
-      return {
-        sessionId: String(sessionId),
-        requestId: String(requestId),
-        status,
-        text: recorded.text || streamText,
-        reasoning: recorded.reasoning || streamReasoning,
-        turn: currentTurn,
-        seq: lastSeq,
-        stats: statsOf(recorded),
-        ...extra,
-      }
-    }
 
     const settleResolve = res => {
       if (outcome) return
@@ -657,7 +505,7 @@ export function createClient(options = {}) {
             // value and the catch below misses it. Defer the call itself.
             Promise.resolve().then(() => cancelSession(sessionId)).catch(() => {})
           }
-          settleResolve(makeResult('cancelled'))
+          settleResolve(tracker.result('cancelled'))
         }
         signal.addEventListener('abort', onExternalAbort, { once: true })
       }
@@ -670,20 +518,18 @@ export function createClient(options = {}) {
           if (cancelOnTimeout) {
             Promise.resolve().then(() => cancelSession(sessionId)).catch(() => {})
           }
-          settleResolve(makeResult('timed_out'))
+          settleResolve(tracker.result('timed_out'))
         }, timeoutMs))
       }
 
+      let preState = null
       let prePendingItems = []
       try {
-        const preState = await rpc('session/state', { request: { sessionId } }, opController.signal)
-        if (isPlainObject(preState)) {
-          if (isFiniteNumber(preState.cursor)) preCursor = preState.cursor
-          wasRunning = Boolean(preState.running)
-          if (isFiniteNumber(preState.turn)) preTurn = preState.turn
-          if (Array.isArray(preState.queue)) initialQueueRemaining = preState.queue.length
-          if (Array.isArray(preState.pendingInput) && preState.pendingInput.length > 0) {
-            prePendingItems = preState.pendingInput
+        const stateRes = await rpc('session/state', { request: { sessionId } }, opController.signal)
+        if (isPlainObject(stateRes)) {
+          preState = stateRes
+          if (Array.isArray(stateRes.pendingInput) && stateRes.pendingInput.length > 0) {
+            prePendingItems = stateRes.pendingInput
               .map(entry => normalizePendingItem(
                 isPlainObject(entry) ? { ...entry, sessionId: entry.sessionId ?? entry.agentId ?? String(sessionId) } : entry,
                 'state',
@@ -691,14 +537,16 @@ export function createClient(options = {}) {
               .filter(Boolean)
           }
         }
-      } catch (err) {
+      } catch {
         if (closed || closeController.signal.aborted) throw makeClosedError()
-        if (signal?.aborted) return makeResult('cancelled')
+        if (signal?.aborted) return tracker.result('cancelled')
       }
       if (outcome) {
         if (outcome.kind === 'reject') throw outcome.error
         return outcome.result
       }
+
+      tracker = createTurnTracker({ sessionId, requestId, mode, assistantStream, preState, startedAt })
 
       const handledPendingIds = new Set()
       let pendingQueuePromise = Promise.resolve()
@@ -711,7 +559,7 @@ export function createClient(options = {}) {
           return
         }
         if (pendingBehavior === 'return') {
-          settleResolve(makeResult('pending', { pending: item }))
+          settleResolve(tracker.result('pending', { pending: item }))
           return
         }
         pendingQueuePromise = pendingQueuePromise.then(async () => {
@@ -732,17 +580,17 @@ export function createClient(options = {}) {
       }
 
       if (typeof conn.openStream === 'function') {
-        pendingListener = {
+        unsubscribeEvents = events.subscribe({
           sessionId: String(sessionId),
           onWaterfall: handlePendingItem,
-        }
-        eventListeners.add(pendingListener)
-        void startEventsLoop().catch(() => {})
+        })
       }
-      for (const item of prePendingItems) {
-        if (!pendingById.has(item.requestId)) pendingById.set(item.requestId, item)
-        handlePendingItem(item)
-        if (outcome) break
+      if (prePendingItems.length > 0) {
+        events.syncStatePending(String(sessionId), prePendingItems, { prune: false })
+        for (const item of prePendingItems) {
+          handlePendingItem(item)
+          if (outcome) break
+        }
       }
       if (outcome) {
         await pendingQueuePromise.catch(() => {})
@@ -771,340 +619,16 @@ export function createClient(options = {}) {
         signal: opController.signal,
       })
 
-      const resetTurnAccumulation = () => {
-        sawTurnActivityAfterPrompt = false
-        activeTurnNum = null
-        currentTurn = null
-        lastSeq = null
-        streamText = ''
-        streamReasoning = ''
-        recorder.reset()
-      }
-
-      // The seq an event has to clear to belong to this prompt: what the session
-      // had already applied when it was asked (preCursor), plus any snapshot
-      // cursor seen since. preCursor is the load-bearing half -- a replayed or
-      // lagging snapshot can sit behind it, and that snapshot's cursor alone
-      // would let the previous turn's events through as this turn's answer.
-      //
-      // Without preCursor there is no trustworthy floor at all: the first
-      // snapshot a lagging stream hands over can carry cursor 100 while the
-      // events after it are 101/102 from a turn that ended before the prompt was
-      // written. Returning that snapshot's cursor as the floor is what let the
-      // previous turn settle this wait, so the floor goes away and ownership
-      // takes over (claimsOwnTurn).
-      const eventFloor = () => {
-        if (preCursor == null) return null
-        if (baselineSeq == null) return preCursor
-        return Math.max(preCursor, baselineSeq)
-      }
-
-      const strictOwnership = () => preCursor == null
-
-      const noteForeignTurn = turnNum => {
-        if (turnNum === null) return
-        if (foreignTurnFloor == null || turnNum > foreignTurnFloor) foreignTurnFloor = turnNum
-      }
-
-      // Whether an event may count as part of the turn this prompt started.
-      //   requestId match -> ours, whatever the turn number says
-      //   turn number past the floor -> ours, and that number is now the anchor
-      //   anything else -> still history; remember its number and drop it
-      // A turn/end only ever settles after this returns true, so a lagging
-      // snapshot can no longer hand back the previous turn's answer.
-      const claimsOwnTurn = (evTurn, reqMatch, isTurnStart = false) => {
-        if (reqMatch === 'match') {
-          ownTurnConfirmed = true
-          if (evTurn !== null) ownedTurnNum = evTurn
-          return true
-        }
-        if (ownTurnConfirmed) {
-          if (evTurn === null || ownedTurnNum === null) return true
-          return evTurn === ownedTurnNum
-        }
-        if (evTurn === null) return false
-        // A brand-new session has no baseline at all: no snapshot cursor, no
-        // server-side turn number, nothing foreign seen yet. With no floor to
-        // compare against, every turn event falls through to noteForeignTurn()
-        // and the first turn of a fresh session is dropped -- promptAndWait then
-        // waits for a verdict that can never arrive. The first turn-bearing
-        // event here is ours by construction: nothing else has had a chance to
-        // write one.
-        if (isTurnStart && preCursor == null && preTurn == null && foreignTurnFloor == null) {
-          ownTurnConfirmed = true
-          ownedTurnNum = evTurn
-          return true
-        }
-        const turnFloor = preTurn != null ? preTurn : foreignTurnFloor
-        if (turnFloor != null && evTurn > turnFloor) {
-          ownTurnConfirmed = true
-          ownedTurnNum = evTurn
-          return true
-        }
-        noteForeignTurn(evTurn)
-        return false
-      }
-
-      const processEvent = ev => {
-        if (!isPlainObject(ev)) return
-        const seq = isFiniteNumber(ev.seq) ? ev.seq : null
-        if (seq !== null) {
-          if (seenSeqs.has(seq)) return
-          seenSeqs.add(seq)
-          const floor = eventFloor()
-          if (floor != null && seq <= floor) return
-        }
-        if (!promptSent) return
-
-        const reqMatch = matchEventRequestId(ev, requestId)
-        const evTurn = isFiniteNumber(ev.data?.turn) ? ev.data.turn : null
-        const isTurnStart = ev.type === 'turn/start' || ev.type === 'turn/started'
-        const isTurnTerminal = ev.type === 'turn/end'
-          || ev.type === 'turn/completed'
-          || ev.type === 'turn/error'
-          || ev.type === 'agent/error'
-          || ev.type === 'assistant/error'
-          || ev.type === 'turn/cancelled'
-          || ev.type === 'turn/canceled'
-        const isSamePreTurn = preTurn != null && evTurn !== null && evTurn === preTurn
-
-        if (wasRunning && mode === 'queue') {
-          if (reqMatch === 'match') {
-            matchedOwnRequest = true
-            initialQueueRemaining = 0
-            pendingOtherTurns = 0
-            activeExcludedTurn = null
-            if (evTurn !== null) {
-              excludedTurns.delete(evTurn)
-              activeTurnNum = evTurn
-            }
-            sawTurnActivityAfterPrompt = true
-          } else if (!matchedOwnRequest) {
-            if (isSamePreTurn) {
-              if (isTurnTerminal) priorTurnEnded = true
-              return
-            }
-
-            if (activeExcludedTurn !== null) {
-              if (isTurnStart && evTurn !== null && activeExcludedTurn !== 'anon' && evTurn !== activeExcludedTurn) {
-                activeExcludedTurn = null
-              } else if (evTurn === null || evTurn === activeExcludedTurn || activeExcludedTurn === 'anon') {
-                if (activeExcludedTurn === 'anon' && evTurn !== null) {
-                  excludedTurns.add(evTurn)
-                  activeExcludedTurn = isTurnTerminal ? null : evTurn
-                } else if (isTurnTerminal) {
-                  activeExcludedTurn = null
-                }
-                return
-              }
-            }
-
-            if (evTurn !== null && excludedTurns.has(evTurn)) {
-              if (isTurnTerminal && activeExcludedTurn === evTurn) activeExcludedTurn = null
-              return
-            }
-
-            if (reqMatch === 'other') {
-              if (sawTurnActivityAfterPrompt) {
-                const turnToExclude = evTurn ?? activeTurnNum ?? currentTurn
-                if (turnToExclude !== null) {
-                  excludedTurns.add(turnToExclude)
-                  activeExcludedTurn = isTurnTerminal ? null : turnToExclude
-                } else {
-                  activeExcludedTurn = isTurnTerminal ? null : 'anon'
-                }
-                resetTurnAccumulation()
-                return
-              }
-              if (evTurn !== null) {
-                excludedTurns.add(evTurn)
-                activeExcludedTurn = isTurnTerminal ? null : evTurn
-                return
-              }
-              if (priorTurnEnded) {
-                if (isTurnStart) {
-                  activeExcludedTurn = 'anon'
-                } else if (!isTurnTerminal) {
-                  pendingOtherTurns += 1
-                }
-              }
-              return
-            }
-
-            if (!sawTurnActivityAfterPrompt) {
-              const wouldFlip = (isTurnStart && !isSamePreTurn)
-                || (preTurn != null && evTurn !== null && evTurn !== preTurn)
-              if (wouldFlip) {
-                if (pendingOtherTurns > 0 || initialQueueRemaining > 0) {
-                  if (pendingOtherTurns > 0) pendingOtherTurns -= 1
-                  if (initialQueueRemaining > 0) initialQueueRemaining -= 1
-                  if (evTurn !== null) excludedTurns.add(evTurn)
-                  activeExcludedTurn = isTurnTerminal ? null : (evTurn ?? 'anon')
-                  return
-                }
-                activeExcludedTurn = null
-                sawTurnActivityAfterPrompt = true
-                activeTurnNum = evTurn
-              } else {
-                if (isTurnTerminal) {
-                  priorTurnEnded = true
-                  if (pendingOtherTurns > 0 && activeExcludedTurn === null) {
-                    pendingOtherTurns -= 1
-                  }
-                }
-                return
-              }
-            }
-          }
-
-          if (!sawTurnActivityAfterPrompt) {
-            return
-          }
-        }
-
-        // No trustworthy seq floor (session/state never said where the session
-        // was), so the event has to prove the turn is ours before it can touch
-        // the result. This is what keeps a lagging snapshot's turn/end from
-        // settling with the previous turn's text; a wait that never gets proof
-        // times out instead of answering with history.
-        if (strictOwnership() && !claimsOwnTurn(evTurn, reqMatch, isTurnStart)) return
-
-        if (seq !== null) lastSeq = seq
-        recorder.noteEvent()
-        if (evTurn !== null) {
-          currentTurn = evTurn
-          if (activeTurnNum == null) activeTurnNum = evTurn
-        }
-
-        if (ev.type === 'assistant/message') {
-          recorder.noteAssistant(ev)
-          return
-        }
-
-        if (ev.type === 'tool/call' || ev.type === 'tool/ptc-dispatch') {
-          recorder.noteToolCall()
-          return
-        }
-
-        if (ev.type === 'turn/start' || ev.type === 'turn/started') {
-          recorder.noteStep()
-          return
-        }
-
-        const verdict = turnVerdictOf(ev)
-        if (verdict) {
-          settleResolve(verdict.status === 'error'
-            ? makeResult('error', { error: verdict.error })
-            : makeResult(verdict.status))
-        }
-      }
-
       let streamEnded = false
       const streamTask = (async () => {
         try {
           for await (const frame of stream) {
             if (outcome || opController.signal.aborted) break
-            if (!isPlainObject(frame)) continue
-            if (frame.type === 'snapshot') {
-              const cursor = isFiniteNumber(frame.cursor) ? frame.cursor : -1
-              const records = Array.isArray(frame.records) ? frame.records : []
-              if (!promptSent) {
-                for (const rec of records) {
-                  const ev = isPlainObject(rec) && 'event' in rec ? rec.event : rec
-                  if (isFiniteNumber(ev?.seq)) seenSeqs.add(ev.seq)
-                  // Everything a snapshot hands over before the prompt went out
-                  // is history; its turn numbers anchor what "a newer turn"
-                  // means when session/state never gave us one.
-                  noteForeignTurn(isFiniteNumber(ev?.data?.turn) ? ev.data.turn : null)
-                }
-                if (cursor >= 0) baselineSeq = baselineSeq == null ? cursor : Math.max(baselineSeq, cursor)
-                markSnapshotReady()
-              } else {
-                markSnapshotReady()
-                const effectiveBaseline = eventFloor()
-                let matchedPromptInSnapshot = false
-                for (const rec of records) {
-                  const ev = isPlainObject(rec) && 'event' in rec ? rec.event : rec
-                  if (!isPlainObject(ev)) continue
-                  if (matchEventRequestId(ev, requestId) === 'match') {
-                    matchedPromptInSnapshot = true
-                  }
-                  if (effectiveBaseline != null) {
-                    if (isFiniteNumber(ev.seq)) {
-                      if (ev.seq <= effectiveBaseline) {
-                        seenSeqs.add(ev.seq)
-                        noteForeignTurn(isFiniteNumber(ev.data?.turn) ? ev.data.turn : null)
-                        continue
-                      }
-                      processEvent(ev)
-                    } else if (matchedPromptInSnapshot) {
-                      processEvent(ev)
-                    }
-                  } else if (matchedPromptInSnapshot || (cursor >= 0 && isFiniteNumber(ev.seq) && ev.seq > cursor)) {
-                    processEvent(ev)
-                  } else if (isFiniteNumber(ev.seq)) {
-                    seenSeqs.add(ev.seq)
-                    noteForeignTurn(isFiniteNumber(ev.data?.turn) ? ev.data.turn : null)
-                  }
-                  if (outcome) break
-                }
-                if (cursor >= 0) baselineSeq = baselineSeq == null ? cursor : Math.max(baselineSeq, cursor)
-              }
-              continue
-            }
-            if (frame.type === 'event') {
-              processEvent(frame.event)
-              continue
-            }
-            if (frame.type === 'assistant-stream' && promptSent && assistantStream !== false) {
-              const inner = isPlainObject(frame.frame) ? frame.frame : {}
-              const innerTurn = isFiniteNumber(inner.turn) ? inner.turn : null
-              if (wasRunning && mode === 'queue') {
-                if (!matchedOwnRequest) {
-                  if (innerTurn !== null && preTurn != null && innerTurn === preTurn) {
-                    continue
-                  }
-                  if (innerTurn !== null && excludedTurns.has(innerTurn)) {
-                    continue
-                  }
-                  if (activeExcludedTurn !== null && (innerTurn === null || innerTurn === activeExcludedTurn || activeExcludedTurn === 'anon')) {
-                    continue
-                  }
-                  if (!sawTurnActivityAfterPrompt && preTurn != null && innerTurn !== null && innerTurn !== preTurn) {
-                    if (pendingOtherTurns > 0 || initialQueueRemaining > 0) {
-                      if (pendingOtherTurns > 0) pendingOtherTurns -= 1
-                      if (initialQueueRemaining > 0) initialQueueRemaining -= 1
-                      excludedTurns.add(innerTurn)
-                      activeExcludedTurn = innerTurn
-                      continue
-                    }
-                    activeExcludedTurn = null
-                    sawTurnActivityAfterPrompt = true
-                    activeTurnNum = innerTurn
-                  }
-                }
-                if (!sawTurnActivityAfterPrompt) {
-                  continue
-                }
-              }
-              // Deltas are content too: same ownership gate as events, so a
-              // lagging stream cannot paint the previous turn into this result.
-              if (strictOwnership() && !claimsOwnTurn(innerTurn, 'none')) continue
-              if (inner.type === 'start') {
-                recorder.noteStep()
-                if (innerTurn !== null) {
-                  currentTurn = innerTurn
-                  activeTurnNum = innerTurn
-                }
-              } else if (inner.type === 'chunk') {
-                recorder.noteDelta()
-                if (innerTurn !== null && activeTurnNum == null) activeTurnNum = innerTurn
-                if (inner.chunk?.type === 'text-delta' && typeof inner.chunk.text === 'string') {
-                  streamText += inner.chunk.text
-                } else if (inner.chunk?.type === 'reasoning-delta' && typeof inner.chunk.text === 'string') {
-                  streamReasoning += inner.chunk.text
-                }
-              }
+            const { snapshot, verdict } = tracker.feed(frame)
+            if (snapshot) markSnapshotReady()
+            if (verdict) {
+              settleResolve(tracker.result())
+              break
             }
           }
         } finally {
@@ -1149,11 +673,11 @@ export function createClient(options = {}) {
           return outcome.result
         }
         if (closed || closeController.signal.aborted) throw makeClosedError()
-        if (signal?.aborted) return makeResult('cancelled')
+        if (signal?.aborted) return tracker.result('cancelled')
         throw makeTaggedError('session stream ended before turn completion for ' + sessionId, 'ERR_STREAM_ENDED')
       }
 
-      promptSent = true
+      tracker.notePromptSent()
       const promptPromise = rpc('session/prompt', {
         request: {
           sessionId,
@@ -1194,12 +718,12 @@ export function createClient(options = {}) {
       }
 
       if (closed || closeController.signal.aborted) throw makeClosedError()
-      if (signal?.aborted) return makeResult('cancelled')
+      if (signal?.aborted) return tracker.result('cancelled')
       throw makeTaggedError('session stream ended before turn completion for ' + sessionId, 'ERR_STREAM_ENDED')
     } finally {
       untrackTimer(timeoutTimer)
       untrackTimer(snapshotFallbackTimer)
-      if (pendingListener) eventListeners.delete(pendingListener)
+      unsubscribeEvents?.()
       if (onClientClose) closeController.signal.removeEventListener('abort', onClientClose)
       if (onExternalAbort && signal) signal.removeEventListener('abort', onExternalAbort)
       try { opController.abort() } catch {}
@@ -1255,7 +779,7 @@ export function createClient(options = {}) {
       clearTimeout(timer)
     }
     activeTimers.clear()
-    stopEventsStream()
+    events.stop()
 
     const closeRes = typeof conn.close === 'function' ? conn.close() : undefined
     const cleanupRes = typeof conn.cleanup === 'function' && conn.cleanup !== conn.close
