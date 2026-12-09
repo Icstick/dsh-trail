@@ -9,84 +9,22 @@
 // Anything a layer or the keymap did not consume falls through, so callers
 // can treat `false` as "not mine" and handle global actions.
 
-import { segmentGraphemes } from './width.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import {
+  PASTE_START,
+  PASTE_END,
+  PASTE_TIMEOUT_MS,
+  isPrintable,
+  clampCursor,
+  lineStart,
+  lineEnd,
+  editLineKey,
+  findPasteEscape,
+  createPasteWatchdog,
+} from './input-editor.mjs'
 
-const isPrintable = key => {
-  if (typeof key !== 'string' || key.length === 0) return false
-  const code = key.codePointAt(0)
-  if (code === undefined || code < 0x20 || code === 0x7f) return false
-  if (code >= 0x80 && code <= 0x9f) return false
-  return true
-}
-
-const graphemeBoundaries = text => {
-  const bounds = [0]
-  let offset = 0
-  for (const seg of segmentGraphemes(text)) {
-    offset += seg.length
-    bounds.push(offset)
-  }
-  return bounds
-}
-
-const clampCursor = (pos, text) => {
-  const len = text.length
-  if (!Number.isFinite(pos)) return len
-  const clamped = Math.max(0, Math.min(len, Math.floor(pos)))
-  const bounds = graphemeBoundaries(text)
-  let best = 0
-  for (const b of bounds) {
-    if (b <= clamped) best = b
-    else break
-  }
-  return best
-}
-
-const prevGrapheme = (text, pos) => {
-  const bounds = graphemeBoundaries(text)
-  let prev = 0
-  for (const b of bounds) {
-    if (b < pos) prev = b
-    else break
-  }
-  return prev
-}
-
-const nextGrapheme = (text, pos) => {
-  const bounds = graphemeBoundaries(text)
-  for (const b of bounds) {
-    if (b > pos) return b
-  }
-  return text.length
-}
-
-const lineStart = (text, pos) => {
-  if (pos <= 0) return 0
-  const idx = text.lastIndexOf('\n', pos - 1)
-  return idx === -1 ? 0 : idx + 1
-}
-
-const lineEnd = (text, pos) => {
-  const idx = text.indexOf('\n', pos)
-  return idx === -1 ? text.length : idx
-}
-
-const prevWordStart = (text, pos) => {
-  if (pos <= 0) return 0
-  const segs = segmentGraphemes(text.slice(0, pos))
-  let i = segs.length
-  if (i > 0 && segs[i - 1] === '\n') {
-    i -= 1
-  } else {
-    while (i > 0 && (segs[i - 1] === ' ' || segs[i - 1] === '\t')) i -= 1
-    while (i > 0 && segs[i - 1] !== ' ' && segs[i - 1] !== '\t' && segs[i - 1] !== '\n') i -= 1
-  }
-  let offset = 0
-  for (let k = 0; k < i; k += 1) offset += segs[k].length
-  return offset
-}
+export { PASTE_TIMEOUT_MS, findPasteEscape, createPasteWatchdog }
 
 // C4: terminals that send no bracketed-paste marker still paste -- they just send
 // a burst of characters very fast. Past a threshold, treat it as a paste: the text
@@ -94,64 +32,6 @@ const prevWordStart = (text, pos) => {
 const PASTE_BURST_GAP_MS = 25
 const PASTE_BURST_MIN = 4
 const PASTE_BURST_RESET_MS = 40
-
-// A paste that never gets its closing marker used to hold the keyboard until the
-// process was killed: every key went into the composer, and the app-level escape
-// hatch (Ctrl+C) was stripped to an empty string and swallowed. Two things end it
-// now -- an escape key inside the stream, and a watchdog that gives up when the
-// data stops arriving. Both live here so the session composer and the Home Menu
-// input stream use the same rule.
-export const PASTE_TIMEOUT_MS = 1000
-
-// Bytes that begin an ECMA-48 sequence after ESC. An ESC followed by one of these
-// is part of an escape sequence (CSI, SS3, OSC, DCS, SOS, PM, APC), not an Esc key.
-const ESC_SEQUENCE_INTRODUCERS = new Set([0x5b, 0x4f, 0x5d, 0x50, 0x58, 0x5e, 0x5f])
-
-/**
- * Index of the first key inside a paste stream that should break out of it.
- * Ctrl+C and Ctrl+Z are unambiguous. ESC counts when it is not the start of an
- * escape sequence; with `trailingEsc` it also counts as the last character of the
- * chunk (a real Esc press), which the raw stream reader turns off because a
- * trailing ESC there may be the beginning of a split closing marker.
- * @returns the index, or -1 when the text carries no escape key.
- */
-export function findPasteEscape(text, { trailingEsc = true } = {}) {
-  const str = String(text ?? '')
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i)
-    if (code === 0x03 || code === 0x1a) return i
-    if (code !== 0x1b) continue
-    const atEnd = i + 1 >= str.length
-    if (atEnd) {
-      if (trailingEsc) return i
-      continue
-    }
-    if (!ESC_SEQUENCE_INTRODUCERS.has(str.charCodeAt(i + 1))) return i
-  }
-  return -1
-}
-
-/**
- * One timer for "the paste stalled". Arm it on every chunk that belongs to the
- * paste; when it fires the owner resets its own paste state.
- */
-export function createPasteWatchdog({ timeoutMs = PASTE_TIMEOUT_MS, onExpire = () => {} } = {}) {
-  let timer = null
-  const clear = () => {
-    if (timer === null) return
-    clearTimeout(timer)
-    timer = null
-  }
-  const arm = () => {
-    clear()
-    timer = setTimeout(() => {
-      timer = null
-      try { onExpire() } catch {}
-    }, timeoutMs)
-    timer.unref?.()
-  }
-  return { arm, clear }
-}
 
 export function createBottom({ layers, keymap, state: shared, onRedraw = () => {}, pasteTimeoutMs = PASTE_TIMEOUT_MS }) {
   const state = shared ?? {
@@ -186,6 +66,11 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
 
   const clearBurstTimer = () => {
     if (burstTimer) { clearTimeout(burstTimer); burstTimer = null }
+  }
+
+  const breakTypingGroup = () => {
+    typingGroupOpen = false
+    if (typingTimer) { clearTimeout(typingTimer); typingTimer = null }
   }
 
   // Leaving paste mode, for any of the three reasons: the closing marker arrived,
@@ -230,11 +115,6 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     if (undoStack.length > 200) undoStack.shift()
   }
 
-  const breakTypingGroup = () => {
-    typingGroupOpen = false
-    if (typingTimer) { clearTimeout(typingTimer); typingTimer = null }
-  }
-
   const syncExternal = () => {
     const current = String(state.input ?? '')
     if (current !== lastKnownInput) {
@@ -267,6 +147,20 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     const cur = clampCursor(state.cursor, state.input)
     const next = state.input.slice(0, cur) + chunk + state.input.slice(cur)
     applyEdit(next, cur + chunk.length)
+  }
+
+  const applyLineEditResult = res => {
+    if (res.changed) {
+      breakTypingGroup()
+      snapshotForUndo()
+      applyEdit(res.text, res.cursor)
+      onRedraw()
+    } else if (res.moved) {
+      state.cursor = res.cursor
+      breakTypingGroup()
+      onRedraw()
+    }
+    return true
   }
 
   const setInput = value => {
@@ -317,7 +211,7 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     syncExternal()
 
     // 1. paste
-    if (rawKey === '\u001b[200~') {
+    if (rawKey === PASTE_START) {
       breakTypingGroup()
       snapshotForUndo()
       clearBurstTimer()
@@ -327,7 +221,7 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
       pasteWatchdog.arm()
       return true
     }
-    if (rawKey === '\u001b[201~') {
+    if (rawKey === PASTE_END) {
       endPaste()
       return true
     }
@@ -381,27 +275,16 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
           onRedraw()
           return true
         case 'input:clear': {
-          const cur = clampCursor(state.cursor, state.input)
-          const start = lineStart(state.input, cur)
-          if (cur > start) {
-            breakTypingGroup(); snapshotForUndo()
-            applyEdit(state.input.slice(0, start) + state.input.slice(cur), start)
-            onRedraw()
-          }
-          return true
+          const res = editLineKey(state.input, state.cursor, '\u0015', { multiline: true })
+          return applyLineEditResult(res)
         }
         case 'input:undo':
           return undo()
         case 'input:redo':
           return redo()
         case 'input:backspace': {
-          const cur = clampCursor(state.cursor, state.input)
-          if (cur === 0) return true
-          breakTypingGroup(); snapshotForUndo()
-          const prev = prevGrapheme(state.input, cur)
-          applyEdit(state.input.slice(0, prev) + state.input.slice(cur), prev)
-          onRedraw()
-          return true
+          const res = editLineKey(state.input, state.cursor, '\b', { multiline: true })
+          return applyLineEditResult(res)
         }
         default:
           return false
@@ -409,83 +292,12 @@ export function createBottom({ layers, keymap, state: shared, onRedraw = () => {
     }
 
     // 3b. Cursor movement & line-editing primitives
-    if (key === '\u001b[D') {
-      const cur = clampCursor(state.cursor, state.input)
-      const prev = prevGrapheme(state.input, cur)
-      if (prev !== cur) { state.cursor = prev; breakTypingGroup(); onRedraw() }
-      return true
-    }
-    if (key === '\u001b[C') {
-      const cur = clampCursor(state.cursor, state.input)
-      const next = nextGrapheme(state.input, cur)
-      if (next !== cur) { state.cursor = next; breakTypingGroup(); onRedraw() }
-      return true
-    }
-    if (key === '\u0001') {
-      const cur = clampCursor(state.cursor, state.input)
-      const start = lineStart(state.input, cur)
-      if (start !== cur) { state.cursor = start; breakTypingGroup(); onRedraw() }
-      return true
-    }
-    if (key === '\u0005') {
-      const cur = clampCursor(state.cursor, state.input)
-      const end = lineEnd(state.input, cur)
-      if (end !== cur) { state.cursor = end; breakTypingGroup(); onRedraw() }
-      return true
-    }
-    if (key === '\u001b[H') {
-      if (state.input.length === 0) return false
-      const cur = clampCursor(state.cursor, state.input)
-      const start = lineStart(state.input, cur)
-      if (start !== cur) { state.cursor = start; breakTypingGroup(); onRedraw() }
-      return true
-    }
-    if (key === '\u001b[F') {
-      if (state.input.length === 0) return false
-      const cur = clampCursor(state.cursor, state.input)
-      const end = lineEnd(state.input, cur)
-      if (end !== cur) { state.cursor = end; breakTypingGroup(); onRedraw() }
-      return true
-    }
-    if (key === '\b') {
-      const cur = clampCursor(state.cursor, state.input)
-      if (cur === 0) return true
-      breakTypingGroup(); snapshotForUndo()
-      const prev = prevGrapheme(state.input, cur)
-      applyEdit(state.input.slice(0, prev) + state.input.slice(cur), prev)
-      onRedraw()
-      return true
-    }
-    if (key === '\u001b[3~') {
-      const cur = clampCursor(state.cursor, state.input)
-      if (cur >= state.input.length) return true
-      breakTypingGroup(); snapshotForUndo()
-      const next = nextGrapheme(state.input, cur)
-      applyEdit(state.input.slice(0, cur) + state.input.slice(next), cur)
-      onRedraw()
-      return true
-    }
-    if (key === '\u0017' || key === '\u001b\u007f' || key === '\u001b\b') {
-      const cur = clampCursor(state.cursor, state.input)
-      if (cur === 0) return true
-      breakTypingGroup(); snapshotForUndo()
-      const start = prevWordStart(state.input, cur)
-      applyEdit(state.input.slice(0, start) + state.input.slice(cur), start)
-      onRedraw()
-      return true
-    }
-    if (key === '\u000b') {
-      const cur = clampCursor(state.cursor, state.input)
-      if (cur >= state.input.length) return true
-      let end = lineEnd(state.input, cur)
-      if (end === cur && state.input[cur] === '\n') end = cur + 1
-      if (end > cur) {
-        breakTypingGroup(); snapshotForUndo()
-        applyEdit(state.input.slice(0, cur) + state.input.slice(end), cur)
-        onRedraw()
-      }
-      return true
-    }
+    const lineEdit = editLineKey(state.input, state.cursor, key, {
+      multiline: true,
+      emptyHomeEndPassesThrough: true,
+    })
+    if (lineEdit.matched) return applyLineEditResult(lineEdit)
+
     if (key === '\u0019') {
       return redo()
     }

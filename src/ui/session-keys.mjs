@@ -5,11 +5,11 @@
 // then plain text. A key must be offered to the most specific consumer first.
 import process from 'node:process'
 import { LEVELS } from './detail.mjs'
-import { tokenizeKeys, normalizeKey } from './keymap.mjs'
+import { normalizeKey } from './keymap.mjs'
 import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { findToggleTarget, toggleThinkingFold, toggleUnitFold, createFoldState, isFoldState } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
-import { findPasteEscape } from './bottom.mjs'
+import { PASTE_START, PASTE_END, createInputProcessor } from './input-editor.mjs'
 
 // Notes shown by the split and fold keys.
 const LABELS = Object.freeze({
@@ -23,8 +23,7 @@ const LABELS = Object.freeze({
   nothingToSelect: '没有可选的内容',
 })
 
-const INCOMPLETE_CSI_OR_SS3_RE = /(?:\x1b\[[0-9:;<=>?]*[ -/]*|\x1bO)$/u
-const PARTIAL_PASTE_END_RE = /\x1b(?:\[(?:2(?:01?)?)?)?$/u
+const SGR_MOUSE_RE = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u
 
 /**
  * @param ctx the view's state and callbacks
@@ -91,13 +90,7 @@ export function attachKeys(ctx, input = process.stdin) {
     }
   }
 
-  let escBuffer = ''
-  let escTimer = null
   let burstRefreshTimer = null
-
-  const clearEscTimer = () => {
-    if (escTimer !== null) { clearTimeout(escTimer); escTimer = null }
-  }
 
   const clearBurstRefreshTimer = () => {
     if (burstRefreshTimer !== null) { clearTimeout(burstRefreshTimer); burstRefreshTimer = null }
@@ -118,420 +111,348 @@ export function attachKeys(ctx, input = process.stdin) {
     onLayerChange: () => { panes.prefix = false },
   }
 
-  const dispatchTokens = (tokens, stateFlags) => {
-    for (const key of tokens) {
-      if (key === '\u001b[200~') {
-        bottom.handleKey(key, bottomCtx)
-        syncUiFlags()
-        return 'enter-paste'
-      }
-
-      const norm = normalizeKey(key)
-
-      // Global bindings come from the keymap table, so [keybindings] in the config
-      // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
-      const global = keymap.resolve(key, 'global')
-      if (global?.action === 'app:quit') {
-        if (typeof onExit === 'function') onExit()
-        else { restore?.(); process.exit(0) }
-        return 'quit'
-      }
-      if (appearance?.splitKeys === 'alt' && /^\u001b\[1;3[ABCD]$/u.test(norm)) {
-        panes.focusNext()
-        scheduleRedraw()
-        continue
-      }
-      if (global?.action === 'app:prefix') {
-        panes.prefix = !panes.prefix
-        scheduleRedraw()
-        continue
-      }
-      if (panes.prefix) {
-        panes.prefix = false
-        if (norm === 'w') panes.focusNext()
-        else if (norm === 'o') {
-          if (panes.count > 1) panes.toggleSplit()
-          else if (typeof openSplitPicker === 'function') void openSplitPicker(null)
-          else showNote(LABELS.noSecondSession, 'warn')
-        } else if (norm === 'z') {
-          panes.toggleSplit()
-        } else if (norm === '-' || norm === '"') {
-          if (panes.count > 1) {
-            panes.setOrientation('horizontal', { ensureSplit: true })
-          } else if (typeof openSplitPicker === 'function') void openSplitPicker('horizontal')
-          else showNote(LABELS.noSecondSession, 'warn')
-        } else if (norm === '|' || norm === '\\' || norm === '%') {
-          if (panes.count > 1) {
-            panes.setOrientation('vertical', { ensureSplit: true })
-          } else if (typeof openSplitPicker === 'function') void openSplitPicker('vertical')
-          else showNote(LABELS.noSecondSession, 'warn')
-        } else if (norm === 'h') {
-          if (typeof onHome === 'function') onHome()
-        } else if (norm === 's') {
-          if (typeof swapPanes === 'function') swapPanes()
-          else panes.swapPanes()
-        } else if (norm === 'n') {
-          if (typeof openSplitNew === 'function') void openSplitNew()
-        } else if (norm === '<') {
-          adjustSplitRatio?.(-0.05)
-        } else if (norm === '>') {
-          adjustSplitRatio?.(0.05)
-        } else if (norm === '=') {
-          resetSplitRatio?.()
-        } else if (norm === 'r') {
-          if (typeof openRecentSwitcher === 'function') void openRecentSwitcher()
-        } else if (norm === 'x') {
-          const res = panes.closePane()
-          if (!res.closed) {
-            showNote(LABELS.lastPane, 'warn')
-          } else if (res.wasSession) {
-            stateFlags.needsCompletionRefresh = true
-          }
-        }
-        scheduleRedraw()
-        continue
-      }
-
-      const activePanel = panes.activePanel ?? null
-      const focusedPane = panes.focusedPane
-      const targetTool = activePanel ?? (typeof focusedPane?.handleKey === 'function' ? focusedPane : null)
-      if (targetTool) {
-        const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
-        if (mouse) {
-          const button = Number(mouse[1])
-          const mx = Number(mouse[2])
-          const my = Number(mouse[3])
-          const mKind = mouse[4]
-          const hit = (!activePanel && panes.split && panes.count > 1 && typeof paneIndexAt === 'function')
-            ? paneIndexAt(mx, my)
-            : null
-          if (button === 0 && mKind === 'M' && hit !== null && hit !== undefined && hit !== panes.focus) {
-            panes.setFocus(hit)
-            scheduleRedraw()
-          } else if (button === 64) {
-            scrollBy(3, hit)
-          } else if (button === 65) {
-            scrollBy(-3, hit)
-          }
-          continue
-        }
-        if (layers?.handleKey) {
-          const before = layers.all?.length ?? 0
-          if (layers.handleKey(key, bottomCtx)) {
-            if ((layers.all?.length ?? 0) !== before) bottomCtx.onLayerChange?.()
-            syncUiFlags()
-            scheduleRedraw()
-            continue
-          }
-        }
-        if (typeof targetTool.handleKey === 'function' && targetTool.handleKey(norm, key)) {
-          scheduleUrgentRedraw()
-          continue
-        }
-      }
-      if (global?.action === 'tools:cycle-level') {
-        const activeProcessStyle = normalizeProcessStyle(appearance?.processStyle)
-        const target = findToggleTarget(panes.state, {
-          anchor: ui.anchor,
-          details: details.values,
-          processStyle: activeProcessStyle,
-        })
-        if (target?.kind === 'process') {
-          if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
-          const res = toggleUnitFold(ui.folded, panes.state, target.id, {
-            details: details.values,
-            processStyle: activeProcessStyle,
-          })
-          showNote(LABELS.stepsFoldedPrefix + res.id + LABELS.stepsFoldedSuffix, 'info')
-          scheduleRedraw()
-          continue
-        }
-        if (target?.kind === 'thinking') {
-          if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
-          toggleThinkingFold(ui.folded, panes.state, target.id, {
-            details: details.values,
-            processStyle: activeProcessStyle,
-          })
-          showNote(LABELS.thinkingToggled, 'info')
-          scheduleRedraw()
-          continue
-        }
-        const levels = LEVELS.toolCall
-        const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
-        if (typeof appearance?.setDetail === 'function') appearance.setDetail('toolCall', next)
-        else details.set('toolCall', next)
-        showNote('toolCall=' + next, 'info')
-        scheduleRedraw()
-        continue
-      }
-
-      if ((burstRefreshTimer !== null || stateFlags.needsCompletionRefresh) && (norm === '\t' || norm === '\r' || norm === '\n')) {
-        clearBurstRefreshTimer()
-        refreshCompletions?.()
-        stateFlags.needsCompletionRefresh = false
-      }
-
-      // Prompt history navigation (Alt+P/N or Ctrl+Up/Down) before view scroll/bottom
-      if (norm === '\u001bp' || norm === '\u001b[1;5A') {
-        if (typeof historyPrev === 'function' && historyPrev()) {
-          stateFlags.needsCompletionRefresh = true
-          scheduleRedraw()
-        }
-        continue
-      }
-      if (norm === '\u001bn' || norm === '\u001b[1;5B') {
-        if (typeof historyNext === 'function' && historyNext()) {
-          stateFlags.needsCompletionRefresh = true
-          scheduleRedraw()
-        }
-        continue
-      }
-
-      // Tab when completion popup is closed: trigger completion or apply single/LCP match
-      if (norm === '\t' && (!Array.isArray(ui.completions) || ui.completions.length === 0)) {
-        if (ui.input.startsWith('/') || /(^|\s)@[^\s@]*$/u.test(ui.input)) {
-          refreshCompletions?.()
-          if (Array.isArray(ui.completions) && ui.completions.length === 1) {
-            const only = ui.completions[0]
-            const next = applyCompletion(ui.input, only)
-            ui.input = next
-            ui.cursor = typeof only.nextCursor === 'number' ? only.nextCursor : next.length
-            if ((only.source === 'at' && only.kind === 'directory') || (only.source !== 'at' && next.endsWith(' '))) {
-              refreshCompletions?.()
-            } else {
-              ui.completions = []
-              ui.completionIndex = 0
-            }
-          } else if (Array.isArray(ui.completions) && ui.completions.length > 1) {
-            const nonAt = ui.completions.every(c => c.source !== 'at')
-            if (nonAt) {
-              const lcp = longestCommonPrefix(ui.completions.map(c => c.replace))
-              if (lcp.length > ui.input.length) {
-                ui.input = lcp
-                ui.cursor = lcp.length
-                refreshCompletions?.()
-              }
-            }
-          }
-          scheduleRedraw()
-          continue
-        }
-      }
-
-      // Composer + layer stack own input, undo, paste, layers and plain text.
-      const beforeInput = ui.input
-      if (bottom.handleKey(key, bottomCtx)) {
-        syncUiFlags()
-        if (ui.input !== beforeInput) stateFlags.needsCompletionRefresh = true
-        scheduleRedraw()
-        continue
-      }
-
-      if (global?.action === 'app:cancel') {
-        // A5: clear the draft before cancelling the turn.
-        if (ui.input.length > 0) {
-          ui.input = ''
-          ui.cursor = 0
-          stateFlags.needsCompletionRefresh = true
-          scheduleRedraw()
-          continue
-        }
-        void cancel()
-        continue
-      }
-      if (norm === '\r' || norm === '\n') {
-        clearBurstRefreshTimer()
-        void submit()
-        continue
-      }
-      if (norm === '\u001b') {
-        if (ui.editing) {
-          ui.editing = null
-          ui.input = ''
-          ui.cursor = 0
-          stateFlags.needsCompletionRefresh = true
-          scheduleRedraw()
-          continue
-        }
-        if (ui.popupOverride) { ui.popupOverride = null; scheduleRedraw(); continue }
-        if (ui.completions?.length > 0) { ui.completions = []; ui.completionIndex = 0; scheduleRedraw(); continue }
-        if (ui.search) { ui.search = null; scheduleRedraw(); continue }
-        // The anchor is the last thing Esc gives up: a panel or a completion list
-        // on top of it should close first.
-        if (ui.anchor) { ui.anchor = null; ui.selectedCodeBlock = null; scheduleRedraw(); continue }
-        if (ui.steer) { ui.steer = false; scheduleRedraw() }
-        continue
-      }
-      if (norm === '\u001bc') {
-        cycleCodeBlock?.(1)
-        scheduleRedraw()
-        continue
-      }
-      if ((norm === '\u0007' || norm === '\u001bg') && ui.search?.matches?.length > 0) {
-        jumpSearch?.(1)
-        scheduleRedraw()
-        continue
-      }
-      const mouse = /^\u001b\[<(\d+);(\d+);(\d+)([Mm])$/u.exec(key)
-      if (mouse) {
-        const button = Number(mouse[1])
-        const mx = Number(mouse[2])
-        const my = Number(mouse[3])
-        const kind = mouse[4]
-        const hit = (panes.split && panes.count > 1 && typeof paneIndexAt === 'function')
-          ? paneIndexAt(mx, my)
-          : null
-        if (button === 0 && kind === 'M' && hit !== null && hit !== undefined && hit !== panes.focus) {
-          panes.setFocus(hit)
-          scheduleRedraw()
-        } else if (button === 64) {
-          scrollBy(3, hit)
-        } else if (button === 65) {
-          scrollBy(-3, hit)
-        }
-        continue
-      }
-
-      // Ctrl+P / Ctrl+N and viewport bindings (including normalized SS3/VT keys).
-      const view = keymap.resolve(key, 'view') ?? keymap.resolve(norm, 'view')
-      if (view?.action === 'unit:prev' || view?.action === 'unit:next') {
-        const moved = moveAnchor?.(view.action === 'unit:prev' ? -1 : 1)
-        if (moved) showNote(LABELS.selectedPrefix + moved + LABELS.selectedSuffix, 'info')
-        else showNote(LABELS.nothingToSelect, 'info')
-        scheduleRedraw()
-        continue
-      }
-      if (view?.action === 'search:next' || view?.action === 'search:prev') {
-        jumpSearch?.(view.action === 'search:prev' ? -1 : 1)
-        scheduleRedraw()
-        continue
-      }
-      if (view) {
-        const page = norm === '\u001b[5~' || norm === '\u001b[6~'
-        if (view.action === 'scroll:up') { scrollBy(page ? 10 : 1); continue }
-        if (view.action === 'scroll:down') { scrollBy(page ? -10 : -1); continue }
-        if (view.action === 'scroll:top') { scrollBy(1e9); continue }
-        if (view.action === 'scroll:bottom') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); continue }
-      }
-      if (norm === '\u001b[F') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); continue }
-      if (norm === '\u001b[H') { scrollBy(1e9); continue }
+  const handleSgrMouse = (key, allowPaneHit) => {
+    const mouse = SGR_MOUSE_RE.exec(key)
+    if (!mouse) return false
+    const button = Number(mouse[1])
+    const mx = Number(mouse[2])
+    const my = Number(mouse[3])
+    const kind = mouse[4]
+    const hit = (allowPaneHit && panes.split && panes.count > 1 && typeof paneIndexAt === 'function')
+      ? paneIndexAt(mx, my)
+      : null
+    if (button === 0 && kind === 'M' && hit !== null && hit !== undefined && hit !== panes.focus) {
+      panes.setFocus(hit)
+      scheduleRedraw()
+    } else if (button === 64) {
+      scrollBy(3, hit)
+    } else if (button === 65) {
+      scrollBy(-3, hit)
     }
-    return 'done'
+    return true
   }
 
-  const scheduleEscFlush = () => {
-    clearEscTimer()
-    escTimer = setTimeout(() => {
-      escTimer = null
-      const pending = escBuffer
-      escBuffer = ''
-      if (!pending) return
-      const stateFlags = { needsCompletionRefresh: false }
-      if (bottom.state.pasting) {
-        // The held ESC was a possible marker prefix; no marker followed, so it was a
-        // real Esc press. It ends the paste, and because the composer hands it back
-        // the key goes on to the layer stack exactly like an ordinary Esc.
-        const consumed = bottom.handleKey(pending, bottomCtx)
-        syncUiFlags()
-        if (!consumed) {
-          const status = dispatchTokens(tokenizeKeys(pending), stateFlags)
-          if (status === 'quit') return
-        }
-        scheduleRedraw()
+  const handleClosedTabCompletion = () => {
+    if (!ui.input.startsWith('/') && !/(^|\s)@[^\s@]*$/u.test(ui.input)) return false
+    refreshCompletions?.()
+    if (!Array.isArray(ui.completions) || ui.completions.length === 0) {
+      scheduleRedraw()
+      return true
+    }
+    if (ui.completions.length === 1) {
+      const only = ui.completions[0]
+      const next = applyCompletion(ui.input, only)
+      ui.input = next
+      ui.cursor = typeof only.nextCursor === 'number' ? only.nextCursor : next.length
+      if ((only.source === 'at' && only.kind === 'directory') || (only.source !== 'at' && next.endsWith(' '))) {
+        refreshCompletions?.()
       } else {
-        const status = dispatchTokens(tokenizeKeys(pending), stateFlags)
-        if (status !== 'quit' && stateFlags.needsCompletionRefresh && !bottom.state.pasting) {
-          if (bottom.state.pastingBurst) scheduleBurstRefresh()
-          else { clearBurstRefreshTimer(); refreshCompletions?.(); scheduleRedraw() }
+        ui.completions = []
+        ui.completionIndex = 0
+      }
+    } else {
+      const nonAt = ui.completions.every(c => c.source !== 'at')
+      if (nonAt) {
+        const lcp = longestCommonPrefix(ui.completions.map(c => c.replace))
+        if (lcp.length > ui.input.length) {
+          ui.input = lcp
+          ui.cursor = lcp.length
+          refreshCompletions?.()
         }
       }
-    }, 20)
-    escTimer.unref?.()
+    }
+    scheduleRedraw()
+    return true
   }
 
-  const onData = chunk => {
-    clearEscTimer()
-    const decoded = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '')
-    let rest = escBuffer + decoded
-    escBuffer = ''
-    if (!rest) return
+  const handlePrefixKey = (norm, stateFlags) => {
+    panes.prefix = false
+    if (norm === 'w') panes.focusNext()
+    else if (norm === 'o') {
+      if (panes.count > 1) panes.toggleSplit()
+      else if (typeof openSplitPicker === 'function') void openSplitPicker(null)
+      else showNote(LABELS.noSecondSession, 'warn')
+    } else if (norm === 'z') {
+      panes.toggleSplit()
+    } else if (norm === '-' || norm === '"') {
+      if (panes.count > 1) {
+        panes.setOrientation('horizontal', { ensureSplit: true })
+      } else if (typeof openSplitPicker === 'function') void openSplitPicker('horizontal')
+      else showNote(LABELS.noSecondSession, 'warn')
+    } else if (norm === '|' || norm === '\\' || norm === '%') {
+      if (panes.count > 1) {
+        panes.setOrientation('vertical', { ensureSplit: true })
+      } else if (typeof openSplitPicker === 'function') void openSplitPicker('vertical')
+      else showNote(LABELS.noSecondSession, 'warn')
+    } else if (norm === 'h') {
+      if (typeof onHome === 'function') onHome()
+    } else if (norm === 's') {
+      if (typeof swapPanes === 'function') swapPanes()
+      else panes.swapPanes()
+    } else if (norm === 'n') {
+      if (typeof openSplitNew === 'function') void openSplitNew()
+    } else if (norm === '<') {
+      adjustSplitRatio?.(-0.05)
+    } else if (norm === '>') {
+      adjustSplitRatio?.(0.05)
+    } else if (norm === '=') {
+      resetSplitRatio?.()
+    } else if (norm === 'r') {
+      if (typeof openRecentSwitcher === 'function') void openRecentSwitcher()
+    } else if (norm === 'x') {
+      const res = panes.closePane()
+      if (!res.closed) {
+        showNote(LABELS.lastPane, 'warn')
+      } else if (res.wasSession) {
+        stateFlags.needsCompletionRefresh = true
+      }
+    }
+    scheduleRedraw()
+  }
 
-    const stateFlags = { needsCompletionRefresh: false }
-
-    while (rest.length > 0) {
-      if (bottom.state.pasting) {
-        // A paste the terminal never closes must still let go. Ctrl+C, Ctrl+Z, and an
-        // Esc that is not the start of a sequence end it here, before the chunk reaches
-        // the composer, so the key keeps flowing down to its own handler
-        // (Ctrl+C -> app:cancel). A trailing ESC is not one of those: it may be the
-        // first byte of a closing marker the kernel split across chunks, so it is held
-        // as a marker prefix below and only read as an Esc press when nothing follows.
-        const escapeAt = findPasteEscape(rest, { trailingEsc: false })
-        if (escapeAt !== -1) {
-          const head = rest.slice(0, escapeAt)
-          if (head.length > 0) bottom.handleKey(head, bottomCtx)
-          bottom.endPaste?.()
-          syncUiFlags()
-          stateFlags.needsCompletionRefresh = true
-          rest = rest.slice(escapeAt)
-          continue
-        }
-        const endAt = rest.indexOf('\u001b[201~')
-        if (endAt !== -1) {
-          const body = rest.slice(0, endAt)
-          const before = ui.input
-          if (body.length > 0) bottom.handleKey(body, bottomCtx)
-          bottom.handleKey('\u001b[201~', bottomCtx)
-          syncUiFlags()
-          if (ui.input !== before) stateFlags.needsCompletionRefresh = true
-          stateFlags.endedPaste = true
-          rest = rest.slice(endAt + 6)
-          continue
-        }
-        const partial = PARTIAL_PASTE_END_RE.exec(rest)
-        if (partial) {
-          const body = rest.slice(0, partial.index)
-          if (body.length > 0) bottom.handleKey(body, bottomCtx)
-          syncUiFlags()
-          escBuffer = partial[0]
-          scheduleEscFlush()
-          rest = ''
-          break
-        }
-        bottom.handleKey(rest, bottomCtx)
+  const handleToolTarget = (targetTool, activePanel, key, norm) => {
+    if (handleSgrMouse(key, !activePanel)) return true
+    if (layers?.handleKey) {
+      const before = layers.all?.length ?? 0
+      if (layers.handleKey(key, bottomCtx)) {
+        if ((layers.all?.length ?? 0) !== before) bottomCtx.onLayerChange?.()
         syncUiFlags()
-        rest = ''
-        break
+        scheduleRedraw()
+        return true
       }
+    }
+    if (typeof targetTool.handleKey === 'function' && targetTool.handleKey(norm, key)) {
+      scheduleUrgentRedraw()
+      return true
+    }
+    return false
+  }
 
-      const pasteStart = rest.indexOf('\u001b[200~')
-      let segment = pasteStart !== -1 ? rest.slice(0, pasteStart) : rest
-      let trailingIncomplete = ''
-      if (pasteStart === -1) {
-        const incomplete = INCOMPLETE_CSI_OR_SS3_RE.exec(segment)
-        if (incomplete) {
-          trailingIncomplete = incomplete[0]
-          segment = segment.slice(0, incomplete.index)
-        }
+  const handleCycleLevel = () => {
+    const activeProcessStyle = normalizeProcessStyle(appearance?.processStyle)
+    const target = findToggleTarget(panes.state, {
+      anchor: ui.anchor,
+      details: details.values,
+      processStyle: activeProcessStyle,
+    })
+    if (target?.kind === 'process') {
+      if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
+      const res = toggleUnitFold(ui.folded, panes.state, target.id, {
+        details: details.values,
+        processStyle: activeProcessStyle,
+      })
+      showNote(LABELS.stepsFoldedPrefix + res.id + LABELS.stepsFoldedSuffix, 'info')
+      scheduleRedraw()
+      return
+    }
+    if (target?.kind === 'thinking') {
+      if (!isFoldState(ui.folded)) ui.folded = createFoldState(ui.folded)
+      toggleThinkingFold(ui.folded, panes.state, target.id, {
+        details: details.values,
+        processStyle: activeProcessStyle,
+      })
+      showNote(LABELS.thinkingToggled, 'info')
+      scheduleRedraw()
+      return
+    }
+    const levels = LEVELS.toolCall
+    const next = levels[(levels.indexOf(details.get('toolCall')) + 1) % levels.length]
+    if (typeof appearance?.setDetail === 'function') appearance.setDetail('toolCall', next)
+    else details.set('toolCall', next)
+    showNote('toolCall=' + next, 'info')
+    scheduleRedraw()
+  }
+
+  const handleEscapeKey = stateFlags => {
+    if (ui.editing) {
+      ui.editing = null
+      ui.input = ''
+      ui.cursor = 0
+      stateFlags.needsCompletionRefresh = true
+      scheduleRedraw()
+      return
+    }
+    if (ui.popupOverride) { ui.popupOverride = null; scheduleRedraw(); return }
+    if (ui.completions?.length > 0) { ui.completions = []; ui.completionIndex = 0; scheduleRedraw(); return }
+    if (ui.search) { ui.search = null; scheduleRedraw(); return }
+    // The anchor is the last thing Esc gives up: a panel or a completion list
+    // on top of it should close first.
+    if (ui.anchor) { ui.anchor = null; ui.selectedCodeBlock = null; scheduleRedraw(); return }
+    if (ui.steer) { ui.steer = false; scheduleRedraw() }
+  }
+
+  const dispatchKey = (key, stateFlags) => {
+    const norm = normalizeKey(key)
+
+    // Global bindings come from the keymap table, so [keybindings] in the config
+    // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
+    const global = keymap.resolve(key, 'global')
+    if (global?.action === 'app:quit') {
+      if (typeof onExit === 'function') onExit()
+      else { restore?.(); process.exit(0) }
+      return 'quit'
+    }
+    if (appearance?.splitKeys === 'alt' && /^\u001b\[1;3[ABCD]$/u.test(norm)) {
+      panes.focusNext()
+      scheduleRedraw()
+      return 'continue'
+    }
+    if (global?.action === 'app:prefix') {
+      panes.prefix = !panes.prefix
+      scheduleRedraw()
+      return 'continue'
+    }
+    if (panes.prefix) {
+      handlePrefixKey(norm, stateFlags)
+      return 'continue'
+    }
+
+    const activePanel = panes.activePanel ?? null
+    const focusedPane = panes.focusedPane
+    const targetTool = activePanel ?? (typeof focusedPane?.handleKey === 'function' ? focusedPane : null)
+    if (targetTool && handleToolTarget(targetTool, activePanel, key, norm)) {
+      return 'continue'
+    }
+
+    if (global?.action === 'tools:cycle-level') {
+      handleCycleLevel()
+      return 'continue'
+    }
+
+    if ((burstRefreshTimer !== null || stateFlags.needsCompletionRefresh) && (norm === '\t' || norm === '\r' || norm === '\n')) {
+      clearBurstRefreshTimer()
+      refreshCompletions?.()
+      stateFlags.needsCompletionRefresh = false
+    }
+
+    // Prompt history navigation (Alt+P/N or Ctrl+Up/Down) before view scroll/bottom
+    if (norm === '\u001bp' || norm === '\u001b[1;5A') {
+      if (typeof historyPrev === 'function' && historyPrev()) {
+        stateFlags.needsCompletionRefresh = true
+        scheduleRedraw()
       }
-
-      if (segment.length > 0) {
-        const status = dispatchTokens(tokenizeKeys(segment), stateFlags)
-        if (status === 'quit') return
+      return 'continue'
+    }
+    if (norm === '\u001bn' || norm === '\u001b[1;5B') {
+      if (typeof historyNext === 'function' && historyNext()) {
+        stateFlags.needsCompletionRefresh = true
+        scheduleRedraw()
       }
+      return 'continue'
+    }
 
-      if (pasteStart !== -1) {
-        bottom.handleKey('\u001b[200~', bottomCtx)
+    // Tab when completion popup is closed: trigger completion or apply single/LCP match
+    if (norm === '\t' && (!Array.isArray(ui.completions) || ui.completions.length === 0)) {
+      if (handleClosedTabCompletion()) return 'continue'
+    }
+
+    // Composer + layer stack own input, undo, paste, layers and plain text.
+    const beforeInput = ui.input
+    if (bottom.handleKey(key, bottomCtx)) {
+      syncUiFlags()
+      if (ui.input !== beforeInput) stateFlags.needsCompletionRefresh = true
+      scheduleRedraw()
+      return 'continue'
+    }
+
+    if (global?.action === 'app:cancel') {
+      // A5: clear the draft before cancelling the turn.
+      if (ui.input.length > 0) {
+        ui.input = ''
+        ui.cursor = 0
+        stateFlags.needsCompletionRefresh = true
+        scheduleRedraw()
+        return 'continue'
+      }
+      void cancel()
+      return 'continue'
+    }
+    if (norm === '\r' || norm === '\n') {
+      clearBurstRefreshTimer()
+      void submit()
+      return 'continue'
+    }
+    if (norm === '\u001b') {
+      handleEscapeKey(stateFlags)
+      return 'continue'
+    }
+    if (norm === '\u001bc') {
+      cycleCodeBlock?.(1)
+      scheduleRedraw()
+      return 'continue'
+    }
+    if ((norm === '\u0007' || norm === '\u001bg') && ui.search?.matches?.length > 0) {
+      jumpSearch?.(1)
+      scheduleRedraw()
+      return 'continue'
+    }
+    if (handleSgrMouse(key, true)) {
+      return 'continue'
+    }
+
+    // Ctrl+P / Ctrl+N and viewport bindings (including normalized SS3/VT keys).
+    const view = keymap.resolve(key, 'view') ?? keymap.resolve(norm, 'view')
+    if (view?.action === 'unit:prev' || view?.action === 'unit:next') {
+      const moved = moveAnchor?.(view.action === 'unit:prev' ? -1 : 1)
+      if (moved) showNote(LABELS.selectedPrefix + moved + LABELS.selectedSuffix, 'info')
+      else showNote(LABELS.nothingToSelect, 'info')
+      scheduleRedraw()
+      return 'continue'
+    }
+    if (view?.action === 'search:next' || view?.action === 'search:prev') {
+      jumpSearch?.(view.action === 'search:prev' ? -1 : 1)
+      scheduleRedraw()
+      return 'continue'
+    }
+    if (view) {
+      const page = norm === '\u001b[5~' || norm === '\u001b[6~'
+      if (view.action === 'scroll:up') { scrollBy(page ? 10 : 1); return 'continue' }
+      if (view.action === 'scroll:down') { scrollBy(page ? -10 : -1); return 'continue' }
+      if (view.action === 'scroll:top') { scrollBy(1e9); return 'continue' }
+      if (view.action === 'scroll:bottom') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); return 'continue' }
+    }
+    if (norm === '\u001b[F') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); return 'continue' }
+    if (norm === '\u001b[H') { scrollBy(1e9); return 'continue' }
+    return 'continue'
+  }
+
+  const processEvents = (events, stateFlags, { fromFlush = false } = {}) => {
+    for (const ev of events) {
+      if (ev.type === 'paste-start') {
+        bottom.handleKey(PASTE_START, bottomCtx)
         syncUiFlags()
-        rest = rest.slice(pasteStart + 6)
         continue
       }
-
-      if (trailingIncomplete) {
-        escBuffer = trailingIncomplete
-        scheduleEscFlush()
+      if (ev.type === 'paste') {
+        const before = ui.input
+        bottom.handleKey(ev.text, bottomCtx)
+        syncUiFlags()
+        if (ui.input !== before) stateFlags.needsCompletionRefresh = true
+        continue
       }
-      rest = ''
+      if (ev.type === 'paste-end') {
+        if (ev.reason === 'escape') {
+          bottom.endPaste?.({ silent: true })
+          syncUiFlags()
+          stateFlags.needsCompletionRefresh = true
+        } else {
+          bottom.handleKey(PASTE_END, bottomCtx)
+          syncUiFlags()
+          stateFlags.endedPaste = true
+        }
+        continue
+      }
+      if (dispatchKey(ev.key, stateFlags) === 'quit') return 'quit'
+    }
+
+    if (fromFlush) {
+      if (stateFlags.needsCompletionRefresh && !bottom.state.pasting) {
+        if (bottom.state.pastingBurst) scheduleBurstRefresh()
+        else { clearBurstRefreshTimer(); refreshCompletions?.(); scheduleRedraw() }
+      } else {
+        scheduleRedraw()
+      }
+      return 'done'
     }
 
     if (stateFlags.endedPaste && !bottom.state.pasting && !bottom.state.pastingBurst) {
@@ -547,13 +468,32 @@ export function attachKeys(ctx, input = process.stdin) {
         scheduleRedraw()
       }
     }
+    return 'done'
+  }
+
+  const processor = createInputProcessor({
+    preserveNewlines: true,
+    holdIncompleteCsi: true,
+    escFlushMs: 20,
+    rawPaste: true,
+    emitPasteBoundaries: true,
+    isPasting: () => bottom.state.pasting,
+    onFlush: events => {
+      processEvents(events, { needsCompletionRefresh: false }, { fromFlush: true })
+    },
+  })
+
+  const onData = chunk => {
+    const events = processor(chunk)
+    if (events.length === 0) return
+    processEvents(events, { needsCompletionRefresh: false })
   }
 
   input.on('data', onData)
 
   return () => {
     clearBurstRefreshTimer()
-    clearEscTimer()
+    processor.dispose()
     if (typeof input.off === 'function') input.off('data', onData)
     else input.removeListener?.('data', onData)
   }

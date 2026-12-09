@@ -1,4 +1,4 @@
-// Bounded rounded-border card frame for modal overlays (pending & list-layer).
+// Bounded rounded-border card frame for overlays, menus, and centered cards.
 import { cleanInline } from '../render/text-utils.mjs'
 import { wrap, padTo, clipWithEllipsis, visibleWidth } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
@@ -20,6 +20,13 @@ const hasOpenOsc8 = text => {
   return body.slice(sep + 1).length > 0
 }
 
+const centerPiece = (piece, innerWidth) => {
+  const w = visibleWidth(piece)
+  if (w >= innerWidth) return piece
+  const left = Math.floor((innerWidth - w) / 2)
+  return ' '.repeat(left) + piece
+}
+
 export function cardDimensions(width = 80, maxWidth = 84) {
   const total = Math.max(6, Math.floor(Number(width) || 80))
   const cap = Math.max(6, Math.floor(Number(maxWidth) || 84))
@@ -30,26 +37,40 @@ export function cardDimensions(width = 80, maxWidth = 84) {
 }
 
 /**
- * Render a rounded card with optional header title/badge and footer hint.
+ * Render a rounded card with optional header title/badge, centered logo/subtitle,
+ * dividers, row background overrides, and footer hint.
  * Callers sanitize untrusted row strings before applying palette SGR.
  */
 export function renderCard({
   title = '',
   badge = '',
+  subtitle = '',
+  logo = null,
   rows = [],
   hint = '',
   width = 80,
   palette = null,
   borderRole = 'borderFocus',
+  titleRole = 'bold',
   maxWidth = 84,
+  center = false,
+  badgeAlign = 'right',
+  subtitleAlign = 'center',
+  subtitleDivider = false,
+  badgeMaxRatio = 0.4,
+  badgePreferFull = false,
 } = {}) {
-  const { outerMargin, cardWidth, innerWidth } = cardDimensions(width, maxWidth)
-  const margin = ' '.repeat(outerMargin)
+  const totalWidth = Math.max(6, Math.floor(Number(width) || 80))
+  const { outerMargin, cardWidth, innerWidth } = cardDimensions(totalWidth, maxWidth)
+  const leftMarginCols = center ? Math.max(0, Math.floor((totalWidth - cardWidth) / 2)) : outerMargin
+  const margin = ' '.repeat(leftMarginCols)
   const pal = palette ?? {}
   const pack = artPackOf(pal)
   const border = pal[borderRole] || pal.borderFocus || pal.border || ''
   const reset = pal.reset ?? ''
-  const titleStyle = pal.bold || pal.heading || ''
+  const titleStyle = titleRole === 'heading'
+    ? (pal.heading || pal.accent || pal.bold || '')
+    : (pal.bold || pal.heading || '')
   const badgeStyle = pack === 'atelier' ? (pal.accent || pal.dim || '') : (pal.dim || '')
   const hintStyle = pal.dim || ''
   const surface = pack === 'atelier' && reset ? (pal.surfacePopup || '') : ''
@@ -57,6 +78,7 @@ export function renderCard({
   const rawTitle = cleanInline(title)
   const rawBadge = cleanInline(badge)
   const rawHint = cleanInline(hint)
+  const rawSubtitle = cleanInline(subtitle)
   const cleanTitle = pack === 'atelier' && rawTitle ? '\u2726\uFE0E ' + rawTitle : rawTitle
   const cleanBadge = pack === 'engineering' && rawBadge
     ? '[' + rawBadge + ']'
@@ -67,12 +89,18 @@ export function renderCard({
   const tr = pack === 'engineering' ? '\u2510' : '\u256e'
   const bl = pack === 'engineering' ? '\u2514' : '\u2570'
   const br = pack === 'engineering' ? '\u2518' : '\u256f'
+  const divFill = pack === 'atelier' ? '\u2504' : '\u2500'
 
   const innerTop = cardWidth - 2
   let topLine = ''
 
   if (cleanTitle && cleanBadge && innerTop >= 8) {
-    const badgeBudget = Math.max(1, Math.min(visibleWidth(cleanBadge), Math.floor(innerTop * 0.4)))
+    let badgeBudget = Math.max(1, Math.min(visibleWidth(cleanBadge), Math.floor(innerTop * badgeMaxRatio)))
+    if (badgePreferFull && innerTop >= 12) {
+      const minTitleCols = Math.min(visibleWidth(cleanTitle), Math.max(8, innerTop - 10))
+      const maxBadge = Math.max(1, innerTop - 7 - minTitleCols)
+      badgeBudget = Math.max(1, Math.min(visibleWidth(cleanBadge), Math.max(Math.floor(innerTop * badgeMaxRatio), maxBadge)))
+    }
     const badgeText = clipWithEllipsis(cleanBadge, badgeBudget)
     const badgeW = visibleWidth(badgeText)
     const titleAvail = innerTop - 7 - badgeW
@@ -101,12 +129,23 @@ export function renderCard({
 
   if (!topLine && cleanBadge && innerTop >= 5) {
     const badgeText = clipWithEllipsis(cleanBadge, innerTop - 4)
-    const fill = Math.max(1, innerTop - 3 - visibleWidth(badgeText))
-    topLine =
-      margin +
-      border + tl + '\u2500'.repeat(fill) + ' ' + reset +
-      badgeStyle + badgeText + reset +
-      border + ' \u2500' + tr + reset
+    const fill = Math.max(1, innerTop - 4 - visibleWidth(badgeText))
+    if (badgeAlign === 'center' && fill >= 2) {
+      const leftFill = Math.floor(fill / 2)
+      const rightFill = fill - leftFill
+      topLine =
+        margin +
+        border + tl + '\u2500'.repeat(leftFill) + ' ' + reset +
+        badgeStyle + badgeText + reset +
+        border + ' ' + '\u2500'.repeat(rightFill) + tr + reset
+    } else {
+      const rightEdgeFill = Math.max(1, innerTop - 3 - visibleWidth(badgeText))
+      topLine =
+        margin +
+        border + tl + '\u2500'.repeat(rightEdgeFill) + ' ' + reset +
+        badgeStyle + badgeText + reset +
+        border + ' \u2500' + tr + reset
+    }
   }
 
   if (!topLine) {
@@ -114,18 +153,54 @@ export function renderCard({
   }
 
   const out = [topLine]
-  const bodyList = Array.isArray(rows) ? rows : []
+  const bodyList = []
+
+  if (logo !== null && logo !== undefined) {
+    const logoRows = Array.isArray(logo) ? logo : String(logo).split(/\r?\n|\r/u)
+    for (const logoRow of logoRows) {
+      const cleanLogo = String(logoRow ?? '')
+      if (!cleanLogo) continue
+      const centered = wrap(cleanLogo, innerWidth).map(piece => centerPiece(piece, innerWidth))
+      for (const piece of centered) bodyList.push(piece)
+    }
+  }
+
+  if (rawSubtitle) {
+    const clippedSub = clipWithEllipsis(rawSubtitle, innerWidth)
+    const subPiece = subtitleAlign === 'center' ? centerPiece(clippedSub, innerWidth) : clippedSub
+    bodyList.push(hintStyle ? hintStyle + subPiece + reset : subPiece)
+    if (subtitleDivider && Array.isArray(rows) && rows.length > 0) {
+      bodyList.push({ divider: true })
+    }
+  }
+
+  if (Array.isArray(rows)) {
+    for (const row of rows) bodyList.push(row)
+  }
+
   for (const row of bodyList) {
-    const logicalRows = String(row ?? '').split(/\r?\n|\r/u)
+    if (row && typeof row === 'object' && row.divider) {
+      out.push(margin + border + '\u251c' + divFill.repeat(innerTop) + '\u2524' + reset)
+      continue
+    }
+    const isRowObj = Boolean(row && typeof row === 'object')
+    const rawRow = isRowObj ? (row.text ?? '') : row
+    const rowBg = isRowObj ? (row.bg ?? '') : ''
+    const logicalRows = String(rawRow ?? '').split(/\r?\n|\r/u)
     for (const logicalRow of logicalRows) {
       const wrapped = wrap(logicalRow, innerWidth)
       for (const piece of wrapped) {
         const cell = padTo(piece, innerWidth)
         const oscClose = hasOpenOsc8(cell) ? '\x1b]8;;\x07' : ''
         const cellReset = reset || (cell.includes('\x1b[') ? '\x1b[0m' : '')
-        const bodyCell = surface
-          ? surface + ' ' + cell.replaceAll(reset, reset + surface) + oscClose + ' ' + reset
-          : ' ' + cell + oscClose + cellReset + ' '
+        let bodyCell
+        if (rowBg && reset) {
+          bodyCell = rowBg + ' ' + cell + oscClose + ' ' + reset
+        } else if (surface) {
+          bodyCell = surface + ' ' + cell.replaceAll(reset, reset + surface) + oscClose + ' ' + reset
+        } else {
+          bodyCell = ' ' + cell + oscClose + cellReset + ' '
+        }
         out.push(
           margin +
           border + '\u2502' + reset +

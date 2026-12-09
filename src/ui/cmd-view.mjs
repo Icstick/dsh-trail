@@ -223,6 +223,7 @@ export async function runViewCommand(text, ctx) {
       title: LABELS.helpTitle,
       hint: LABELS.helpHint,
       rows: [...keys, { label: '' }, ...extraHints, { label: '' }, ...commands],
+      filterable: true,
     })
     if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
     redraw(); return true
@@ -283,6 +284,7 @@ export async function runViewCommand(text, ctx) {
         openList(ui, {
           title: LABELS.modelCountPrefix + flat.length + LABELS.modelCountSuffix,
           hint: LABELS.modelHint,
+          filterable: true,
           rows: flat.map(entry => ({
             label: (entry.model === current?.model ? '● ' : '○ ') + entry.provider + '/' + entry.model + '  ' + entry.name,
             onEnter: async () => {

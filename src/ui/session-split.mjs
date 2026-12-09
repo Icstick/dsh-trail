@@ -78,6 +78,7 @@ export function createSplitController({
       openList(ui, {
         title: LABELS.pickTitlePrefix + items.length + LABELS.pickTitleSuffix,
         hint: LABELS.pickHint,
+        filterable: true,
         rows: items.map(entry => ({
           label: (entry.id === currentId ? LABELS.currentTag : '')
             + clipWithEllipsis(entry.title, 26)
@@ -160,6 +161,7 @@ export function createSplitController({
       openList(ui, {
         title: LABELS.recentTitlePrefix + (focus + 1) + LABELS.recentTitleMid + items.length + LABELS.recentTitleSuffix,
         hint: panes.count > 1 ? LABELS.recentHintBoth : LABELS.recentHintOne,
+        filterable: true,
         rows: items.map(entry => ({
           label: (entry.id === currentId ? LABELS.currentTag : '')
             + clipWithEllipsis(entry.title, 26)

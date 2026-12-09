@@ -4,6 +4,8 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { visibleWidth, clipFlat, padTo, wrap } from '../ui/width.mjs'
 import { renderHomeBanner } from '../ui/ascii-art.mjs'
 import { artPackOf } from '../ui/art-pack.mjs'
+import { renderCard } from '../ui/card.mjs'
+import { clampViewport } from '../ui/raw-screen.mjs'
 
 // Status capsule, prompt and viewer wording drawn by the Home frame.
 const LABELS = Object.freeze({
@@ -31,112 +33,6 @@ const LABELS = Object.freeze({
   menuHint: '↑↓ 选 · Enter 确认 · r 扫描 · n 新建 · d 检查 · Esc 返回',
   menuHintCompact: '↑↓ · Enter · r 扫描 · n 新建 · Esc',
 })
-
-function buildRoundedCard({ title, badge, hint, innerLines, boxWidth, leftPad, pal, reset }) {
-  const pack = artPackOf(pal)
-  const paint = (col, s) => (col && reset ? col + s + reset : s)
-  const borderCol = pal.borderFocus || pal.accent || pal.border || ''
-  const titleCol = pal.heading || pal.accent || pal.bold || ''
-  const dimCol = pal.dim || ''
-  const badgeCol = pack === 'atelier' ? (pal.accent || dimCol) : dimCol
-  const surfaceBg = pack === 'atelier' && reset ? (pal.surfacePopup || '') : ''
-  const innerTop = Math.max(2, boxWidth - 2)
-  const innerW = Math.max(1, boxWidth - 4)
-
-  const rawTitle = cleanInline(title)
-  const rawBadge = cleanInline(badge)
-  const rawHint = cleanInline(hint)
-  const cleanTitle = pack === 'atelier' && rawTitle ? '\u2726\uFE0E ' + rawTitle : rawTitle
-  const cleanBadge = pack === 'engineering' && rawBadge
-    ? '[' + rawBadge + ']'
-    : (pack === 'atelier' && rawBadge ? '\u25c8 ' + rawBadge : rawBadge)
-  const cleanHint = pack === 'atelier' && rawHint ? '\u25c7 ' + rawHint : rawHint
-
-  const tl = pack === 'engineering' ? '\u250c' : '\u256d'
-  const tr = pack === 'engineering' ? '\u2510' : '\u256e'
-  const bl = pack === 'engineering' ? '\u2514' : '\u2570'
-  const br = pack === 'engineering' ? '\u2518' : '\u256f'
-  const divFill = pack === 'atelier' ? '\u2504' : '\u2500'
-
-  let topLine
-  if (cleanTitle && cleanBadge && innerTop >= 12) {
-    const minTitleCols = Math.min(visibleWidth(cleanTitle), Math.max(8, innerTop - 10))
-    const maxBadge = Math.max(1, innerTop - 7 - minTitleCols)
-    const badgeBudget = Math.max(1, Math.min(visibleWidth(cleanBadge), Math.max(Math.floor(innerTop * 0.56), maxBadge)))
-    const badgeStr = clipFlat(cleanBadge, badgeBudget)
-    const badgeW = visibleWidth(badgeStr)
-    const titleAvail = innerTop - 7 - badgeW
-    if (titleAvail >= 2) {
-      const titleStr = clipFlat(cleanTitle, titleAvail)
-      const gap = Math.max(1, innerTop - 6 - visibleWidth(titleStr) - badgeW)
-      topLine = leftPad
-        + paint(borderCol, tl + '\u2500 ')
-        + paint(titleCol, titleStr)
-        + paint(borderCol, ' ' + '\u2500'.repeat(gap) + ' ')
-        + paint(badgeCol, badgeStr)
-        + paint(borderCol, ' \u2500' + tr)
-    }
-  }
-  if (!topLine && cleanTitle && innerTop >= 6) {
-    const titleStr = clipFlat(cleanTitle, innerTop - 4)
-    const fill = Math.max(1, innerTop - 3 - visibleWidth(titleStr))
-    topLine = leftPad
-      + paint(borderCol, tl + '\u2500 ')
-      + paint(titleCol, titleStr)
-      + paint(borderCol, ' ' + '\u2500'.repeat(fill) + tr)
-  }
-  if (!topLine) {
-    topLine = leftPad + paint(borderCol, tl + '\u2500'.repeat(innerTop) + tr)
-  }
-
-  let bottomLine
-  if (cleanHint && innerTop >= 8) {
-    const hintStr = clipFlat(cleanHint, innerTop - 4)
-    const fill = Math.max(1, innerTop - 3 - visibleWidth(hintStr))
-    bottomLine = leftPad
-      + paint(borderCol, bl + '\u2500 ')
-      + paint(dimCol, hintStr)
-      + paint(borderCol, ' ' + '\u2500'.repeat(fill) + br)
-  } else {
-    bottomLine = leftPad + paint(borderCol, bl + '\u2500'.repeat(innerTop) + br)
-  }
-
-  const out = [topLine]
-  for (const row of innerLines) {
-    if (row?.divider) {
-      out.push(leftPad + paint(borderCol, '\u251c' + divFill.repeat(innerTop) + '\u2524'))
-      continue
-    }
-    const text = typeof row === 'string' ? row : (row?.text ?? '')
-    const rowBg = row?.bg ?? ''
-    const fitted = padTo(text, innerW)
-    const cellClose = reset || (fitted.includes('\x1b[') ? '\x1b[0m' : '')
-    if (rowBg && reset) {
-      out.push(
-        leftPad
-        + paint(borderCol, '\u2502')
-        + rowBg + ' ' + fitted + ' ' + reset
-        + paint(borderCol, '\u2502'),
-      )
-    } else if (surfaceBg && reset) {
-      out.push(
-        leftPad
-        + paint(borderCol, '\u2502')
-        + surfaceBg + ' ' + fitted.replaceAll(reset, reset + surfaceBg) + ' ' + reset
-        + paint(borderCol, '\u2502'),
-      )
-    } else {
-      out.push(
-        leftPad
-        + paint(borderCol, '\u2502')
-        + ' ' + fitted + cellClose + ' '
-        + paint(borderCol, '\u2502'),
-      )
-    }
-  }
-  out.push(bottomLine)
-  return out
-}
 
 function buildStatusLines({ st, busyText, short, inner, paint, pal }) {
   const dimCol = pal.dim || ''
@@ -172,6 +68,23 @@ function buildStatusLines({ st, busyText, short, inner, paint, pal }) {
   return statusLines
 }
 
+function renderHomeCard({ title, badge, hint, innerLines, columns, boxWidth, pal }) {
+  return renderCard({
+    title,
+    badge,
+    hint,
+    rows: innerLines,
+    width: columns,
+    maxWidth: boxWidth,
+    palette: pal,
+    borderRole: pal.borderFocus ? 'borderFocus' : (pal.accent ? 'accent' : 'border'),
+    titleRole: 'heading',
+    center: true,
+    badgeMaxRatio: 0.56,
+    badgePreferFull: true,
+  })
+}
+
 function renderInputMode({
   inputState,
   notice,
@@ -180,8 +93,8 @@ function renderInputMode({
   short,
   bodyRows,
   inner,
+  columns,
   boxWidth,
-  leftPad,
   leftPadCols,
   headerTitle,
   headerBadge,
@@ -237,15 +150,14 @@ function renderInputMode({
   const hintText = compList.length > 0
     ? LABELS.completeHint
     : (inputState.allowBlank ? LABELS.inputAllowBlankHelp : LABELS.inputHelp)
-  const card = buildRoundedCard({
+  const card = renderHomeCard({
     title: headerTitle,
     badge: headerBadge,
     hint: hintText,
     innerLines,
+    columns,
     boxWidth,
-    leftPad,
     pal,
-    reset,
   })
   const top = Math.max(0, Math.floor((bodyRows - card.length) / 2))
   const cardLines = [...Array(top).fill(''), ...card]
@@ -267,12 +179,11 @@ function renderViewerMode({
   short,
   bodyRows,
   inner,
+  columns,
   boxWidth,
-  leftPad,
   headerTitle,
   headerBadge,
   pal,
-  reset,
   paint,
 }) {
   const accentCol = pal.accent || pal.heading || pal.bold || ''
@@ -305,15 +216,14 @@ function renderViewerMode({
   if (notice?.text) {
     innerLines.push(paint(notice.isError ? errCol : okCol, clipFlat(notice.text, inner)))
   }
-  const card = buildRoundedCard({
+  const card = renderHomeCard({
     title: headerTitle,
     badge: headerBadge,
     hint: viewerState.hint || LABELS.viewerScrollHint,
     innerLines,
+    columns,
     boxWidth,
-    leftPad,
     pal,
-    reset,
   })
   const top = Math.max(0, Math.floor((bodyRows - card.length) / 2))
   const cardLines = [...Array(top).fill(''), ...card]
@@ -355,7 +265,6 @@ export function renderHomeFrame({
     ? Math.max(8, Math.min(columns - 2, preferred))
     : Math.max(6, columns)
   const leftPadCols = Math.max(0, Math.floor((columns - boxWidth) / 2))
-  const leftPad = ' '.repeat(leftPadCols)
   const inner = Math.max(1, boxWidth - 4)
 
   const pack = artPackOf(pal)
@@ -373,8 +282,8 @@ export function renderHomeFrame({
     short,
     bodyRows,
     inner,
+    columns,
     boxWidth,
-    leftPad,
     leftPadCols,
     headerTitle,
     headerBadge,
@@ -415,11 +324,7 @@ export function renderHomeFrame({
   const bannerCost = bannerLines.length > 0 ? bannerLines.length + 1 : 0
   const maxMenuRows = Math.max(1, bodyRows - 2 - fixedInnerRows - bannerCost)
 
-  let clampedScroll = Math.max(0, scrollOffset)
-  if (sel < clampedScroll) clampedScroll = sel
-  if (sel >= clampedScroll + maxMenuRows) clampedScroll = sel - maxMenuRows + 1
-  const maxOff = Math.max(0, items.length - maxMenuRows)
-  clampedScroll = Math.max(0, Math.min(maxOff, clampedScroll))
+  const { scrollOffset: clampedScroll } = clampViewport(items.length, sel, scrollOffset, maxMenuRows)
   const visibleItems = items.slice(clampedScroll, clampedScroll + maxMenuRows)
 
   const selArrow = pack === 'engineering' ? '\u25aa ' : (pack === 'atelier' ? '\u25c8 ' : '\u25b8 ')
@@ -469,15 +374,14 @@ export function renderHomeFrame({
   const cardHint = bodyRows >= 16 && inner >= 56
     ? LABELS.menuHint
     : LABELS.menuHintCompact
-  const card = buildRoundedCard({
+  const card = renderHomeCard({
     title: headerTitle,
     badge: headerBadge,
     hint: cardHint,
     innerLines,
+    columns,
     boxWidth,
-    leftPad,
     pal,
-    reset,
   })
   const totalBlockLen = card.length + bannerCost
   const top = Math.max(0, Math.floor((bodyRows - totalBlockLen) / 2))

@@ -221,6 +221,36 @@ test('renderCard splits embedded newlines cleanly and closes unclosed OSC 8 with
   assert.ok(linkRow.includes('\x1b]8;;\x07'), 'OSC 8 closed inside card row: ' + JSON.stringify(linkRow))
 })
 
+test('renderCard supports centered card, centered badge/logo/subtitle, dividers, and bg highlight rows', () => {
+  const atelierPal = paletteOf(createTheme('midnight', { capability: 'ansi256', artPack: 'atelier' }), 'ansi256')
+  const lines = renderCard({
+    badge: 'v0.5.6',
+    badgeAlign: 'center',
+    logo: ['DSH'],
+    subtitle: '终端伴侣\x1b]0;bad\x07',
+    subtitleDivider: true,
+    rows: [
+      { text: '▸ 选项一', bg: atelierPal.selectionBg },
+      { divider: true },
+      '普通行',
+    ],
+    hint: 'Esc 返回',
+    width: 60,
+    maxWidth: 40,
+    center: true,
+    palette: atelierPal,
+  })
+  const plain = lines.map(stripAnsi)
+  // Card width 40 centered inside 60 -> 10-space left margin
+  assert.equal(plain[0].match(/^ */)[0].length, 10)
+  assert.ok(plain[0].includes('v0.5.6'))
+  assert.ok(plain.some(l => l.includes('DSH')))
+  assert.ok(plain.some(l => l.includes('终端伴侣')))
+  assert.ok(plain.some(l => l.includes('\u251c\u2504')), 'atelier divider uses dashed rule')
+  assert.equal(lines.join('\n').includes('\x1b]0;'), false)
+  for (const line of lines) assert.ok(visibleWidth(line) <= 60)
+})
+
 test('pending-layer does not falsely match pane 1 when agentId and sessionId are missing', () => {
   const pending = createPending()
   pending.add({

@@ -325,6 +325,7 @@ export async function runSessionCommand(text, ctx) {
       title: LABELS.outlineTitlePrefix + (stats.turns ?? outline.length) + LABELS.outlineRoundsMid + (stats.steps ?? '?') + LABELS.outlineStepsMid
         + seconds(stats.llmMs) + LABELS.outlineToolsMid + seconds(stats.toolMs),
       hint: LABELS.outlineHint,
+      filterable: true,
       rows: recent.map(item => ({
         label: '#' + String(item.turn).padStart(3) + '  ' + clipFlat(item.prompt ?? '', 48),
         onEnter: () => {
@@ -427,7 +428,7 @@ export async function runSessionCommand(text, ctx) {
             rows.push(row)
           })
         }
-        const list = openList(ui, { title, hint, rows })
+        const list = openList(ui, { title, hint, rows, filterable: true })
         const firstMember = rows.findIndex(row => !row.groupCwd)
         const target = focusCwd === undefined
           ? (firstMember >= 0 ? firstMember : 0)
@@ -528,6 +529,7 @@ export async function runSessionCommand(text, ctx) {
         openList(ui, {
           title: LABELS.splitMatchTitlePrefix + clipFlat(arg, 16) + LABELS.splitMatchTitleMid + matches.length + LABELS.splitMatchTitleSuffix,
           hint: LABELS.splitPickHint,
+          filterable: true,
           rows: matches.slice(0, 40).map(item => ({
             label: clipWithEllipsis(item.title, 28) + '  ·  ' + shortCwd(item.cwd) + '  ·  ' + shortAge(item.updatedAt),
             onEnter: () => {

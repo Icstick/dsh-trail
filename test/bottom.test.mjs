@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createBottom } from '../src/ui/bottom.mjs'
+import { createBottom, PASTE_TIMEOUT_MS, findPasteEscape, createPasteWatchdog } from '../src/ui/bottom.mjs'
 import { createLayers } from '../src/ui/layers.mjs'
 import { createKeymap } from '../src/ui/keymap.mjs'
 
@@ -261,5 +261,8 @@ test('the paste watchdog ends a paste the terminal never closes', async () => {
   assert.equal(ui.input, 'stuck')
   assert.equal(bottom.handleKey('y', {}), true)
   assert.equal(ui.input, 'stucky')
+  assert.equal(typeof PASTE_TIMEOUT_MS, 'number')
+  assert.equal(typeof findPasteEscape, 'function')
+  assert.equal(typeof createPasteWatchdog, 'function')
 })
 

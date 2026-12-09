@@ -7,7 +7,9 @@ import { buildUnits, createFoldState } from '../src/ui/view.mjs'
 import { CATEGORIES } from '../src/ui/detail.mjs'
 import { createAppearanceStore } from '../src/ui/appearance-store.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
-import { listLines } from '../src/ui/list-layer.mjs'
+import { listLines, handleListKey } from '../src/ui/list-layer.mjs'
+import { createSplitController } from '../src/ui/session-split.mjs'
+import { createPaneManager } from '../src/ui/pane-manager.mjs'
 import { buildSessionIndex, filterSessions } from '../src/ui/session-index.mjs'
 
 const setup = (projections = {}, rpcResult = { items: [] }, overrides = {}) => {
@@ -1702,4 +1704,78 @@ test('/files, /git, /split files, and /split git dispatch to view/split callback
   assert.match(bare.extra.note, /不支持分屏文件浏览/)
   assert.equal(await runCommand('/split git', bare), true)
   assert.match(bare.extra.note, /不支持分屏 Git/)
+})
+
+test('/sessions, /model, /help, /trajectory, and /split pickers enable filterable live filtering with / and Esc', async () => {
+  const { ctx } = setup(
+    {
+      turnOutline: [
+        { turn: 1, seq: 10, prompt: 'alpha question' },
+        { turn: 2, seq: 20, prompt: 'beta follow-up' },
+      ],
+      sessionStats: { turns: 2, steps: 4, llmMs: 1000, toolMs: 500 },
+    },
+    {
+      items: [
+        row('session-1', 'D:/ws', 'Alpha Task', 2),
+        row('session-2', 'D:/ws', 'Beta Task', 1),
+      ],
+    },
+    {
+      'session/modelCatalog': {
+        groups: [{ id: 'deepseek', models: [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'deepseek-reasoner', name: 'R1' }] }],
+      },
+    },
+  )
+
+  for (const [cmd, needle] of [
+    ['/sessions', 'beta'],
+    ['/model', 'reason'],
+    ['/help', '/split'],
+    ['/trajectory', 'alpha'],
+    ['/split a', 'beta'],
+  ]) {
+    if (cmd === '/split a') {
+      // Test /split <query> multi-match picker as well as openSplitPicker
+      await runCommand('/split Task', ctx)
+    } else {
+      await runCommand(cmd, ctx)
+    }
+    assert.equal(ctx.ui.list?.filterable, true, `${cmd} must enable filterable: true`)
+    assert.equal(handleListKey(ctx.ui, '/'), true)
+    assert.equal(ctx.ui.list.filtering, true)
+    for (const ch of needle) handleListKey(ctx.ui, ch)
+    assert.ok(ctx.ui.list.rows.length >= 1, `${cmd} filter "${needle}" matched at least one row`)
+    assert.ok(ctx.ui.list.rows.length < ctx.ui.list.allRows.length, `${cmd} filter "${needle}" narrowed rows`)
+    assert.equal(handleListKey(ctx.ui, '\u001b'), true)
+    assert.equal(ctx.ui.list.filtering, false)
+    assert.equal(ctx.ui.list.rows.length, ctx.ui.list.allRows.length)
+    assert.equal(handleListKey(ctx.ui, '\u001b'), true)
+    assert.equal(ctx.ui.list, null)
+  }
+
+  // Also verify createSplitController().openSplitPicker enables filterable: true
+  const panes = createPaneManager({ initialPanes: [{ sessionId: 'session-1', state: {}, extra: {}, scroll: 0 }] })
+  const splitUi = { completions: [], popupOverride: null, list: null }
+  const ctrl = createSplitController({
+    panes,
+    rpc: async () => ({
+      items: [
+        row('session-1', 'D:/ws', 'Alpha Task', 2),
+        row('session-2', 'D:/ws', 'Beta Task', 1),
+      ],
+    }),
+    ui: splitUi,
+    toast: { show() {} },
+    screen: { layoutMetrics: null },
+    workspaces: null,
+    isFinished: () => false,
+    requestRedraw: () => {},
+  })
+  await ctrl.openSplitPicker(null)
+  assert.equal(splitUi.list?.filterable, true)
+  handleListKey(splitUi, '/')
+  for (const ch of 'beta') handleListKey(splitUi, ch)
+  assert.equal(splitUi.list.rows.length, 1)
+  assert.match(splitUi.list.rows[0].label, /Beta Task/)
 })

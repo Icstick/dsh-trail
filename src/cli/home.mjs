@@ -12,8 +12,10 @@ import { DEFAULT_CONFIG } from '../config.mjs'
 import { createAppearanceStore } from '../ui/appearance-store.mjs'
 import { extractAtMention, listLocalFileCandidates, buildCompletionItemsFromCandidates } from '../ui/file-reference.mjs'
 import { applyCompletion } from '../ui/commands.mjs'
+import { withRawScreen } from '../ui/raw-screen.mjs'
 import { createInputProcessor, createLineEditor, windowSlice } from './home-input.mjs'
-import { buildMenuPage, renderHomeFrame } from './home-menu.mjs'
+import { buildMenuPage } from './home-pages.mjs'
+import { renderHomeFrame } from './home-render.mjs'
 import { createHomeActions } from './home-actions.mjs'
 
 // Composer prompts and the disconnected notice.
@@ -127,7 +129,6 @@ export const home = async ({
   let finished = false
   let lastInnerWidth = 48
   let resolveOutcome = null
-  let activeScreenEntered = false
   const processChunk = createInputProcessor()
 
   const currentMenuId = () => stack[stack.length - 1] ?? 'root'
@@ -630,21 +631,19 @@ export const home = async ({
   // Loop allows returning seamlessly from picker or session (/home) into Home Menu.
   while (true) {
     finished = false
-    const wasRaw = Boolean(stdin?.isRaw)
-    let onData = null
     let outcome = { quit: true }
 
     try {
-      screen.enter()
-      activeScreenEntered = true
-      screen.onResize = draw
-      if (typeof stdin?.setRawMode === 'function') stdin.setRawMode(true)
-      stdin?.resume?.()
-      stdin?.setEncoding?.('utf8')
-
-      outcome = await new Promise(resolve => {
+      const replayNow = pendingReplay
+      pendingReplay = ''
+      outcome = await withRawScreen({
+        stdin,
+        screen,
+        onResize: draw,
+        pendingReplay: replayNow,
+      }, ({ attachData, replayPending }) => new Promise(resolve => {
         resolveOutcome = resolve
-        onData = chunk => {
+        const onData = chunk => {
           if (finished || busy) return
           for (const ev of processChunk(chunk)) {
             if (finished || busy) return
@@ -658,26 +657,12 @@ export const home = async ({
             else handleMenuKey(key)
           }
         }
-        stdin?.on?.('data', onData)
+        attachData(onData)
         draw()
-        if (pendingReplay) {
-          const replay = pendingReplay
-          pendingReplay = ''
-          queueMicrotask(() => { if (!finished) onData?.(replay) })
-        }
-      })
+        replayPending(replay => { if (!finished) onData(replay) })
+      }))
     } finally {
       finished = true
-      if (onData) stdin?.off?.('data', onData)
-      try {
-        if (typeof stdin?.setRawMode === 'function') stdin.setRawMode(wasRaw)
-      } catch {}
-      stdin?.pause?.()
-      screen.onResize = null
-      if (activeScreenEntered) {
-        screen.exit()
-        activeScreenEntered = false
-      }
     }
 
     if (outcome?.runPicker || outcome?.sessions) {

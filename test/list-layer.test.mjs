@@ -167,3 +167,79 @@ test('listLines respects tight maxRows=4 and narrow width=12 without overflow, a
   assert.equal(handleListKey(brokenUi, '\u001b'), true)
   assert.equal(brokenUi.list, null)
 })
+
+test('filterable list-layer enters live filter on /, highlights via paintMatch, protects j/k/keystrokes, and exits via Esc before closing', () => {
+  const theme = createTheme('midnight', { capability: 'ansi256' })
+  const palette = paletteOf(theme, 'ansi256')
+  const noColor = paletteOf(createTheme('midnight', { capability: 'none' }), 'none')
+  const fired = []
+  const ui = withRows([
+    { label: 'deepseek-chat · DeepSeek Chat', keystrokes: { g: () => fired.push('g0') }, onEnter: () => fired.push('enter0') },
+    { label: 'deepseek-reasoner · R1 👨‍👩‍👧', keystrokes: { g: () => fired.push('g1') }, onEnter: () => fired.push('enter1') },
+    { label: 'gpt-5 · OpenAI', onEnter: () => fired.push('enter2') },
+  ], { hint: 'Enter 确认 · g 全局', filterable: true })
+
+  // Initially not filtering; '/' activates filter mode
+  assert.equal(ui.list.filterable, true)
+  assert.equal(ui.list.filtering, false)
+  assert.equal(handleListKey(ui, '/'), true)
+  assert.equal(ui.list.filtering, true)
+
+  // Typing 'j'/'k'/'g' while filtering goes into filter string rather than moving or invoking keystrokes
+  handleListKey(ui, 'r')
+  handleListKey(ui, 'e')
+  handleListKey(ui, 'a')
+  handleListKey(ui, 's')
+  handleListKey(ui, 'o')
+  assert.equal(ui.list.filter, 'reaso')
+  assert.equal(ui.list.rows.length, 1)
+  assert.deepEqual(fired, [])
+
+  // paintMatch highlights matched substring without changing visibleWidth or stripAnsi
+  const lines = listLines(ui, { width: 60, palette })
+  const plain = lines.map(stripAnsi).join('\n')
+  assert.ok(plain.includes('/ reaso'), plain)
+  assert.ok(plain.includes('deepseek-reasoner'), plain)
+  const hitRow = lines.find(l => stripAnsi(l).includes('deepseek-reasoner'))
+  assert.ok(hitRow.includes(palette.accent), 'match painted with accent SGR')
+  for (const line of lines) assert.ok(visibleWidth(line) <= 60)
+
+  // NO_COLOR emits zero ANSI even with active filter
+  const ncLines = listLines(ui, { width: 60, palette: noColor })
+  for (const line of ncLines) assert.equal(stripAnsi(line), line)
+
+  // Enter executes selected filtered row
+  assert.equal(handleListKey(ui, '\r'), true)
+  assert.deepEqual(fired, ['enter1'])
+
+  // Ctrl+C falls through so global cancel is never held hostage
+  assert.equal(handleListKey(ui, '\u0003'), false)
+
+  // Backspace edits filter; 'jk' types into filter and shows empty-match state
+  handleListKey(ui, '\u007f')
+  assert.equal(ui.list.filter, 'reas')
+  handleListKey(ui, 'j')
+  handleListKey(ui, 'k')
+  assert.equal(ui.list.rows.length, 0)
+  const emptyLines = listLines(ui, { width: 50, maxRows: 4, palette })
+  assert.ok(emptyLines.length <= 4, `maxRows=4 exceeded: ${emptyLines.length}`)
+  assert.ok(emptyLines.map(stripAnsi).join('\n').includes('无匹配项'))
+  assert.equal(handleListKey(ui, '\r'), true)
+
+  // First Esc exits filter and restores all rows; second Esc closes list
+  assert.equal(handleListKey(ui, '\u001b'), true)
+  assert.ok(ui.list, 'first Esc exits filter without closing layer')
+  assert.equal(ui.list.filtering, false)
+  assert.equal(ui.list.filter, '')
+  assert.equal(ui.list.rows.length, 3)
+
+  // Now 'j' and 'g' work normally again
+  assert.equal(handleListKey(ui, 'j'), true)
+  assert.equal(ui.list.index, 1)
+  assert.equal(handleListKey(ui, 'g'), true)
+  assert.deepEqual(fired, ['enter1', 'g1'])
+
+  // Second Esc closes list
+  assert.equal(handleListKey(ui, '\u001b'), true)
+  assert.equal(ui.list, null)
+})

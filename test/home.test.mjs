@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { home } from '../src/cli/home.mjs'
 import { Screen } from '../src/ui/screen.mjs'
-import { buildMenuPage } from '../src/cli/home-menu.mjs'
+import { buildMenuPage } from '../src/cli/home-pages.mjs'
 import { createInputProcessor } from '../src/cli/home-input.mjs'
 import { visibleWidth, stripAnsi } from '../src/ui/width.mjs'
 

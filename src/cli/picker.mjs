@@ -3,13 +3,14 @@ import process from 'node:process'
 import { Screen } from '../ui/screen.mjs'
 import { shortAge, shortCwd } from '../render/text.mjs'
 import { cleanInline, normPath } from '../render/text-utils.mjs'
-import { segmentGraphemes, visibleWidth, clipTo, clipFlat, padTo } from '../ui/width.mjs'
+import { visibleWidth, clipTo, clipFlat, padTo } from '../ui/width.mjs'
 import { normalizeKey } from '../ui/keymap.mjs'
 import { detectColorCapability, createTheme } from '../ui/theme.mjs'
 import { detectTerminalBackground } from '../ui/terminal-query.mjs'
 import { paletteOf } from '../ui/palette.mjs'
 import { readArchivedSet } from '../session/workspaces.mjs'
-import { createInputProcessor, isPrintable } from './home-input.mjs'
+import { createInputProcessor, isPrintable, prevGrapheme } from '../ui/input-editor.mjs'
+import { withRawScreen, clampViewport } from '../ui/raw-screen.mjs'
 import { buildSessionIndex, filterSessions, sortSessions, paintMatch } from '../ui/session-index.mjs'
 
 // Chrome of the interactive session picker.
@@ -131,19 +132,6 @@ export const picker = async ({
   // archived or everything a subagent) stays here, where 'a' can undo it.
   if (items.length === 0 && hiddenArchive + hiddenSubagents === 0) { await list(); return }
 
-  const clampViewport = (filtered, visible) => {
-    if (filtered.length === 0) {
-      index = 0
-      scrollOffset = 0
-      return
-    }
-    index = Math.max(0, Math.min(filtered.length - 1, index))
-    if (index < scrollOffset) scrollOffset = index
-    if (index >= scrollOffset + visible) scrollOffset = index - visible + 1
-    const maxOff = Math.max(0, filtered.length - visible)
-    scrollOffset = Math.max(0, Math.min(maxOff, scrollOffset))
-  }
-
   const draw = () => {
     const { columns: rawCols, rows: rawRows } = screen.size()
     const useOuterBorder = Boolean(outerBorder) && rawCols >= 30 && rawRows >= 8
@@ -157,7 +145,7 @@ export const picker = async ({
     const visible = Math.max(1, Math.floor(bodyBudget / rowsPerItem))
 
     const filtered = filteredNow()
-    clampViewport(filtered, visible)
+    ;({ index, scrollOffset } = clampViewport(filtered.length, index, scrollOffset, visible))
     const needle = filter.trim()
 
     const posText = filtered.length > 0
@@ -271,172 +259,156 @@ export const picker = async ({
     })
   }
 
-  const wasRaw = Boolean(stdin?.isRaw)
-  let onData = null
-
-  try {
-    screen.enter()
-    screen.onResize = draw
-    if (typeof stdin?.setRawMode === 'function') stdin.setRawMode(true)
-    stdin?.resume?.()
-    stdin?.setEncoding?.('utf8')
-
-    const processChunk = createInputProcessor()
-    await new Promise(resolve => {
-      onData = chunk => {
-        for (const ev of processChunk(chunk)) {
-          if (ev.type === 'paste') {
-            filter += ev.text
+  const processChunk = createInputProcessor()
+  const replayNow = pendingReplay
+  pendingReplay = ''
+  await withRawScreen({
+    stdin,
+    screen,
+    onResize: draw,
+    pendingReplay: replayNow,
+  }, ({ attachData, replayPending }) => new Promise(resolve => {
+    const onData = chunk => {
+      for (const ev of processChunk(chunk)) {
+        if (ev.type === 'paste') {
+          filter += ev.text
+          index = 0
+          scrollOffset = 0
+          draw()
+          continue
+        }
+        const key = normalizeKey(ev.key)
+        if (key === '\u0003' || key === '\u0004') {
+          resolve(); return
+        }
+        if (key === '\u001b') {
+          if (splitFirst) {
+            splitFirst = null
+            draw()
+            continue
+          }
+          if (filter.length > 0) {
+            filter = ''
             index = 0
             scrollOffset = 0
             draw()
             continue
           }
-          const key = normalizeKey(ev.key)
-          if (key === '\u0003' || key === '\u0004') {
-            resolve(); return
-          }
-          if (key === '\u001b') {
-            if (splitFirst) {
-              splitFirst = null
+          resolve(); return
+        }
+        const cycleMode = () => {
+          const nextIdx = (FILTER_MODES.indexOf(filterMode) + 1) % FILTER_MODES.length
+          filterMode = FILTER_MODES[nextIdx]
+          index = 0
+          scrollOffset = 0
+          draw()
+        }
+        const toggleSubagents = () => {
+          showSubagents = !showSubagents
+          rebuildItems()
+          index = 0
+          scrollOffset = 0
+          draw()
+        }
+        if (key === '\u0001') {
+          toggleSubagents()
+          continue
+        }
+        if (key === '\u001b[Z') {
+          cycleMode()
+          continue
+        }
+        if (key === '\t') {
+          cycleMode()
+          continue
+        }
+        if (key === 'q' && filter === '') {
+          resolve(); return
+        }
+        const filtered = filteredNow()
+        if (key === '\u0013' || (key === 's' && filter === '')) {
+          const curItem = filtered[index]
+          if (curItem) {
+            if (!splitFirst) {
+              splitFirst = curItem
               draw()
-              continue
-            }
-            if (filter.length > 0) {
-              filter = ''
-              index = 0
-              scrollOffset = 0
-              draw()
-              continue
-            }
-            resolve(); return
-          }
-          const cycleMode = () => {
-            const nextIdx = (FILTER_MODES.indexOf(filterMode) + 1) % FILTER_MODES.length
-            filterMode = FILTER_MODES[nextIdx]
-            index = 0
-            scrollOffset = 0
-            draw()
-          }
-          const toggleSubagents = () => {
-            showSubagents = !showSubagents
-            rebuildItems()
-            index = 0
-            scrollOffset = 0
-            draw()
-          }
-          if (key === '\u0001') {
-            toggleSubagents()
-            continue
-          }
-          if (key === '\u001b[Z') {
-            cycleMode()
-            continue
-          }
-          if (key === '\t') {
-            cycleMode()
-            continue
-          }
-          if (key === 'q' && filter === '') {
-            resolve(); return
-          }
-          const filtered = filteredNow()
-          if (key === '\u0013' || (key === 's' && filter === '')) {
-            const curItem = filtered[index]
-            if (curItem) {
-              if (!splitFirst) {
-                splitFirst = curItem
-                draw()
-              } else {
-                chosen = curItem
-                resolve(); return
-              }
-            }
-            continue
-          }
-          if (key === '\r' || key === '\n') {
-            if (filtered[index]) {
-              chosen = filtered[index]
+            } else {
+              chosen = curItem
               resolve(); return
             }
-            continue
           }
-          if (key === '\u001b[A' || key === '\u0010') {
-            if (filtered.length > 0) {
-              index = (index - 1 + filtered.length) % filtered.length
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\r' || key === '\n') {
+          if (filtered[index]) {
+            chosen = filtered[index]
+            resolve(); return
           }
-          if (key === '\u001b[B' || key === '\u000e') {
-            if (filtered.length > 0) {
-              index = (index + 1) % filtered.length
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\u001b[A' || key === '\u0010') {
+          if (filtered.length > 0) {
+            index = (index - 1 + filtered.length) % filtered.length
+            draw()
           }
-          if (key === '\u001b[5~') {
-            if (filtered.length > 0) {
-              index = Math.max(0, index - 10)
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\u001b[B' || key === '\u000e') {
+          if (filtered.length > 0) {
+            index = (index + 1) % filtered.length
+            draw()
           }
-          if (key === '\u001b[6~') {
-            if (filtered.length > 0) {
-              index = Math.min(filtered.length - 1, index + 10)
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\u001b[5~') {
+          if (filtered.length > 0) {
+            index = Math.max(0, index - 10)
+            draw()
           }
-          if (key === '\u001b[H') {
-            if (filtered.length > 0) {
-              index = 0
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\u001b[6~') {
+          if (filtered.length > 0) {
+            index = Math.min(filtered.length - 1, index + 10)
+            draw()
           }
-          if (key === '\u001b[F') {
-            if (filtered.length > 0) {
-              index = filtered.length - 1
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\u001b[H') {
+          if (filtered.length > 0) {
+            index = 0
+            draw()
           }
-          if (key === '\u007f' || key === '\b') {
-            if (filter.length > 0) {
-              filter = segmentGraphemes(filter).slice(0, -1).join('')
-              index = 0
-              scrollOffset = 0
-              draw()
-            }
-            continue
+          continue
+        }
+        if (key === '\u001b[F') {
+          if (filtered.length > 0) {
+            index = filtered.length - 1
+            draw()
           }
-          if (isPrintable(key)) {
-            filter += key
+          continue
+        }
+        if (key === '\u007f' || key === '\b') {
+          if (filter.length > 0) {
+            filter = filter.slice(0, prevGrapheme(filter, filter.length))
             index = 0
             scrollOffset = 0
             draw()
           }
+          continue
+        }
+        if (isPrintable(key)) {
+          filter += key
+          index = 0
+          scrollOffset = 0
+          draw()
         }
       }
-      stdin?.on?.('data', onData)
-      draw()
-      if (pendingReplay) {
-        const replay = pendingReplay
-        pendingReplay = ''
-        queueMicrotask(() => { onData?.(replay) })
-      }
-    })
-  } finally {
-    if (onData) stdin?.off?.('data', onData)
-    try {
-      if (typeof stdin?.setRawMode === 'function') stdin.setRawMode(wasRaw)
-    } catch {}
-    stdin?.pause?.()
-    screen.onResize = null
-    screen.exit()
-  }
+    }
+    attachData(onData)
+    draw()
+    replayPending(replay => { onData(replay) })
+  }))
 
   if (chosen) {
     if (splitFirst) {
