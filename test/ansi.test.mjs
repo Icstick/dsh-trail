@@ -16,6 +16,11 @@ import {
   detectPaletteCapability,
   ansi256ToRgb,
   rgbToAnsi256,
+  rgbToOklab,
+  oklabDistSq,
+  rgbToAnsi256Oklab,
+  ditherRgbToAnsi256,
+  BAYER_4X4,
   rgbToBasic16,
 } from '../src/ui/ansi.mjs'
 import { createTheme } from '../src/ui/theme.mjs'
@@ -126,6 +131,56 @@ test('O(1) rgbToAnsi256 matches exact brute-force Euclidean nearest ANSI-256 ind
     assert.equal(rgbToAnsi256(v, v, v), bruteForce256(v, v, v), `gray(${v})`)
   }
 
+  // Repeated calls hit cache and remain consistent
+  assert.equal(rgbToAnsi256(123, 188, 241), bruteForce256(123, 188, 241))
+  assert.equal(rgbToAnsi256(123, 188, 241), bruteForce256(123, 188, 241))
+
   assert.equal(rgbToBasic16(255, 255, 255).fg, '97')
   assert.equal(rgbToBasic16(0, 0, 0).fg, '30')
+})
+
+test('OKLab conversion, perceptual ANSI-256 mapping, and 4x4 Bayer dithering work cleanly', () => {
+  const blackLab = rgbToOklab(0, 0, 0)
+  const whiteLab = rgbToOklab(255, 255, 255)
+  const grayLab = rgbToOklab(128, 128, 128)
+  assert.ok(Math.abs(blackLab[0]) < 1e-6)
+  assert.ok(Math.abs(whiteLab[0] - 1) < 1e-4)
+  assert.ok(Math.abs(grayLab[1]) < 1e-4 && Math.abs(grayLab[2]) < 1e-4)
+  assert.ok(oklabDistSq(blackLab, grayLab) < oklabDistSq(blackLab, whiteLab))
+
+  // Exact ANSI-256 palette colors map back to themselves in OKLab space
+  for (const idx of [16, 39, 75, 110, 183, 231, 232, 244, 255]) {
+    const [r, g, b] = ansi256ToRgb(idx)
+    assert.equal(rgbToAnsi256Oklab(r, g, b), idx, `exact ansi256 ${idx}`)
+    // Exact palette colors should not speckle under Bayer dithering
+    for (let y = 0; y < 4; y += 1) {
+      for (let x = 0; x < 4; x += 1) {
+        assert.equal(ditherRgbToAnsi256(r, g, b, x, y), idx, `no speckle for exact ${idx} at (${x},${y})`)
+      }
+    }
+  }
+
+  // 4x4 Bayer matrix is a complete permutation of 0..15
+  const flatBayer = BAYER_4X4.flat().sort((a, b) => a - b)
+  assert.deepEqual(flatBayer, Array.from({ length: 16 }, (_, i) => i))
+
+  // Mid-tone between gray steps 247 (188) and 248 (198) dithers spatially across a 4x4 tile
+  const seen = new Set()
+  for (let y = 0; y < 4; y += 1) {
+    for (let x = 0; x < 4; x += 1) {
+      const idx = ditherRgbToAnsi256(193, 193, 193, x, y)
+      assert.ok(idx >= 16 && idx <= 255)
+      seen.add(idx)
+    }
+  }
+  assert.equal(seen.size, 2, 'intermediate gray should dither between 2 adjacent palette levels')
+
+  // Chromatic intermediate color (wordmark sky-blue) also dithers across 4x4 tile
+  const blueSeen = new Set()
+  for (let y = 0; y < 4; y += 1) {
+    for (let x = 0; x < 4; x += 1) {
+      blueSeen.add(ditherRgbToAnsi256(56, 156, 248, x, y))
+    }
+  }
+  assert.ok(blueSeen.size >= 2, 'intermediate chromatic color should dither spatially')
 })

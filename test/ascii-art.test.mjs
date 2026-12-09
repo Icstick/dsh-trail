@@ -15,9 +15,11 @@ import {
   WHALE_GIRL_DUO_SPRITE,
   GEMINI_CAT_DUO_SPRITE,
   MASCOT_DUO_SCENE_SPRITE,
+  getDuoSceneSprite,
   MASCOT_POSES,
   MASCOT_MODES,
   resolveMascotPose,
+  resolveWordmarkGradient,
   renderPixelSprite,
   renderHomeBanner,
   renderEmptySessionArt,
@@ -238,7 +240,112 @@ test('extended mascot sprites are even-height, uniform-width, palette-valid, and
     }
   }
   assert.deepEqual(MASCOT_MODES, ['auto', 'idle', 'slacking', 'working', 'duo'])
-  assert.ok(MASCOT_POSES.duo.combined === MASCOT_DUO_SCENE_SPRITE)
+  assert.strictEqual(MASCOT_POSES.duo.combined, getDuoSceneSprite())
+})
+
+test('duo scene sprite uses lazy memoized evaluation while preserving MASCOT_DUO_SCENE_SPRITE compatibility', () => {
+  const poseDesc = Object.getOwnPropertyDescriptor(MASCOT_POSES.duo, 'combined')
+  assert.equal(typeof poseDesc?.get, 'function', 'MASCOT_POSES.duo.combined must be a lazy getter')
+  const compatDesc = Object.getOwnPropertyDescriptor(MASCOT_DUO_SCENE_SPRITE, 'rows')
+  assert.equal(typeof compatDesc?.get, 'function', 'MASCOT_DUO_SCENE_SPRITE must expose lazy getters')
+
+  const first = getDuoSceneSprite()
+  const second = getDuoSceneSprite()
+  assert.strictEqual(first, second, 'getDuoSceneSprite must memoize')
+  assert.strictEqual(MASCOT_POSES.duo.combined, first)
+  assert.equal(MASCOT_DUO_SCENE_SPRITE.width, first.width)
+  assert.equal(MASCOT_DUO_SCENE_SPRITE.height, first.height)
+  assert.deepEqual(MASCOT_DUO_SCENE_SPRITE.palette, first.palette)
+  assert.deepEqual(MASCOT_DUO_SCENE_SPRITE.rows, first.rows)
+  assert.deepEqual(
+    renderPixelSprite(MASCOT_DUO_SCENE_SPRITE, 'truecolor'),
+    renderPixelSprite(first, 'truecolor'),
+  )
+})
+
+test('renderPixelSprite applies OKLab + Bayer spatial dithering in ansi256 mode', () => {
+  const gradSprite = {
+    width: 4,
+    height: 4,
+    palette: { a: [56, 156, 248] },
+    rows: ['aaaa', 'aaaa', 'aaaa', 'aaaa'],
+  }
+  const dithered = renderPixelSprite(gradSprite, 'ansi256')
+  const undithered = renderPixelSprite(gradSprite, 'ansi256', { dither: false })
+  const extract256Codes = rows => new Set(
+    rows.flatMap(r => [...r.matchAll(/(?:38|48);5;(\d+)/g)].map(m => Number(m[1]))),
+  )
+  const ditherCodes = extract256Codes(dithered)
+  const flatCodes = extract256Codes(undithered)
+  assert.equal(flatCodes.size, 1)
+  assert.ok(ditherCodes.size >= 2, 'Bayer dithering must vary 256-color indices across the 4x4 tile')
+  for (const r of dithered) {
+    assert.equal(hasUnclosedSgr(r), false)
+    assert.equal(visibleWidth(stripAnsi(r)), 4)
+  }
+})
+
+test('Logo B wordmark adapts gradient colors across themes and artPacks and degrades cleanly', () => {
+  const rgbLuma = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+  const extractTruecolorFg = rows => rows.flatMap(
+    r => [...r.matchAll(/\x1b\[38;2;(\d+);(\d+);(\d+)m/g)].map(m => [Number(m[1]), Number(m[2]), Number(m[3])]),
+  )
+
+  const darkThemes = ['default', 'midnight', 'nord-mist', 'catppuccin-mocha']
+  const lightThemes = ['paper-light', 'light', 'violet-frost']
+  const packs = ['default', 'engineering', 'atelier']
+
+  const packSigs = new Set()
+  for (const pack of packs) {
+    const pal = paletteOf(createTheme('midnight', { capability: 'truecolor', artPack: pack }), 'truecolor')
+    const grad = resolveWordmarkGradient(pal)
+    packSigs.add(JSON.stringify(grad))
+    const banner = renderHomeBanner(90, pal, { capability: 'truecolor' })
+    assert.ok(extractTruecolorFg(banner).length > 0)
+  }
+  assert.equal(packSigs.size, 3, 'default, engineering, and atelier must have distinct Logo B gradients')
+
+  const themeSigs = new Set()
+  for (const themeName of [...darkThemes, ...lightThemes]) {
+    const palTc = paletteOf(createTheme(themeName, { capability: 'truecolor', artPack: 'default' }), 'truecolor')
+    const grad = resolveWordmarkGradient(palTc)
+    themeSigs.add(JSON.stringify(grad))
+
+    // Also test ansi256 inference (without explicit theme option, matching home-render.mjs)
+    const pal256 = paletteOf(createTheme(themeName, { capability: 'ansi256', artPack: 'atelier' }), 'ansi256')
+    const banner256 = renderHomeBanner(90, pal256, { capability: 'ansi256' })
+    assert.ok(banner256.some(l => l.includes('38;5;')))
+    assert.equal(banner256.some(l => l.includes('38;2;')), false)
+    for (const line of banner256) {
+      assert.equal(hasUnclosedSgr(line), false)
+      assert.ok(visibleWidth(stripAnsi(line)) <= 90)
+    }
+  }
+  assert.ok(themeSigs.size >= 5, 'themes must produce coordinated distinct gradients')
+
+  // Light themes must use dark high-contrast ink stops across every artPack (never washed-out pale text)
+  for (const themeName of lightThemes) {
+    for (const pack of packs) {
+      const palLight = paletteOf(createTheme(themeName, { capability: 'truecolor', artPack: pack }), 'truecolor')
+      const [left, right] = resolveWordmarkGradient(palLight)
+      assert.ok(rgbLuma(left) < 0.35, `${themeName}/${pack} left stop too bright: ${left}`)
+      assert.ok(rgbLuma(right) < 0.35, `${themeName}/${pack} right stop too bright: ${right}`)
+    }
+  }
+
+  // basic16, mono, and NO_COLOR/none keep clean fallback
+  const palB16 = paletteOf(createTheme('paper-light', { capability: 'basic16', artPack: 'engineering' }), 'basic16')
+  const bannerB16 = renderHomeBanner(90, palB16, { capability: 'basic16' })
+  assert.ok(bannerB16.some(l => l.includes('\x1b[')))
+  assert.equal(bannerB16.some(l => l.includes('38;2;') || l.includes('38;5;')), false)
+
+  const palMono = paletteOf(createTheme('mono', { capability: 'truecolor', artPack: 'atelier' }), 'truecolor')
+  const bannerMono = renderHomeBanner(90, palMono, { capability: 'truecolor' })
+  assert.equal(bannerMono.some(l => l.includes('\x1b[')), false, 'mono palette emits zero ANSI escapes in banner')
+
+  const palNoColor = paletteOf(createTheme('midnight', { env: { NO_COLOR: '1' }, artPack: 'atelier' }))
+  const bannerNoColor = renderHomeBanner(90, palNoColor)
+  assert.equal(bannerNoColor.some(l => l.includes('\x1b[')), false, 'NO_COLOR emits zero ANSI escapes in banner')
 })
 
 test('resolveMascotPose, renderEmptySessionArt poses, and renderMascotPreview work across modes and widths', () => {

@@ -2,7 +2,17 @@
 // Uses strictly 1-cell safe block elements (▀ ▄ █) and ASCII spaces only.
 import { visibleWidth, clipTo, padTo } from './width.mjs'
 import { artPackOf } from './art-pack.mjs'
-import { detectPaletteCapability, rgbToAnsi256, rgbToBasic16 } from './ansi.mjs'
+import {
+  BASIC16_TABLE,
+  ansi256ToRgb,
+  detectPaletteCapability,
+  ditherRgbToAnsi256,
+  extractExtColor,
+  extractSgrRgb,
+  rgbToAnsi256,
+  rgbToAnsi256Oklab,
+  rgbToBasic16,
+} from './ansi.mjs'
 import {
   WORDMARK_LINES,
   COMPACT_WORDMARK_LINES,
@@ -18,6 +28,7 @@ import {
   WHALE_GIRL_DUO_SPRITE,
   GEMINI_CAT_DUO_SPRITE,
   MASCOT_DUO_SCENE_SPRITE,
+  getDuoSceneSprite,
   MASCOT_POSES,
 } from './ascii-sprites.mjs'
 
@@ -34,6 +45,8 @@ const LABELS = Object.freeze({
 
 export {
   rgbToAnsi256,
+  rgbToAnsi256Oklab,
+  ditherRgbToAnsi256,
   rgbToBasic16,
   WORDMARK_LINES,
   COMPACT_WORDMARK_LINES,
@@ -49,6 +62,7 @@ export {
   WHALE_GIRL_DUO_SPRITE,
   GEMINI_CAT_DUO_SPRITE,
   MASCOT_DUO_SCENE_SPRITE,
+  getDuoSceneSprite,
   MASCOT_POSES,
 }
 
@@ -69,28 +83,117 @@ export function resolveMascotPose({ mode = 'idle', running = false, now = new Da
 
 const RESET = '\x1b[0m'
 
-const fgCode = (rgb, cap) => {
+const fgCode = (rgb, cap, x = 0, y = 0, dither = true) => {
   const [r, g, b] = rgb
   if (cap === 'truecolor') return `38;2;${r};${g};${b}`
-  if (cap === 'ansi256') return `38;5;${rgbToAnsi256(r, g, b)}`
+  if (cap === 'ansi256') {
+    const idx = dither ? ditherRgbToAnsi256(r, g, b, x, y) : rgbToAnsi256Oklab(r, g, b)
+    return `38;5;${idx}`
+  }
   return rgbToBasic16(r, g, b).fg
-}
-
-const bgCode = (rgb, cap) => {
-  const [r, g, b] = rgb
-  if (cap === 'truecolor') return `48;2;${r};${g};${b}`
-  if (cap === 'ansi256') return `48;5;${rgbToAnsi256(r, g, b)}`
-  return rgbToBasic16(r, g, b).bg
 }
 
 const paint = (text, color, reset) => (text && color && reset ? color + text + reset : text)
 
-const WORDMARK_LEFT_RGB = [56, 156, 248]
-const WORDMARK_RIGHT_RGB = [192, 108, 246]
+const WORDMARK_GRADIENTS = Object.freeze({
+  midnight: Object.freeze({
+    default: Object.freeze([Object.freeze([56, 156, 248]), Object.freeze([192, 108, 246])]),
+    engineering: Object.freeze([Object.freeze([56, 189, 248]), Object.freeze([59, 130, 246])]),
+    atelier: Object.freeze([Object.freeze([56, 178, 248]), Object.freeze([244, 114, 182])]),
+  }),
+  'nord-mist': Object.freeze({
+    default: Object.freeze([Object.freeze([136, 192, 208]), Object.freeze([129, 161, 193])]),
+    engineering: Object.freeze([Object.freeze([136, 192, 208]), Object.freeze([94, 129, 172])]),
+    atelier: Object.freeze([Object.freeze([136, 192, 208]), Object.freeze([196, 142, 188])]),
+  }),
+  'catppuccin-mocha': Object.freeze({
+    default: Object.freeze([Object.freeze([137, 180, 250]), Object.freeze([203, 166, 247])]),
+    engineering: Object.freeze([Object.freeze([137, 220, 235]), Object.freeze([116, 148, 232])]),
+    atelier: Object.freeze([Object.freeze([137, 180, 250]), Object.freeze([245, 194, 231])]),
+  }),
+  'paper-light': Object.freeze({
+    default: Object.freeze([Object.freeze([29, 78, 216]), Object.freeze([91, 33, 182])]),
+    engineering: Object.freeze([Object.freeze([12, 92, 128]), Object.freeze([30, 64, 175])]),
+    atelier: Object.freeze([Object.freeze([15, 96, 98]), Object.freeze([157, 23, 77])]),
+  }),
+  'violet-frost': Object.freeze({
+    default: Object.freeze([Object.freeze([67, 56, 202]), Object.freeze([109, 40, 217])]),
+    engineering: Object.freeze([Object.freeze([12, 88, 142]), Object.freeze([67, 56, 202])]),
+    atelier: Object.freeze([Object.freeze([29, 78, 216]), Object.freeze([162, 28, 175])]),
+  }),
+})
 
-function paintGradientLine(line, rowIdx, totalRows, cap, fallbackCol, reset) {
+const sgrColorRgb = (sgrStr, target = 'fg') => {
+  if (typeof sgrStr !== 'string' || !sgrStr) return null
+  const rgb = extractSgrRgb(sgrStr, target)
+  if (rgb) return rgb
+  const ext = extractExtColor(sgrStr, target)
+  if (ext) {
+    const parts = ext.split(';')
+    if (parts[1] === '5') {
+      const idx = Number(parts[2])
+      if (Number.isInteger(idx) && idx >= 16 && idx <= 255) return ansi256ToRgb(idx)
+    }
+  }
+  const m = /\x1b\[([0-9;]*)m/u.exec(sgrStr)
+  if (!m) return null
+  const codes = m[1].split(';')
+  for (const raw of codes) {
+    const entry = BASIC16_TABLE.find(e => (target === 'bg' ? e.bg === raw : e.fg === raw))
+    if (entry) return [...entry.rgb]
+  }
+  return null
+}
+
+const rgbLuma = rgb => (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
+
+const normalizePresetName = raw => {
+  if (typeof raw !== 'string') return null
+  const k = raw.trim().toLowerCase()
+  if (k === 'default' || k === 'dark' || k === 'midnight') return 'midnight'
+  if (k === 'light' || k === 'paper-light') return 'paper-light'
+  if (k === 'nord-mist' || k === 'catppuccin-mocha' || k === 'violet-frost') return k
+  return null
+}
+
+function resolveThemePreset(pal, themeHint = null) {
+  const hintName = typeof themeHint === 'string'
+    ? themeHint
+    : (themeHint?.name ?? themeHint?.preset ?? pal?.theme ?? pal?.themeName ?? pal?.preset ?? pal?.name)
+  const explicit = normalizePresetName(hintName)
+  if (explicit) return explicit
+
+  const bgRgb = sgrColorRgb(pal?.surfacePopup, 'bg')
+    ?? sgrColorRgb(pal?.statusBg, 'bg')
+    ?? sgrColorRgb(pal?.codeSurface, 'bg')
+  const fgRgb = sgrColorRgb(pal?.assistant, 'fg') ?? sgrColorRgb(pal?.assistantText, 'fg')
+  const isLight = (bgRgb ? rgbLuma(bgRgb) >= 0.55 : false) || (fgRgb ? rgbLuma(fgRgb) <= 0.4 : false)
+
+  const accentRgb = sgrColorRgb(pal?.accent, 'fg') ?? sgrColorRgb(pal?.heading, 'fg')
+  const isViolet = Boolean(
+    accentRgb && accentRgb[0] > accentRgb[1] + 15 && accentRgb[2] > accentRgb[1] + 30,
+  )
+
+  if (isLight) return isViolet ? 'violet-frost' : 'paper-light'
+  if (isViolet) return 'catppuccin-mocha'
+  if (accentRgb && accentRgb[0] >= 115 && accentRgb[1] >= 150 && accentRgb[2] - accentRgb[0] <= 90) {
+    return 'nord-mist'
+  }
+  return 'midnight'
+}
+
+/** Resolve the theme- and artPack-adapted `[leftRgb, rightRgb]` gradient stops for Logo B. */
+export function resolveWordmarkGradient(pal = null, artPack = null, theme = null) {
+  const pack = artPackOf(artPack ?? pal)
+  const preset = resolveThemePreset(pal, theme)
+  const byTheme = WORDMARK_GRADIENTS[preset] ?? WORDMARK_GRADIENTS.midnight
+  return byTheme[pack] ?? byTheme.default
+}
+
+function paintGradientLine(line, rowIdx, totalRows, cap, fallbackCol, reset, gradient = WORDMARK_GRADIENTS.midnight.default) {
   if (!line || cap === 'none') return line
   if (cap !== 'truecolor' && cap !== 'ansi256') return paint(line, fallbackCol, reset)
+  const [leftRgb, rightRgb] = gradient
   const chars = [...line]
   const cols = chars.length
   const vf = totalRows <= 1 ? 1 : 1 - 0.14 * (rowIdx / (totalRows - 1))
@@ -107,10 +210,10 @@ function paintGradientLine(line, rowIdx, totalRows, cap, fallbackCol, reset) {
       continue
     }
     const t = cols <= 1 ? 0 : cx / (cols - 1)
-    const r = Math.max(0, Math.min(255, Math.round((WORDMARK_LEFT_RGB[0] + (WORDMARK_RIGHT_RGB[0] - WORDMARK_LEFT_RGB[0]) * t) * vf)))
-    const g = Math.max(0, Math.min(255, Math.round((WORDMARK_LEFT_RGB[1] + (WORDMARK_RIGHT_RGB[1] - WORDMARK_LEFT_RGB[1]) * t) * vf)))
-    const b = Math.max(0, Math.min(255, Math.round((WORDMARK_LEFT_RGB[2] + (WORDMARK_RIGHT_RGB[2] - WORDMARK_LEFT_RGB[2]) * t) * vf)))
-    const nextFg = fgCode([r, g, b], cap)
+    const r = Math.max(0, Math.min(255, Math.round((leftRgb[0] + (rightRgb[0] - leftRgb[0]) * t) * vf)))
+    const g = Math.max(0, Math.min(255, Math.round((leftRgb[1] + (rightRgb[1] - leftRgb[1]) * t) * vf)))
+    const b = Math.max(0, Math.min(255, Math.round((leftRgb[2] + (rightRgb[2] - leftRgb[2]) * t) * vf)))
+    const nextFg = fgCode([r, g, b], cap, cx, rowIdx, true)
     if (nextFg !== curFg) {
       out += `\x1b[${nextFg}m`
       curFg = nextFg
@@ -127,11 +230,25 @@ const centerLine = (line, width, color = '', reset = '') => {
   return ' '.repeat(pad) + paint(safe, color, reset)
 }
 
+const resolveCellColor = (rgb, cap, x, y, dither) => {
+  const [r, g, b] = rgb
+  if (cap === 'truecolor') {
+    return { fg: `38;2;${r};${g};${b}`, bg: `48;2;${r};${g};${b}`, key: (r << 16) | (g << 8) | b }
+  }
+  if (cap === 'ansi256') {
+    const idx = dither ? ditherRgbToAnsi256(r, g, b, x, y) : rgbToAnsi256Oklab(r, g, b)
+    return { fg: `38;5;${idx}`, bg: `48;5;${idx}`, key: idx }
+  }
+  const basic = rgbToBasic16(r, g, b)
+  return { fg: basic.fg, bg: basic.bg, key: basic.fg }
+}
+
 /**
  * Render an indexed RGB pixel grid into 2-pixel-per-row Unicode half-blocks (`▀`, `▄`, `█`, ` `).
+ * In `ansi256` mode, uses OKLab perceptual distance + 4x4 Bayer ordered spatial dithering.
  * Emits zero ANSI sequences when capability === 'none' and always closes SGR at row end.
  */
-export function renderPixelSprite(sprite, capability = 'truecolor') {
+export function renderPixelSprite(sprite, capability = 'truecolor', { dither = true } = {}) {
   const { width, height, palette, rows } = sprite
   const cap = capability === 'none' ? 'none' : (capability || 'truecolor')
   const out = []
@@ -147,33 +264,38 @@ export function renderPixelSprite(sprite, capability = 'truecolor') {
       const top = palette[topRow[x]] ?? null
       const bot = palette[botRow[x]] ?? null
 
-      let ch = ' '
-      let fg = null
-      let bg = null
-      if (top && !bot) {
-        ch = '\u2580'
-        fg = top
-      } else if (!top && bot) {
-        ch = '\u2584'
-        fg = bot
-      } else if (top && bot) {
-        if (top[0] === bot[0] && top[1] === bot[1] && top[2] === bot[2]) {
-          ch = '\u2588'
-          fg = top
-        } else {
-          ch = '\u2580'
-          fg = top
-          bg = bot
-        }
-      }
-
       if (cap === 'none') {
-        line += ch
+        if (top && !bot) line += '\u2580'
+        else if (!top && bot) line += '\u2584'
+        else if (top && bot) {
+          line += (top[0] === bot[0] && top[1] === bot[1] && top[2] === bot[2]) ? '\u2588' : '\u2580'
+        } else {
+          line += ' '
+        }
         continue
       }
 
-      const nextFg = fg ? fgCode(fg, cap) : null
-      const nextBg = bg ? bgCode(bg, cap) : null
+      let ch = ' '
+      let nextFg = null
+      let nextBg = null
+      if (top && !bot) {
+        ch = '\u2580'
+        nextFg = resolveCellColor(top, cap, x, y, dither).fg
+      } else if (!top && bot) {
+        ch = '\u2584'
+        nextFg = resolveCellColor(bot, cap, x, y + 1, dither).fg
+      } else if (top && bot) {
+        const tc = resolveCellColor(top, cap, x, y, dither)
+        const bc = resolveCellColor(bot, cap, x, y + 1, dither)
+        if (tc.key === bc.key) {
+          ch = '\u2588'
+          nextFg = tc.fg
+        } else {
+          ch = '\u2580'
+          nextFg = tc.fg
+          nextBg = bc.bg
+        }
+      }
 
       if (nextFg === curFg && nextBg === curBg) {
         line += ch
@@ -211,10 +333,13 @@ export function renderPixelSprite(sprite, capability = 'truecolor') {
  * Centered Chibi Whale-Girl pixel banner + Quadrant wordmark for the Home menu.
  * Returns [] if width is too small or asciiArt is disabled.
  */
-export function renderHomeBanner(width, pal = null, { asciiArt = true, compact = false, capability = null, artPack = null } = {}) {
+export function renderHomeBanner(width, pal = null, { asciiArt = true, compact = false, capability = null, artPack = null, theme = null } = {}) {
   if (asciiArt === false || width < 26) return []
   const pack = artPackOf(artPack ?? pal)
   const cap = detectPaletteCapability(pal, capability)
+  const gradient = cap === 'truecolor' || cap === 'ansi256'
+    ? resolveWordmarkGradient(pal, pack, theme)
+    : null
   const reset = cap === 'none' ? '' : (pal?.reset ?? RESET)
   const titleCol = cap === 'none' ? '' : (pal?.heading || pal?.accent || pal?.bold || '')
   const dimCol = cap === 'none' ? '' : (pal?.dim || '')
@@ -237,7 +362,7 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
     return spriteRows.map((spriteCell, idx) => {
       let mid = blankMid
       if (idx >= 1 && idx <= wmRows) {
-        mid = paintGradientLine(WORDMARK_LINES[idx - 1], idx - 1, wmRows, cap, titleCol, reset)
+        mid = paintGradientLine(WORDMARK_LINES[idx - 1], idx - 1, wmRows, cap, titleCol, reset, gradient)
       } else if (idx === 7) {
         mid = paint(padTo('\u2726\uFE0E DeepSeek Atelier · Whale & Cat', wmWidth), dimCol, reset)
       }
@@ -260,7 +385,7 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
     return spriteRows.map((spriteCell, idx) => {
       let right = blankRight
       if (idx >= 1 && idx <= wmRows) {
-        right = paintGradientLine(WORDMARK_LINES[idx - 1], idx - 1, wmRows, cap, titleCol, reset)
+        right = paintGradientLine(WORDMARK_LINES[idx - 1], idx - 1, wmRows, cap, titleCol, reset, gradient)
       } else if (idx === 7) {
         right = paint(padTo(wideSub, wmWidth), dimCol, reset)
       }
@@ -277,7 +402,7 @@ export function renderHomeBanner(width, pal = null, { asciiArt = true, compact =
     const pad = ' '.repeat(Math.max(0, Math.floor((width - totalW) / 2)))
     return spriteRows.map((spriteCell, idx) => {
       const right = idx < compactWmRows
-        ? paintGradientLine(COMPACT_WORDMARK_LINES[idx], idx, compactWmRows, cap, titleCol, reset)
+        ? paintGradientLine(COMPACT_WORDMARK_LINES[idx], idx, compactWmRows, cap, titleCol, reset, gradient)
         : paint(padTo(wideSub, compactWmWidth), dimCol, reset)
       const combined = pad + spriteCell + compactGap + right
       return visibleWidth(combined) > width ? clipTo(combined, width) : combined

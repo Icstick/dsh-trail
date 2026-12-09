@@ -344,8 +344,159 @@ const nearestCubeIdx = v => (
   v < 48 ? 0 : (v <= 115 ? 1 : Math.min(5, 1 + Math.floor((v - 76) / 40)))
 )
 
-/** O(1) Euclidean nearest-color mapping from RGB `(0..255)` to ANSI-256 (`16..255`). */
+const RGB_256_CACHE = new Map()
+const OKLAB_256_CACHE = new Map()
+const MAX_COLOR_CACHE = 4096
+
+export const BAYER_4X4 = Object.freeze([
+  Object.freeze([0, 8, 2, 10]),
+  Object.freeze([12, 4, 14, 6]),
+  Object.freeze([3, 11, 1, 9]),
+  Object.freeze([15, 7, 13, 5]),
+])
+
+const clampByte = v => (v <= 0 ? 0 : (v >= 255 ? 255 : Math.round(v)))
+const srgbToLinear = u => (u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4)
+
+/** Convert sRGB `(0..255)` to perceptual OKLab `[L, a, b]`. */
+export function rgbToOklab(r, g, b) {
+  const lr = srgbToLinear(Math.max(0, Math.min(1, r / 255)))
+  const lg = srgbToLinear(Math.max(0, Math.min(1, g / 255)))
+  const lb = srgbToLinear(Math.max(0, Math.min(1, b / 255)))
+
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ]
+}
+
+/** Squared perceptual distance between two OKLab `[L, a, b]` coordinates. */
+export function oklabDistSq(lab1, lab2) {
+  const dL = lab1[0] - lab2[0]
+  const da = lab1[1] - lab2[1]
+  const db = lab1[2] - lab2[2]
+  return dL * dL + da * da + db * db
+}
+
+let oklabPalL = null
+let oklabPalA = null
+let oklabPalB = null
+
+function ensureOklabPalette256() {
+  if (oklabPalL !== null) return
+  const count = 240
+  oklabPalL = new Float64Array(count)
+  oklabPalA = new Float64Array(count)
+  oklabPalB = new Float64Array(count)
+  for (let i = 0; i < count; i += 1) {
+    const [pr, pg, pb] = ansi256ToRgb(i + 16)
+    const [L, a, b] = rgbToOklab(pr, pg, pb)
+    oklabPalL[i] = L
+    oklabPalA[i] = a
+    oklabPalB[i] = b
+  }
+}
+
+function resolveOklabDitherPair(r, g, b) {
+  const cr = clampByte(r)
+  const cg = clampByte(g)
+  const cb = clampByte(b)
+  const key = (cr << 16) | (cg << 8) | cb
+  const cached = OKLAB_256_CACHE.get(key)
+  if (cached !== undefined) return cached
+
+  ensureOklabPalette256()
+  const [L, a, b_] = rgbToOklab(cr, cg, cb)
+
+  let i1 = 0
+  let d1 = Infinity
+  for (let i = 0; i < 240; i += 1) {
+    const dL = L - oklabPalL[i]
+    const da = a - oklabPalA[i]
+    const db = b_ - oklabPalB[i]
+    const d = dL * dL + da * da + db * db
+    if (d < d1) {
+      d1 = d
+      i1 = i
+      if (d === 0) break
+    }
+  }
+
+  const c1 = i1 + 16
+  let c2 = c1
+  let steps = 0
+
+  if (d1 > 1e-6) {
+    const L1 = oklabPalL[i1]
+    const a1 = oklabPalA[i1]
+    const b1 = oklabPalB[i1]
+    const rL = L - L1
+    const ra = a - a1
+    const rb = b_ - b1
+    let bestScore = d1
+    let bestAlpha = 0
+
+    for (let i = 0; i < 240; i += 1) {
+      if (i === i1) continue
+      const vL = oklabPalL[i] - L1
+      const va = oklabPalA[i] - a1
+      const vb = oklabPalB[i] - b1
+      const vLenSq = vL * vL + va * va + vb * vb
+      if (vLenSq < 1e-9) continue
+      const dot = rL * vL + ra * va + rb * vb
+      if (dot <= 0) continue
+      const t = Math.min(0.5, dot / vLenSq)
+      const eL = rL - t * vL
+      const ea = ra - t * va
+      const eb = rb - t * vb
+      const score = eL * eL + ea * ea + eb * eb + 0.05 * vLenSq
+      if (score < bestScore) {
+        bestScore = score
+        c2 = i + 16
+        bestAlpha = t
+      }
+    }
+    steps = Math.max(0, Math.min(8, Math.round(bestAlpha * 16)))
+  }
+
+  const packed = c1 | (c2 << 8) | (steps << 16)
+  if (OKLAB_256_CACHE.size >= MAX_COLOR_CACHE) OKLAB_256_CACHE.clear()
+  OKLAB_256_CACHE.set(key, packed)
+  return packed
+}
+
+/** Perceptual OKLab nearest-color mapping from RGB `(0..255)` to ANSI-256 (`16..255`). */
+export function rgbToAnsi256Oklab(r, g, b) {
+  return resolveOklabDitherPair(r, g, b) & 0xff
+}
+
+/**
+ * Perceptual OKLab ANSI-256 mapping with 4x4 Bayer ordered spatial dithering at pixel `(x, y)`.
+ * Uses a bounded cache per `(r, g, b)` so sprite and gradient cells evaluate in O(1).
+ */
+export function ditherRgbToAnsi256(r, g, b, x = 0, y = 0) {
+  const packed = resolveOklabDitherPair(r, g, b)
+  const steps = (packed >> 16) & 0x1f
+  if (steps === 0) return packed & 0xff
+  const threshold = BAYER_4X4[y & 3][x & 3]
+  return threshold < steps ? ((packed >> 8) & 0xff) : (packed & 0xff)
+}
+
+/** O(1) Euclidean nearest-color mapping from RGB `(0..255)` to ANSI-256 (`16..255`), cached. */
 export function rgbToAnsi256(r, g, b) {
+  const cacheable = (r | 0) === r && (g | 0) === g && (b | 0) === b
+    && r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255
+  const key = cacheable ? ((r << 16) | (g << 8) | b) : -1
+  if (key >= 0) {
+    const hit = RGB_256_CACHE.get(key)
+    if (hit !== undefined) return hit
+  }
+
   const ri = nearestCubeIdx(r)
   const gi = nearestCubeIdx(g)
   const bi = nearestCubeIdx(b)
@@ -357,7 +508,12 @@ export function rgbToAnsi256(r, g, b) {
   const grayVal = 8 + grayIdx * 10
   const grayDist = rgbDistSq(r, g, b, grayVal, grayVal, grayVal)
 
-  return grayDist < cubeDist ? 232 + grayIdx : cubeCode
+  const res = grayDist < cubeDist ? 232 + grayIdx : cubeCode
+  if (key >= 0) {
+    if (RGB_256_CACHE.size >= MAX_COLOR_CACHE) RGB_256_CACHE.clear()
+    RGB_256_CACHE.set(key, res)
+  }
+  return res
 }
 
 /** Nearest basic-16 ANSI `{ fg, bg }` codes for an RGB triplet. */

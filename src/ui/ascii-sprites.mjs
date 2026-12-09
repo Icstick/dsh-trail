@@ -485,7 +485,39 @@ const buildDuoSceneSprite = () => {
   })
 }
 
-export const MASCOT_DUO_SCENE_SPRITE = buildDuoSceneSprite()
+let cachedDuoSceneSprite = null
+
+/** Lazily build and memoize the combined Whale-Girl + Cat-Girl duo sprite. */
+export function getDuoSceneSprite() {
+  if (cachedDuoSceneSprite === null) {
+    cachedDuoSceneSprite = buildDuoSceneSprite()
+  }
+  return cachedDuoSceneSprite
+}
+
+/** Lazy compatibility view for MASCOT_DUO_SCENE_SPRITE (builds only on first property read). */
+export const MASCOT_DUO_SCENE_SPRITE = Object.freeze({
+  get width() { return getDuoSceneSprite().width },
+  get height() { return getDuoSceneSprite().height },
+  get palette() { return getDuoSceneSprite().palette },
+  get rows() { return getDuoSceneSprite().rows },
+})
+
+const duoPose = {
+  id: 'duo',
+  label: LABELS.duoLabel,
+  description: LABELS.duoDesc,
+  whale: WHALE_GIRL_DUO_SPRITE,
+  cat: GEMINI_CAT_DUO_SPRITE,
+  compact: COMPACT_CAT_SPRITE,
+  caption: LABELS.duoCaption,
+}
+Object.defineProperty(duoPose, 'combined', {
+  enumerable: true,
+  configurable: false,
+  get: getDuoSceneSprite,
+})
+Object.freeze(duoPose)
 
 export const MASCOT_POSES = Object.freeze({
   idle: Object.freeze({
@@ -518,14 +550,5 @@ export const MASCOT_POSES = Object.freeze({
     combined: null,
     caption: LABELS.workCaption,
   }),
-  duo: Object.freeze({
-    id: 'duo',
-    label: LABELS.duoLabel,
-    description: LABELS.duoDesc,
-    whale: WHALE_GIRL_DUO_SPRITE,
-    cat: GEMINI_CAT_DUO_SPRITE,
-    compact: COMPACT_CAT_SPRITE,
-    combined: MASCOT_DUO_SCENE_SPRITE,
-    caption: LABELS.duoCaption,
-  }),
+  duo: duoPose,
 })
