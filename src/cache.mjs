@@ -71,6 +71,124 @@ function isAsciiWhitespaceOnly(buf) {
   return true
 }
 
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
+
+function sleepSync(ms) {
+  if (ms > 0) Atomics.wait(SLEEP_BUF, 0, 0, ms)
+}
+
+function sleepAsync(ms) {
+  return ms > 0 ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve()
+}
+
+function isWinTransientRenameError(error, platform = process.platform) {
+  return platform === 'win32'
+    && (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'EBUSY')
+}
+
+function renameWithRetrySync(src, dst, {
+  platform = process.platform,
+  renameSync = fs.renameSync,
+  sleep = sleepSync,
+  maxAttempts = 5,
+  baseDelayMs = 4,
+} = {}) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      renameSync(src, dst)
+      return
+    } catch (error) {
+      if (!isWinTransientRenameError(error, platform) || attempt >= maxAttempts - 1) {
+        throw error
+      }
+      sleep(baseDelayMs * (2 ** attempt))
+    }
+  }
+}
+
+async function renameWithRetryAsync(src, dst, {
+  platform = process.platform,
+  rename = fs.promises.rename,
+  sleep = sleepAsync,
+  maxAttempts = 5,
+  baseDelayMs = 4,
+} = {}) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await rename(src, dst)
+      return
+    } catch (error) {
+      if (!isWinTransientRenameError(error, platform) || attempt >= maxAttempts - 1) {
+        throw error
+      }
+      await sleep(baseDelayMs * (2 ** attempt))
+    }
+  }
+}
+
+/**
+ * Shared stateful raw-Buffer line & byte-offset scanner fed by both sync and
+ * async chunk readers so line framing, MAX_LINE_BYTES caps, and offset tracking
+ * live in one place.
+ */
+function createLineChunkScanner(onLine, onOversized) {
+  let fileOffset = 0
+  let lineStartOffset = 0
+  let lineChunks = []
+  let lineBytes = 0
+  let lineTooLong = false
+
+  const appendSegment = (view, start, end) => {
+    const segLen = end - start
+    if (!lineTooLong) {
+      if (lineBytes + segLen > MAX_LINE_BYTES) {
+        lineTooLong = true
+        lineChunks = []
+      } else if (segLen > 0) {
+        lineChunks.push(Buffer.from(view.subarray(start, end)))
+      }
+    }
+    lineBytes += segLen
+    return segLen
+  }
+
+  const emitLine = endOffset => {
+    if (lineTooLong) {
+      onOversized?.(lineStartOffset, endOffset)
+    } else if (lineChunks.length > 0) {
+      const rawLine = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks)
+      onLine(rawLine, lineStartOffset, endOffset)
+    }
+    lineChunks = []
+    lineBytes = 0
+    lineTooLong = false
+    fileOffset = endOffset
+    lineStartOffset = endOffset
+  }
+
+  const pushChunk = (buf, bytesRead) => {
+    const view = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead)
+    let pos = 0
+    while (pos < bytesRead) {
+      const nl = view.indexOf(0x0a, pos)
+      if (nl === -1) {
+        fileOffset += appendSegment(view, pos, bytesRead)
+        pos = bytesRead
+      } else {
+        const segLen = appendSegment(view, pos, nl)
+        emitLine(fileOffset + segLen + 1)
+        pos = nl + 1
+      }
+    }
+  }
+
+  const finish = () => {
+    emitLine(fileOffset)
+  }
+
+  return { pushChunk, finish }
+}
+
 /**
  * O(1)-memory synchronous 64 KiB raw-Buffer line & byte-offset scanner.
  * Never loads the entire file into V8 heap and never retains > MAX_LINE_BYTES.
@@ -84,65 +202,15 @@ function scanFileLinesSync(file, onLine, onOversized) {
     throw error
   }
   const buf = Buffer.allocUnsafe(CHUNK_BYTES)
-  let fileOffset = 0
-  let lineStartOffset = 0
-  let lineChunks = []
-  let lineBytes = 0
-  let lineTooLong = false
+  const scanner = createLineChunkScanner(onLine, onOversized)
 
   try {
     while (true) {
       const bytesRead = fs.readSync(fd, buf, 0, buf.length, null)
       if (bytesRead === 0) break
-      const view = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead)
-      let pos = 0
-      while (pos < bytesRead) {
-        const nl = view.indexOf(0x0a, pos)
-        if (nl === -1) {
-          const segLen = bytesRead - pos
-          if (!lineTooLong) {
-            if (lineBytes + segLen > MAX_LINE_BYTES) {
-              lineTooLong = true
-              lineChunks = []
-            } else if (segLen > 0) {
-              lineChunks.push(Buffer.from(view.subarray(pos, bytesRead)))
-            }
-          }
-          lineBytes += segLen
-          fileOffset += segLen
-          pos = bytesRead
-        } else {
-          const segLen = nl - pos
-          if (!lineTooLong) {
-            if (lineBytes + segLen > MAX_LINE_BYTES) {
-              lineTooLong = true
-              lineChunks = []
-            } else if (segLen > 0) {
-              lineChunks.push(Buffer.from(view.subarray(pos, nl)))
-            }
-          }
-          const lineEndOffset = fileOffset + segLen + 1
-          if (lineTooLong) {
-            onOversized?.(lineStartOffset, lineEndOffset)
-          } else if (lineChunks.length > 0) {
-            const rawLine = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks)
-            onLine(rawLine, lineStartOffset, lineEndOffset)
-          }
-          lineChunks = []
-          lineBytes = 0
-          lineTooLong = false
-          fileOffset = lineEndOffset
-          lineStartOffset = lineEndOffset
-          pos = nl + 1
-        }
-      }
+      scanner.pushChunk(buf, bytesRead)
     }
-    if (lineTooLong) {
-      onOversized?.(lineStartOffset, fileOffset)
-    } else if (lineChunks.length > 0) {
-      const rawLine = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks)
-      onLine(rawLine, lineStartOffset, fileOffset)
-    }
+    scanner.finish()
     return { missing: false }
   } finally {
     fs.closeSync(fd)
@@ -158,65 +226,15 @@ async function scanFileLinesAsync(file, onLine, onOversized) {
     throw error
   }
   const buf = Buffer.allocUnsafe(CHUNK_BYTES)
-  let fileOffset = 0
-  let lineStartOffset = 0
-  let lineChunks = []
-  let lineBytes = 0
-  let lineTooLong = false
+  const scanner = createLineChunkScanner(onLine, onOversized)
 
   try {
     while (true) {
       const { bytesRead } = await fh.read(buf, 0, buf.length, null)
       if (bytesRead === 0) break
-      const view = bytesRead === buf.length ? buf : buf.subarray(0, bytesRead)
-      let pos = 0
-      while (pos < bytesRead) {
-        const nl = view.indexOf(0x0a, pos)
-        if (nl === -1) {
-          const segLen = bytesRead - pos
-          if (!lineTooLong) {
-            if (lineBytes + segLen > MAX_LINE_BYTES) {
-              lineTooLong = true
-              lineChunks = []
-            } else if (segLen > 0) {
-              lineChunks.push(Buffer.from(view.subarray(pos, bytesRead)))
-            }
-          }
-          lineBytes += segLen
-          fileOffset += segLen
-          pos = bytesRead
-        } else {
-          const segLen = nl - pos
-          if (!lineTooLong) {
-            if (lineBytes + segLen > MAX_LINE_BYTES) {
-              lineTooLong = true
-              lineChunks = []
-            } else if (segLen > 0) {
-              lineChunks.push(Buffer.from(view.subarray(pos, nl)))
-            }
-          }
-          const lineEndOffset = fileOffset + segLen + 1
-          if (lineTooLong) {
-            onOversized?.(lineStartOffset, lineEndOffset)
-          } else if (lineChunks.length > 0) {
-            const rawLine = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks)
-            onLine(rawLine, lineStartOffset, lineEndOffset)
-          }
-          lineChunks = []
-          lineBytes = 0
-          lineTooLong = false
-          fileOffset = lineEndOffset
-          lineStartOffset = lineEndOffset
-          pos = nl + 1
-        }
-      }
+      scanner.pushChunk(buf, bytesRead)
     }
-    if (lineTooLong) {
-      onOversized?.(lineStartOffset, fileOffset)
-    } else if (lineChunks.length > 0) {
-      const rawLine = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks)
-      onLine(rawLine, lineStartOffset, fileOffset)
-    }
+    scanner.finish()
     return { missing: false }
   } finally {
     await fh.close()
@@ -280,43 +298,59 @@ async function writeAllAsync(fh, buffer, length = buffer.byteLength) {
   }
 }
 
-/**
- * Keep the cache from growing without bound: drop everything before the last
- * snapshot, which is a complete state on its own. Uses O(1)-memory byte-offset
- * scanning and chunked copy into a unique 0o600 staging file before rename.
- */
-export function compact(file) {
+function createCompactionTracker() {
   let validTotal = 0
   let validBeforeLastSnapshot = 0
   let keptFromLastSnapshot = 0
   let lastSnapshotOffset = null
 
-  const { missing } = scanFileLinesSync(
-    file,
-    (rawLine, lineStartOffset) => {
-      if (isAsciiWhitespaceOnly(rawLine)) return
-      const decoded = decodeLine(rawLine)
-      if (decoded === null) return
-      if (decoded.type === 'snapshot') {
-        validBeforeLastSnapshot = validTotal
-        lastSnapshotOffset = lineStartOffset
-        keptFromLastSnapshot = 1
-        validTotal += 1
-      } else {
-        if (lastSnapshotOffset !== null) keptFromLastSnapshot += 1
-        validTotal += 1
-      }
-    },
-    () => {},
-  )
-
-  if (missing) return { kept: 0, dropped: 0, missing: true }
-  if (lastSnapshotOffset === null || (validBeforeLastSnapshot === 0 && lastSnapshotOffset === 0)) {
-    return { kept: validTotal, dropped: 0, missing: false }
+  const onLine = (rawLine, lineStartOffset) => {
+    if (isAsciiWhitespaceOnly(rawLine)) return
+    const decoded = decodeLine(rawLine)
+    if (decoded === null) return
+    if (decoded.type === 'snapshot') {
+      validBeforeLastSnapshot = validTotal
+      lastSnapshotOffset = lineStartOffset
+      keptFromLastSnapshot = 1
+      validTotal += 1
+    } else {
+      if (lastSnapshotOffset !== null) keptFromLastSnapshot += 1
+      validTotal += 1
+    }
   }
 
+  const plan = missing => {
+    if (missing) return { skip: true, result: { kept: 0, dropped: 0, missing: true } }
+    if (lastSnapshotOffset === null || (validBeforeLastSnapshot === 0 && lastSnapshotOffset === 0)) {
+      return { skip: true, result: { kept: validTotal, dropped: 0, missing: false } }
+    }
+    return {
+      skip: false,
+      offset: lastSnapshotOffset,
+      result: { kept: keptFromLastSnapshot, dropped: validBeforeLastSnapshot, missing: false },
+    }
+  }
+
+  return { onLine, plan }
+}
+
+function prepareCompactionStaging(file) {
   ensurePrivateDir(path.dirname(file))
-  const staging = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  return `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+}
+
+/**
+ * Keep the cache from growing without bound: drop everything before the last
+ * snapshot, which is a complete state on its own. Uses O(1)-memory byte-offset
+ * scanning and chunked copy into a unique 0o600 staging file before rename.
+ */
+export function compact(file, options = {}) {
+  const tracker = createCompactionTracker()
+  const { missing } = scanFileLinesSync(file, tracker.onLine, () => {})
+  const plan = tracker.plan(missing)
+  if (plan.skip) return plan.result
+
+  const staging = prepareCompactionStaging(file)
   let srcFd = null
   let dstFd = null
   try {
@@ -324,7 +358,7 @@ export function compact(file) {
     ensurePrivateFile(staging)
     srcFd = fs.openSync(file, 'r')
     const chunk = Buffer.allocUnsafe(CHUNK_BYTES)
-    let readPos = lastSnapshotOffset
+    let readPos = plan.offset
     while (true) {
       const bytesRead = fs.readSync(srcFd, chunk, 0, chunk.length, readPos)
       if (bytesRead === 0) break
@@ -335,7 +369,7 @@ export function compact(file) {
     srcFd = null
     fs.closeSync(dstFd)
     dstFd = null
-    fs.renameSync(staging, file)
+    renameWithRetrySync(staging, file, options)
     ensurePrivateFile(file)
   } catch (error) {
     if (srcFd !== null) { try { fs.closeSync(srcFd) } catch { /* ignore */ } }
@@ -344,44 +378,19 @@ export function compact(file) {
     throw error
   }
 
-  return { kept: keptFromLastSnapshot, dropped: validBeforeLastSnapshot, missing: false }
+  return plan.result
 }
 
 /**
  * Async O(1)-memory byte-offset compaction for long-running relay loops.
  */
-export async function compactAsync(file) {
-  let validTotal = 0
-  let validBeforeLastSnapshot = 0
-  let keptFromLastSnapshot = 0
-  let lastSnapshotOffset = null
+export async function compactAsync(file, options = {}) {
+  const tracker = createCompactionTracker()
+  const { missing } = await scanFileLinesAsync(file, tracker.onLine, () => {})
+  const plan = tracker.plan(missing)
+  if (plan.skip) return plan.result
 
-  const { missing } = await scanFileLinesAsync(
-    file,
-    (rawLine, lineStartOffset) => {
-      if (isAsciiWhitespaceOnly(rawLine)) return
-      const decoded = decodeLine(rawLine)
-      if (decoded === null) return
-      if (decoded.type === 'snapshot') {
-        validBeforeLastSnapshot = validTotal
-        lastSnapshotOffset = lineStartOffset
-        keptFromLastSnapshot = 1
-        validTotal += 1
-      } else {
-        if (lastSnapshotOffset !== null) keptFromLastSnapshot += 1
-        validTotal += 1
-      }
-    },
-    () => {},
-  )
-
-  if (missing) return { kept: 0, dropped: 0, missing: true }
-  if (lastSnapshotOffset === null || (validBeforeLastSnapshot === 0 && lastSnapshotOffset === 0)) {
-    return { kept: validTotal, dropped: 0, missing: false }
-  }
-
-  ensurePrivateDir(path.dirname(file))
-  const staging = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  const staging = prepareCompactionStaging(file)
   let srcFh = null
   let dstFh = null
   try {
@@ -389,7 +398,7 @@ export async function compactAsync(file) {
     ensurePrivateFile(staging)
     srcFh = await fs.promises.open(file, 'r')
     const chunk = Buffer.allocUnsafe(CHUNK_BYTES)
-    let readPos = lastSnapshotOffset
+    let readPos = plan.offset
     while (true) {
       const { bytesRead } = await srcFh.read(chunk, 0, chunk.length, readPos)
       if (bytesRead === 0) break
@@ -400,7 +409,7 @@ export async function compactAsync(file) {
     srcFh = null
     await dstFh.close()
     dstFh = null
-    await fs.promises.rename(staging, file)
+    await renameWithRetryAsync(staging, file, options)
     ensurePrivateFile(file)
   } catch (error) {
     if (srcFh !== null) { try { await srcFh.close() } catch { /* ignore */ } }
@@ -409,7 +418,7 @@ export async function compactAsync(file) {
     throw error
   }
 
-  return { kept: keptFromLastSnapshot, dropped: validBeforeLastSnapshot, missing: false }
+  return plan.result
 }
 
 /**

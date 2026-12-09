@@ -152,22 +152,30 @@ test('transport supports bidirectional sendRequest concurrent with in-flight inc
 test('transport sendRequest handles timeout, abort, client RPC error, and closed transport', async () => {
   const h = makeHarness()
 
-  // 1. Timeout
+  // 1. Timeout (generic ERR_REQUEST_TIMEOUT by default, or caller-supplied timeoutCode)
   const timeoutPromise = h.transport.sendRequest('elicitation/create', { message: 't' }, { timeoutMs: 30 })
   await h.waitForFrames(1)
-  await assert.rejects(timeoutPromise, err => err.code === 'ERR_ELICITATION_TIMEOUT')
+  await assert.rejects(timeoutPromise, err => err.code === 'ERR_REQUEST_TIMEOUT')
+
+  const customTimeoutPromise = h.transport.sendRequest(
+    'custom/method',
+    { message: 't2' },
+    { timeoutMs: 30, timeoutCode: 'ERR_CUSTOM_TIMEOUT' },
+  )
+  await h.waitForFrames(2)
+  await assert.rejects(customTimeoutPromise, err => err.code === 'ERR_CUSTOM_TIMEOUT')
 
   // 2. AbortSignal
   const ac = new AbortController()
   const abortPromise = h.transport.sendRequest('elicitation/create', { message: 'a' }, { signal: ac.signal })
-  await h.waitForFrames(2)
+  await h.waitForFrames(3)
   ac.abort('cancelled')
   await assert.rejects(abortPromise, err => err.code === 'ABORT_ERR')
 
   // 3. Client RPC error
   const rpcErrPromise = h.transport.sendRequest('elicitation/create', { message: 'e' }, { timeoutMs: 2000 })
-  const framesAfter3 = await h.waitForFrames(3)
-  const req3 = framesAfter3[2]
+  const framesAfter3 = await h.waitForFrames(4)
+  const req3 = framesAfter3[3]
   h.input.write(JSON.stringify({
     jsonrpc: '2.0',
     id: req3.id,
@@ -177,7 +185,7 @@ test('transport sendRequest handles timeout, abort, client RPC error, and closed
 
   // 4. In-flight server request rejects on EOF/close, and subsequent sendRequest fails immediately
   const eofPromise = h.transport.sendRequest('elicitation/create', { message: 'eof' }, { timeoutMs: 2000 })
-  await h.waitForFrames(4)
+  await h.waitForFrames(5)
   h.input.end()
   await assert.rejects(eofPromise, err => err.code === 'ERR_TRANSPORT_CLOSED')
   await assert.rejects(

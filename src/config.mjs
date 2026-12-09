@@ -45,7 +45,8 @@ export function normalizeProcessStyle(value) {
   return 2
 }
 
-const DEFAULTS = {
+export const DEFAULT_CONFIG = Object.freeze({
+  hosts: Object.freeze([]),
   base: 'http://127.0.0.1:3080',
   splitKeys: 'tmux',
   orientation: 'vertical',
@@ -66,9 +67,11 @@ const DEFAULTS = {
   bellOnPending: true,
   bellOnTurnEnd: false,
   mcpPermission: 'read-only',
-  details: {},
-  keybindings: {},
-}
+  details: Object.freeze({}),
+  keybindings: Object.freeze({}),
+})
+
+const DEFAULTS = DEFAULT_CONFIG
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -344,7 +347,7 @@ export function parseConfigText(text, filePath = CONFIG_FILE) {
 
 export function loadConfig(filePath = CONFIG_FILE) {
   if (!fs.existsSync(filePath)) {
-    return { hosts: [], ...DEFAULTS, details: {}, keybindings: {} }
+    return { ...DEFAULTS, hosts: [], details: {}, keybindings: {} }
   }
   const stat = fs.statSync(filePath)
   if (!stat.isFile()) {

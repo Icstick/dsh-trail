@@ -16,6 +16,7 @@ import { controlEndpointFor, lockFile, pidFile, readPid, startControlServer, wri
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const MAIN = path.join(ROOT, 'src', 'main.mjs')
+const SERVE_CMD = path.join(ROOT, 'src', 'cli', 'serve-cmd.mjs')
 const DEAD_HOST = 'http://127.0.0.1:9'
 
 const sandbox = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-cli-'))
@@ -379,11 +380,11 @@ test('serve --detach spawns child with serve.log, serve.lock, nonce control endp
 // end to end needs a real sshd, so this asserts the ordering in the source instead:
 // the parent's tunnel must be torn down and awaited before the child is spawned.
 test('serve --detach tears its own tunnel down before spawning the child', () => {
-  const source = fs.readFileSync(MAIN, 'utf8')
+  const source = fs.readFileSync(SERVE_CMD, 'utf8')
   const start = source.indexOf("if (hasFlag('--detach')) {")
-  assert.ok(start > 0, 'detach branch not found in src/main.mjs')
+  assert.ok(start > 0, 'detach branch not found in src/cli/serve-cmd.mjs')
   const end = source.indexOf('const endpoint = controlEndpointFor(', start)
-  assert.ok(end > start, 'detach branch end not found in src/main.mjs')
+  assert.ok(end > start, 'detach branch end not found in src/cli/serve-cmd.mjs')
   const branch = source.slice(start, end)
 
   const cleanupAt = branch.indexOf('conn.cleanup()')
@@ -399,9 +400,9 @@ test('serve --detach tears its own tunnel down before spawning the child', () =>
 })
 
 test('the Home-launched serve dials its own tunnel instead of borrowing ours', () => {
-  const source = fs.readFileSync(MAIN, 'utf8')
+  const source = fs.readFileSync(SERVE_CMD, 'utf8')
   const start = source.indexOf('start: async ({ recent = 5 } = {}) => {')
-  assert.ok(start > 0, 'daemon.start not found in src/main.mjs')
+  assert.ok(start > 0, 'daemon.start not found in src/cli/serve-cmd.mjs')
   const end = source.indexOf('const childPid = await spawnDetachedServe', start)
   assert.ok(end > start, 'daemon.start end not found')
   const branch = source.slice(start, end)

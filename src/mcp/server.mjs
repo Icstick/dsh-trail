@@ -14,6 +14,33 @@ export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([
 
 export const DEFAULT_PROTOCOL_VERSION = '2025-06-18'
 
+const DISCONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ENOTCONN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ERR_TRANSPORT_CLOSED',
+  'ERR_STREAM_CLOSED',
+  'ERR_CLIENT_CLOSED',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+])
+
+function isTransportDisconnectError(err) {
+  if (!err || err.name === 'AbortError' || err.code === 'ABORT_ERR') return false
+  const code = err.code ?? err.cause?.code
+  if (typeof code === 'string' && DISCONNECT_ERROR_CODES.has(code)) return true
+  const msg = String(err.message ?? '')
+  return /ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|EHOSTUNREACH|socket hang up|WebSocket.*not open|transport.*closed|connection.*closed|client is closed|fetch failed/i.test(msg)
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -81,9 +108,20 @@ export function createMcpServer({
 
   const inFlightRequests = new Map()
 
+  const resetConnectionState = () => {
+    connected = false
+    connectPromise = null
+    if (activeClient?.closed && !client) {
+      activeClient = null
+    }
+  }
+
   const ensureConnectedClient = async signal => {
     if (signal?.aborted) {
       throw makeAbortError(signal.reason)
+    }
+    if (activeClient?.closed) {
+      resetConnectionState()
     }
     if (!activeClient) {
       activeClient = createClient()
@@ -98,7 +136,7 @@ export function createMcpServer({
           connected = true
         })
         .catch(err => {
-          connectPromise = null
+          resetConnectionState()
           throw err
         })
     }
@@ -237,6 +275,9 @@ export function createMcpServer({
         })
         return { result }
       } catch (err) {
+        if (isTransportDisconnectError(err)) {
+          resetConnectionState()
+        }
         return {
           result: toolErrorResult(
             err?.message ?? String(err),

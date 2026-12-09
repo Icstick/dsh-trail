@@ -5,6 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHmac, createHash } from 'node:crypto'
 import { runDoctor } from '../src/cli/doctor.mjs'
+import { checkRuntimeDomain } from '../src/cli/doctor/runtime.mjs'
+import { checkConfigDaemonDomain } from '../src/cli/doctor/config-daemon.mjs'
+import { checkAuthDomain } from '../src/cli/doctor/auth.mjs'
+import { checkToolsDomain } from '../src/cli/doctor/tools.mjs'
+import { checkHostsDomain, resolveTargetHosts } from '../src/cli/doctor/hosts.mjs'
+import { DEFAULT_CONFIG } from '../src/config.mjs'
+import { mintCookieFromSecret } from '../src/connect/credentials.mjs'
 import { controlEndpointFor, startControlServer, writePid, pidFile } from '../src/daemon/service.mjs'
 
 const sandbox = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-trail-doc-'))
@@ -372,4 +379,94 @@ test('doctor uses aligned DEFAULT_CONFIG cleanly when config file does not exist
   const cfgCheck = missingPortRes.report.checks.find(c => c.id === 'config.file')
   assert.equal(cfgCheck?.status, 'ok')
   assert.match(cfgCheck?.message ?? '', /未创建（使用默认）/)
+})
+
+test('doctor 5 domain modules run independently with injected deps and reuse mintCookieFromSecret', async () => {
+  const dir = sandbox()
+  const { cfgDir, cacheDir, cfgFile, dshHome, token } = makeHealthyDeps(dir)
+  const checks = []
+  const secretBag = new Set()
+  const addCheck = (category, id, status, message, hint = null, detail = null) => {
+    const entry = { category, id, status, message, ...(hint ? { hint } : {}), ...(detail ? { detail } : {}) }
+    checks.push(entry)
+    return entry
+  }
+
+  checkRuntimeDomain({
+    nodeVersion: '24.22.1',
+    runtimeInfo: { mode: 'source', node: 'v24.22.1', platform: 'win32', arch: 'x64' },
+    env: { COLORTERM: 'truecolor' },
+    stdout: { isTTY: true, columns: 120, rows: 36 },
+    platform: 'win32',
+    config: DEFAULT_CONFIG,
+    addCheck,
+  })
+  assert.equal(checks.find(c => c.id === 'runtime.node')?.status, 'ok')
+
+  await checkConfigDaemonDomain({
+    env: {},
+    configExists: true,
+    configError: null,
+    configFile: cfgFile,
+    config: { ...DEFAULT_CONFIG, hosts: [{ name: 'local', base: 'http://127.0.0.1:2830' }] },
+    cacheDir,
+    platform: 'win32',
+    fsImpl: fs,
+    secretBag,
+    queryControlImpl: async () => null,
+    looksLikeServeImpl: () => false,
+    addCheck,
+  })
+  assert.equal(checks.find(c => c.id === 'daemon.pid')?.status, 'ok')
+
+  const { targetHosts, hostResolveError } = resolveTargetHosts({
+    parsedArgs: { allHosts: false, hostName: undefined, argError: null },
+    config: { ...DEFAULT_CONFIG, hosts: [{ name: 'local', base: 'http://127.0.0.1:2830' }] },
+    baseFromEnv: undefined,
+  })
+  assert.equal(hostResolveError, null)
+
+  const hostAuthInfo = checkAuthDomain({
+    targetHosts,
+    baseFromEnv: undefined,
+    config: DEFAULT_CONFIG,
+    cookieFromEnv: undefined,
+    configDir: cfgDir,
+    home: dir,
+    dshHome,
+    platform: 'win32',
+    fsImpl: fs,
+    secretBag,
+    addCheck,
+  })
+  assert.equal(hostAuthInfo.get('local')?.ready, true)
+
+  checkToolsDomain({
+    targetHosts,
+    env: {},
+    platform: 'win32',
+    fsImpl: fs,
+    whichImpl: cmd => `C:\\bin\\${cmd}.exe`,
+    addCheck,
+  })
+  assert.equal(checks.find(c => c.id === 'tools.probe')?.status, 'ok')
+
+  let seenCookie = null
+  await checkHostsDomain({
+    parsedArgs: { argError: null },
+    targetHosts,
+    hostResolveError,
+    config: DEFAULT_CONFIG,
+    hostAuthInfo,
+    fetchImpl: async () => new Response('unauthorized', { status: 401 }),
+    createRpcImpl: ({ cookie }) => {
+      seenCookie = cookie
+      return async () => ({ items: [] })
+    },
+    secretBag,
+    addCheck,
+  })
+  assert.equal(checks.find(c => c.id === 'host.rpc')?.status, 'ok')
+  assert.ok(seenCookie && seenCookie.startsWith('dsh-auth-'))
+  assert.equal(seenCookie.split('=')[0], mintCookieFromSecret(token, '127.0.0.1:2830').split('=')[0])
 })

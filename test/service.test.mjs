@@ -23,6 +23,9 @@ import {
   queryControlServer,
   ensurePrivateDir,
 } from '../src/daemon/service.mjs'
+import { isServeLockHeld, lockFile as lockFileDirect } from '../src/daemon/lock.mjs'
+import { startControlServer as startControlServerDirect, controlEndpointFor as controlEndpointForDirect } from '../src/daemon/ipc.mjs'
+import { pidFile as pidFileDirect, readPid as readPidDirect } from '../src/daemon/pid.mjs'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'trail-serve-pid-'))
 
@@ -528,5 +531,36 @@ test('UT-SEC-05: acquireServeLock propagates persistent EPERM/EACCES instead of 
       try { fs.chmodSync(dir, 0o700) } catch { /* ignore */ }
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  }
+})
+
+test('split daemon/pid, daemon/lock, and daemon/ipc modules handle post-listen errors and read-only lock checks', async () => {
+  assert.equal(pidFileDirect, pidFile)
+  assert.equal(lockFileDirect, lockFile)
+  assert.equal(controlEndpointForDirect, controlEndpointFor)
+  assert.equal(readPidDirect, readPid)
+
+  const dir = tmp()
+  const lock = lockFileDirect(dir)
+  assert.equal(isServeLockHeld(lock), false)
+  const held = acquireServeLock(lock, { endpoint: 'pipe-direct' })
+  assert.equal(isServeLockHeld(lock), true)
+  held.release()
+  assert.equal(isServeLockHeld(lock), false)
+
+  const endpoint = controlEndpointForDirect(dir)
+  const postListenErrors = []
+  const ctrl = await startControlServerDirect({
+    endpoint,
+    nonce: 'post-listen-nonce',
+    onError: err => postListenErrors.push(err),
+  })
+  try {
+    // Emitting a post-listen error must be caught by the attached handler instead of crashing.
+    ctrl.server.emit('error', Object.assign(new Error('pipe transient failure'), { code: 'EPIPE' }))
+    assert.equal(postListenErrors.length, 1)
+    assert.equal(postListenErrors[0].code, 'EPIPE')
+  } finally {
+    await ctrl.close()
   }
 })

@@ -293,3 +293,80 @@ test('UT-SEC-13: compact and compactAsync drop garbage and oversized prefix befo
   assert.equal(afterAsync.frames[0].frame.cursor, 21)
 })
 
+test('compact and compactAsync retry Windows transient rename errors (EPERM/EACCES/EBUSY)', async () => {
+  const dir = tmp()
+  const syncFile = cachePath(dir, 'win-retry-sync')
+  appendFrame(syncFile, { type: 'snapshot', cursor: 1 }, 10)
+  appendFrame(syncFile, { type: 'snapshot', cursor: 2 }, 20)
+
+  let syncCalls = 0
+  const syncSleeps = []
+  const syncRes = compact(syncFile, {
+    platform: 'win32',
+    sleep: ms => syncSleeps.push(ms),
+    renameSync: (src, dst) => {
+      syncCalls += 1
+      if (syncCalls === 1) throw Object.assign(new Error('locked'), { code: 'EPERM' })
+      if (syncCalls === 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      fs.renameSync(src, dst)
+    },
+  })
+  assert.deepEqual(syncRes, { kept: 1, dropped: 1, missing: false })
+  assert.equal(syncCalls, 3)
+  assert.deepEqual(syncSleeps, [4, 8])
+  assert.equal(readCache(syncFile).frames[0].frame.cursor, 2)
+
+  // Non-transient error does not retry even on win32
+  appendFrame(syncFile, { type: 'snapshot', cursor: 3 }, 30)
+  let nonTransientCalls = 0
+  assert.throws(
+    () => compact(syncFile, {
+      platform: 'win32',
+      sleep: () => { throw new Error('must not sleep') },
+      renameSync: () => {
+        nonTransientCalls += 1
+        throw Object.assign(new Error('cross-device'), { code: 'EXDEV' })
+      },
+    }),
+    err => err?.code === 'EXDEV',
+  )
+  assert.equal(nonTransientCalls, 1)
+
+  // Async retry succeeds after transient EACCES and cleans staging on persistent EBUSY
+  const asyncFile = cachePath(dir, 'win-retry-async')
+  appendFrame(asyncFile, { type: 'snapshot', cursor: 10 }, 10)
+  appendFrame(asyncFile, { type: 'snapshot', cursor: 11 }, 20)
+  let asyncCalls = 0
+  const asyncSleeps = []
+  const asyncRes = await compactAsync(asyncFile, {
+    platform: 'win32',
+    sleep: async ms => { asyncSleeps.push(ms) },
+    rename: async (src, dst) => {
+      asyncCalls += 1
+      if (asyncCalls === 1) throw Object.assign(new Error('denied'), { code: 'EACCES' })
+      await fs.promises.rename(src, dst)
+    },
+  })
+  assert.deepEqual(asyncRes, { kept: 1, dropped: 1, missing: false })
+  assert.equal(asyncCalls, 2)
+  assert.deepEqual(asyncSleeps, [4])
+
+  appendFrame(asyncFile, { type: 'snapshot', cursor: 12 }, 30)
+  let exhaustedCalls = 0
+  await assert.rejects(
+    () => compactAsync(asyncFile, {
+      platform: 'win32',
+      maxAttempts: 3,
+      sleep: async () => {},
+      rename: async () => {
+        exhaustedCalls += 1
+        throw Object.assign(new Error('still busy'), { code: 'EBUSY' })
+      },
+    }),
+    err => err?.code === 'EBUSY',
+  )
+  assert.equal(exhaustedCalls, 3)
+  assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), [])
+})
+
+

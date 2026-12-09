@@ -177,7 +177,7 @@ export function createStdioTransport({
     void dispatchIncoming(msg, hasId)
   }
 
-  const sendRequest = (method, params, { timeoutMs = 30_000, signal } = {}) => {
+  const sendRequest = (method, params, { timeoutMs = 30_000, signal, timeoutCode = 'ERR_REQUEST_TIMEOUT' } = {}) => {
     if (closed || inputEnded) {
       return Promise.reject(makeTaggedError('MCP transport is closed', 'ERR_TRANSPORT_CLOSED'))
     }
@@ -202,7 +202,7 @@ export function createStdioTransport({
           if (signal && entry.onAbort) signal.removeEventListener('abort', entry.onAbort)
           reject(makeTaggedError(
             `Server request "${method}" timed out after ${timeoutMs}ms`,
-            'ERR_ELICITATION_TIMEOUT',
+            timeoutCode,
           ))
         }, timeoutMs)
         // Not unref'd: the caller is awaiting this promise, and a pending promise

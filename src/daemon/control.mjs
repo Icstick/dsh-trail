@@ -5,18 +5,12 @@ import process from 'node:process'
 import { spawn } from 'node:child_process'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { isSea } from '../runtime.mjs'
-import {
-  pidFile,
-  lockFile,
-  readPid,
-  clearPid,
-  looksLikeServe,
-  describeProcess,
-  ensurePrivateDir,
-  ensurePrivateFile,
-  inspectServeLock,
-  queryControlServer,
-} from './service.mjs'
+import { ensurePrivateDir, ensurePrivateFile } from '../private-fs.mjs'
+import { pidFile, readPid, clearPid, looksLikeServe, describeProcess } from './pid.mjs'
+import { lockFile, isServeLockHeld } from './lock.mjs'
+import { queryControlServer } from './ipc.mjs'
+
+export { isServeLockHeld }
 
 // Lines and messages printed by `serve --status` / `serve --stop`.
 const LABELS = Object.freeze({
@@ -66,14 +60,6 @@ export function tailLogLines(logPath, maxLines = 5) {
       try { fs.closeSync(fd) } catch {}
     }
   }
-}
-
-export function isServeLockHeld(lockPath) {
-  // Read-only. Acquiring the lock to ask whether it is held meant creating and
-  // then deleting the file, which can yank it out from under a serve that is
-  // starting in that same window.
-  const { state } = inspectServeLock(lockPath)
-  return state === 'alive' || state === 'initializing'
 }
 
 export async function inspectServeStatus(cacheRoot) {

@@ -80,6 +80,58 @@ export function listenerPorts({ platform = process.platform, run = execFileSync 
   return [...ports].sort((left, right) => left - right)
 }
 
+async function readBoundedText(response, maxBytes, { strictLimit = false } = {}) {
+  const contentLength = response?.headers?.get?.('content-length')
+  if (strictLimit && contentLength !== null && contentLength !== undefined) {
+    const advertised = Number(contentLength)
+    if (Number.isFinite(advertised) && advertised > maxBytes) {
+      await response.body?.cancel?.().catch(() => {})
+      return { overflow: true, text: '' }
+    }
+  }
+  if (typeof response?.body?.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const bytes = value instanceof Uint8Array ? value : Buffer.from(value)
+        if (strictLimit) {
+          total += bytes.byteLength
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {})
+            return { overflow: true, text: '' }
+          }
+          chunks.push(bytes)
+        } else {
+          const take = Math.min(bytes.byteLength, maxBytes - total)
+          if (take > 0) {
+            chunks.push(bytes.subarray(0, take))
+            total += take
+          }
+          if (total >= maxBytes) {
+            await reader.cancel().catch(() => {})
+            break
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock?.()
+    }
+    return { overflow: false, text: Buffer.concat(chunks, total).toString('utf8').trim() }
+  }
+  if (typeof response?.text === 'function') {
+    const raw = String(await response.text())
+    if (strictLimit && Buffer.byteLength(raw, 'utf8') > maxBytes) {
+      return { overflow: true, text: '' }
+    }
+    return { overflow: false, text: raw.slice(0, maxBytes).trim() }
+  }
+  return { overflow: false, text: '' }
+}
+
 /**
  * Whether this base answers like a DSH Host. Every unauthenticated path answers
  * 401 with the body "unauthorized", so this is the least revealing request that
@@ -100,43 +152,51 @@ export async function looksLikeHost(base, { fetchImpl = fetch, timeoutMs = 800, 
       await response?.body?.cancel?.().catch(() => {})
       return false
     }
-    const contentLength = response.headers?.get?.('content-length')
-    if (contentLength !== null && contentLength !== undefined) {
-      const advertised = Number(contentLength)
-      if (Number.isFinite(advertised) && advertised > maxBytes) {
-        await response.body?.cancel?.().catch(() => {})
-        return false
-      }
-    }
-    if (typeof response.body?.getReader === 'function') {
-      const reader = response.body.getReader()
-      const chunks = []
-      let total = 0
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          const bytes = value instanceof Uint8Array ? value : Buffer.from(value)
-          total += bytes.byteLength
-          if (total > maxBytes) {
-            await reader.cancel().catch(() => {})
-            return false
-          }
-          chunks.push(bytes)
-        }
-      } finally {
-        reader.releaseLock?.()
-      }
-      return Buffer.concat(chunks, total).toString('utf8').trim() === 'unauthorized'
-    }
-    if (typeof response.text === 'function') {
-      const raw = String(await response.text())
-      if (Buffer.byteLength(raw, 'utf8') > maxBytes) return false
-      return raw.trim() === 'unauthorized'
-    }
-    return false
+    const { overflow, text } = await readBoundedText(response, maxBytes, { strictLimit: true })
+    if (overflow) return false
+    return text === 'unauthorized'
   } catch {
     return false
+  }
+}
+
+/**
+ * Structured HTTP reachability & identity probe for diagnostics (`doctor`).
+ */
+export async function probeHostEndpoint(base, {
+  fetchImpl = fetch,
+  looksLikeHostImpl,
+  timeoutMs = 1500,
+  maxBytes = 1024,
+} = {}) {
+  const url = new URL('/api/session/list', base)
+  if (typeof looksLikeHostImpl === 'function' && isLoopbackHost(url.hostname)) {
+    const matched = await looksLikeHostImpl(base)
+    return matched
+      ? { ok: true, status: 401, detail: '401 unauthorized' }
+      : { ok: false, kind: 'not_host' }
+  }
+  let response = null
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const status = response?.status ?? 0
+    if (status >= 300 && status < 400) {
+      await response?.body?.cancel?.().catch(() => {})
+      return { ok: false, kind: 'redirect', status }
+    }
+    const { text } = await readBoundedText(response, maxBytes, { strictLimit: false })
+    if (status === 401 && text === 'unauthorized') {
+      return { ok: true, status: 401, detail: '401 unauthorized' }
+    }
+    return { ok: false, kind: 'occupied', status }
+  } catch (error) {
+    try { await response?.body?.cancel?.().catch(() => {}) } catch {}
+    const message = String(error?.cause?.code ?? error?.code ?? error?.message ?? error)
+    return { ok: false, kind: 'network', message }
   }
 }
 

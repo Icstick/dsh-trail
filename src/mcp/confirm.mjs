@@ -1,60 +1,7 @@
 // Security boundary and interactive confirmation (MCP elicitation/create) for write tools.
-import { stripTerminalControls } from '../render/sanitize.mjs'
-import { clip } from '../render/text-utils.mjs'
+import { WRITE_TOOLS, buildWriteSummary, isWriteTool } from './tools.mjs'
 
-// Anything not listed here is read-only; a second list of read-only names would
-// only give us two places to drift apart.
-export const WRITE_TOOLS = new Set([
-  'create_session',
-  'send_prompt',
-  'answer_pending',
-])
-
-export function isWriteTool(toolName) {
-  return WRITE_TOOLS.has(toolName)
-}
-
-function cleanSingleLine(value, max = 120) {
-  const clean = stripTerminalControls(String(value ?? ''), { preserveNewlines: false })
-  return clip(clean, max)
-}
-
-export function buildWriteSummary(toolName, args = {}) {
-  switch (toolName) {
-    case 'create_session': {
-      if (args.workspaceId) {
-        return `Create new DSH session in workspace "${cleanSingleLine(args.workspaceId, 80)}"`
-      }
-      if (args.cwd) {
-        return `Create new DSH session in cwd "${cleanSingleLine(args.cwd, 100)}"`
-      }
-      return 'Create new DSH session in default working directory'
-    }
-    case 'send_prompt': {
-      const sid = cleanSingleLine(args.sessionId ?? '', 64)
-      const mode = cleanSingleLine(args.mode ?? 'queue', 16)
-      const preview = cleanSingleLine(args.text ?? '', 120)
-      const waitSuffix = args.wait ? ' [wait=true]' : ''
-      return `Send prompt (${mode}${waitSuffix}) to session "${sid}": "${preview}"`
-    }
-    case 'answer_pending': {
-      const sid = cleanSingleLine(args.sessionId ?? '', 64)
-      const reqId = cleanSingleLine(args.requestId ?? '', 64)
-      if (args.decision) {
-        return `Answer pending approval "${reqId}" on session "${sid}" with decision "${cleanSingleLine(args.decision, 32)}"`
-      }
-      if (Array.isArray(args.answers)) {
-        return `Answer pending question "${reqId}" on session "${sid}" (${args.answers.length} answer item(s))`
-      }
-      if (args.kind === 'next') {
-        return `Defer pending request "${reqId}" on session "${sid}" (kind="next")`
-      }
-      return `Answer pending request "${reqId}" on session "${sid}"`
-    }
-    default:
-      return `Execute write tool "${cleanSingleLine(toolName, 64)}"`
-  }
-}
+export { WRITE_TOOLS, buildWriteSummary, isWriteTool }
 
 function denialWithConfigHint(toolName, reason) {
   return (
@@ -154,7 +101,7 @@ export async function authorizeWriteTool({
       signal,
     })
   } catch (err) {
-    if (err?.code === 'ERR_ELICITATION_TIMEOUT') {
+    if (err?.code === 'ERR_ELICITATION_TIMEOUT' || err?.code === 'ERR_REQUEST_TIMEOUT') {
       return {
         allowed: false,
         code: 'ERR_WRITE_DENIED_TIMEOUT',

@@ -239,6 +239,15 @@ test('server enforces initialize lifecycle, ping, version negotiation, and error
   for (const tool of listRes.result.tools) {
     assert.equal(tool.inputSchema.type, 'object')
     assert.equal(tool.inputSchema.additionalProperties, false, tool.name)
+    assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean', `${tool.name} needs readOnlyHint`)
+    assert.equal(typeof tool.annotations?.destructiveHint, 'boolean', `${tool.name} needs destructiveHint`)
+  }
+  const byName = new Map(listRes.result.tools.map(t => [t.name, t]))
+  for (const ro of ['list_sessions', 'read_session', 'list_pending', 'export_markdown', 'doctor']) {
+    assert.deepEqual(byName.get(ro).annotations, { readOnlyHint: true, destructiveHint: false }, ro)
+  }
+  for (const rw of ['create_session', 'send_prompt', 'answer_pending']) {
+    assert.deepEqual(byName.get(rw).annotations, { readOnlyHint: false, destructiveHint: true }, rw)
   }
 
   await h.server.close()
@@ -773,6 +782,40 @@ test('Tier5 Finding 6: read_session with beforeSeq maps timeoutMs expiration to 
   const payload = JSON.parse(res.result.content[0].text)
   assert.equal(payload.code, 'ERR_READ_TIMEOUT')
   assert.match(payload.error, /Timed out reading page/)
+
+  await h.server.close()
+})
+
+test('MCP server resets connection state on transport disconnect and auto-reconnects on next call', async () => {
+  let connectCount = 0
+  let dropNextList = true
+  const client = createMockClient({
+    async connect() {
+      connectCount += 1
+    },
+    async listSessions() {
+      if (dropNextList) {
+        dropNextList = false
+        throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+      }
+      return [{ sessionId: 's-reconnected', running: false, projections: { values: { title: 'Back Online' } } }]
+    },
+  })
+
+  const h = createServerHarness({ client })
+  await h.init()
+
+  const first = await h.rpcRaw('tools/call', { name: 'list_sessions', arguments: {} })
+  assert.equal(first.result.isError, true)
+  assert.equal(JSON.parse(first.result.content[0].text).code, 'ECONNRESET')
+  assert.equal(connectCount, 1)
+
+  // Next tool call detects reset connection state and automatically reconnects!
+  const second = await h.rpcRaw('tools/call', { name: 'list_sessions', arguments: {} })
+  assert.equal(second.result.isError, undefined)
+  const secondJson = JSON.parse(second.result.content[0].text)
+  assert.equal(secondJson.sessions[0].sessionId, 's-reconnected')
+  assert.equal(connectCount, 2)
 
   await h.server.close()
 })

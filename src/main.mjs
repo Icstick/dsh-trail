@@ -3,55 +3,39 @@
 //
 // This file only wires things together: parse the arguments, resolve the Host,
 // start a tunnel when the config asks for one, and hand off to either the plain
-// CLI or the full-screen session view.
-import crypto from 'node:crypto'
+// CLI, MCP, serve daemon, or full-screen session view.
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
 import { homeDir, credentialsFile } from './connect/credentials.mjs'
 import { createConnectionManager } from './connect/attach.mjs'
 import { isLoopbackHost } from './connect/rpc.mjs'
-import { releaseTunnels } from './connect/tunnel.mjs'
-import { createClient } from './api.mjs'
-import { loadConfig, resolveHost, cookiePathFor, CONFIG_FILE, CACHE_DIR, sampleConfig, saveUserPreferences } from './config.mjs'
+import {
+  DEFAULT_CONFIG,
+  loadConfig,
+  resolveHost,
+  cookiePathFor,
+  CONFIG_FILE,
+  CACHE_DIR,
+  sampleConfig,
+  saveUserPreferences,
+} from './config.mjs'
 import { parseArgs, formatUsage, KNOWN_COMMANDS } from './cli/args.mjs'
 import { createCli } from './cli/commands.mjs'
 import { cacheLines } from './cli/cache.mjs'
 import { runDoctor } from './cli/doctor.mjs'
-import { runMcpServer } from './mcp/server.mjs'
-import {
-  pidFile,
-  lockFile,
-  readPid,
-  writePid,
-  clearPid,
-  looksLikeServe,
-  ensurePrivateDir,
-  ensurePrivateFile,
-  acquireServeLock,
-  controlEndpointFor,
-  startControlServer,
-  queryControlServer,
-} from './daemon/service.mjs'
-import {
-  isServeLockHeld,
-  inspectServeStatus,
-  stopServeProcess,
-  spawnDetachedServe,
-} from './daemon/control.mjs'
+import { runMcp } from './cli/mcp-cmd.mjs'
+import { createDaemonActions, runServe, runServeStatus, runServeStop } from './cli/serve-cmd.mjs'
+import { ensurePrivateDir, ensurePrivateFile } from './private-fs.mjs'
 import { openSession } from './ui/session-view.mjs'
 import { buildSessionIndex } from './ui/session-index.mjs'
-import { readArchivedSet } from './session/workspaces.mjs'
 import { cacheDigest, digestLine } from './daemon/digest.mjs'
-import { cachePath } from './daemon/cache.mjs'
-import { serve } from './daemon/serve.mjs'
+import { cachePath } from './cache.mjs'
 import { stripTerminalControls } from './render/sanitize.mjs'
 import { getBuildInfo, getBundledConfigExample, getVersion, runtimeMode } from './runtime.mjs'
 
-// Wording the entry path prints: startup, arguments, connection, and serve.
+// Wording the entry path prints: startup, arguments, and connection.
 const LABELS = Object.freeze({
-  // Config file and `init`
   configUnreadable: file => '配置文件读不出来：' + file,
   configFixHint: '修复配置或通过 DSH_TRAIL_CONFIG 指定其他文件（dsh-trail where 可查当前路径）。',
   initRefused: file => 'config exists: ' + file + ' (use --force to overwrite)',
@@ -59,14 +43,11 @@ const LABELS = Object.freeze({
   initExists: file => '配置文件已存在：' + file,
   initCreated: file => '已生成配置：' + file,
 
-  // Command line
   unknownCommand: command => '不认识这个命令：' + command,
   unknownCommandHint: 'dsh-trail --help 看全部子命令。',
   hostResolveHint: 'dsh-trail where 看已配置的 Host；没有的话 dsh-trail init 写一份样例。',
   badBootTimeout: value => '--boot-timeout 要是大于 0 的数字：' + value,
-  mcpStrayArgs: args => 'mcp 不接受额外位置参数：' + args,
 
-  // Connection and session lookup
   cookieFileMissing: file => '找不到 cookie 文件：' + file,
   cookieFileHint: '远程 Host 需从对端复制 cookie 到该路径（建议 0600）；本机无需 cookie_file。',
   credentialUnreadable: file => '读不到 dsh 的凭据：' + file,
@@ -76,21 +57,9 @@ const LABELS = Object.freeze({
   hostStartHint: '请确认 Host 已启动，或用 dsh-trail where 查看当前地址。',
   noSuchSession: id => '没有这个会话：' + id,
   sessionListHint: '用 dsh-trail list 看现有会话，或直接 dsh-trail 新建一个。',
-  listSessionHint: '用 dsh-trail list 看现有会话。',
   authFailed: message => '鉴权失败 (401)：' + message,
   bootTokenSpent: base => base + ' 上已有 Host 运行且启动令牌已消耗，请关闭后重试 --boot 或直连桌面版 Host。',
   webTokenHint: 'web 模式需通过 --boot 获取启动令牌 cookie。',
-
-  // `serve` and the daemon actions behind it
-  serveNeedsTarget: 'serve 需要至少一个 --session <id>，或者 --recent <n>。',
-  serveNoSessions: 'Host 没有可跟的会话。',
-  recentSessions: (count, list) => '跟最近 ' + count + ' 个会话：' + list,
-  serveAlreadyRunning: pid => '已经有一个 serve 在跑' + (pid ? '（pid ' + pid + '）' : '') + '。',
-  serveAlreadyRunningBare: '已经有一个 serve 在跑。',
-  serveControlHint: 'dsh-trail serve --status 看它，--stop 停下。',
-  serveStarted: pid => 'serve 已在后台起来，pid ' + pid + '。',
-  serveRunning: pid => 'serve 已在运行 (pid ' + pid + ')',
-  serveStartedDetached: (pid, recent) => 'serve 已后台启动 (pid ' + pid + ' · 最近 ' + recent + ' 个会话)',
 })
 
 process.stdout?.on?.('error', error => {
@@ -108,19 +77,108 @@ function usage(baseDisplay) {
   for (const line of formatUsage(getVersion(), baseDisplay)) console.log(line)
 }
 
-async function runServeStatus(cacheRoot) {
-  const res = await inspectServeStatus(cacheRoot)
-  for (const line of res.lines) console.log(line)
+function writeInitConfig(configPath, { force = false } = {}) {
+  if (fs.existsSync(configPath) && !force) {
+    return { created: false, path: configPath }
+  }
+  ensurePrivateDir(path.dirname(configPath))
+  const example = getBundledConfigExample(sampleConfig)
+  fs.writeFileSync(configPath, example, { mode: 0o600 })
+  ensurePrivateFile(configPath)
+  return { created: true, path: configPath }
 }
 
-async function runServeStop(cacheRoot) {
-  const res = await stopServeProcess(cacheRoot)
-  if (res.ok) {
-    console.log(res.message)
-    return
+function resolveHostPreview(config, hostName, baseFromEnv) {
+  return hostName === undefined && config.hosts.length === 0
+    ? { base: baseFromEnv ?? config.base, allow_insecure: false }
+    : resolveHost(config, hostName)
+}
+
+function buildWherePayload({
+  host,
+  authority,
+  allowInsecure,
+  sourceLabel,
+  tunnel,
+  boot = null,
+  configFile,
+  configError,
+  hostError = null,
+  credentials,
+  cacheDir,
+  hosts,
+}) {
+  return {
+    version: getVersion(),
+    runtime: runtimeMode(),
+    host,
+    authority,
+    ...(sourceLabel !== undefined ? { sourceLabel } : {}),
+    allowInsecure,
+    ...(tunnel !== undefined ? { tunnel } : {}),
+    ...(boot !== undefined ? { boot } : {}),
+    configFile,
+    ...(configError !== undefined ? { configError } : {}),
+    ...(hostError ? { hostError } : {}),
+    credentials,
+    cacheDir,
+    hosts,
+    home: homeDir(),
   }
-  printError('dsh-trail: ' + res.message)
-  process.exitCode = 1
+}
+
+function buildDoctorDeps({
+  config,
+  configError,
+  configFile,
+  hostName,
+  cookieFileFlag,
+  cacheDirFlag,
+  baseFromEnv,
+  cookieFromEnv,
+}) {
+  return {
+    config,
+    configError,
+    configFile,
+    hostName,
+    cookieFileFlag,
+    cacheDirFlag,
+    baseFromEnv,
+    cookieFromEnv,
+  }
+}
+
+function buildConnectionOptions({
+  config,
+  hostEntry,
+  hostName,
+  base,
+  baseFromEnv,
+  explicitProbe,
+  cookieFile,
+  cookieFromEnv,
+  cacheRoot,
+  bootProfile,
+  bootPort,
+  bootCommand,
+  bootTimeoutMs,
+}) {
+  return {
+    config,
+    hostEntry,
+    hostName,
+    base,
+    baseFromEnv,
+    explicitProbe,
+    cookieFile,
+    cookieFromEnv,
+    cacheRoot,
+    bootProfile,
+    bootPort,
+    bootCommand,
+    bootTimeoutMs,
+  }
 }
 
 async function main() {
@@ -143,31 +201,7 @@ async function main() {
   const CONFIG_PATH = flag('--config') ?? CONFIG_FILE
   const hostName = flag('--host')
 
-  let config = {
-    hosts: [],
-    base: 'http://127.0.0.1:3080',
-    splitKeys: 'tmux',
-    orientation: 'vertical',
-    theme: 'midnight',
-    artPack: 'default',
-    contrast: 1.0,
-    statusBarLayout: 'C',
-    processStyle: 2,
-    showSessionId: true,
-    showBranch: true,
-    showSparkline: true,
-    colorMode: 'auto',
-    syntaxHighlight: true,
-    codeBlockPrefix: true,
-    sidepanelWorkState: true,
-    outerBorder: true,
-    asciiArt: true,
-    bellOnPending: true,
-    bellOnTurnEnd: false,
-    mcpPermission: 'read-only',
-    details: {},
-    keybindings: {},
-  }
+  let config = { ...DEFAULT_CONFIG, hosts: [], details: {}, keybindings: {} }
   let configError = null
   try {
     config = loadConfig(CONFIG_PATH)
@@ -177,9 +211,7 @@ async function main() {
 
   let previewBase = BASE_FROM_ENV ?? config.base
   try {
-    const previewHost = hostName === undefined && config.hosts.length === 0
-      ? { base: previewBase }
-      : resolveHost(config, hostName)
+    const previewHost = resolveHostPreview(config, hostName, BASE_FROM_ENV)
     previewBase = BASE_FROM_ENV ?? previewHost.base ?? config.base
   } catch {}
 
@@ -197,7 +229,7 @@ async function main() {
   }
 
   if (command === 'doctor') {
-    const result = await runDoctor(rawArgv, {
+    const result = await runDoctor(rawArgv, buildDoctorDeps({
       config,
       configError,
       configFile: CONFIG_PATH,
@@ -206,7 +238,7 @@ async function main() {
       cacheDirFlag: flag('--cache-dir'),
       baseFromEnv: BASE_FROM_ENV,
       cookieFromEnv: COOKIE_FROM_ENV,
-    })
+    }))
     process.exitCode = result?.exitCode ?? 1
     return
   }
@@ -222,7 +254,7 @@ async function main() {
   }
 
   if (command === 'serve' && hasFlag('--stop')) {
-    await runServeStop(CACHE_ROOT)
+    await runServeStop(CACHE_ROOT, { printError })
     return
   }
 
@@ -235,15 +267,12 @@ async function main() {
   }
 
   if (command === 'init') {
-    if (fs.existsSync(CONFIG_PATH) && !hasFlag('--force')) {
+    const res = writeInitConfig(CONFIG_PATH, { force: hasFlag('--force') })
+    if (!res.created) {
       printError(LABELS.initRefused(CONFIG_PATH))
       process.exitCode = 1
       return
     }
-    ensurePrivateDir(path.dirname(CONFIG_PATH))
-    const example = getBundledConfigExample(sampleConfig)
-    fs.writeFileSync(CONFIG_PATH, example, { mode: 0o600 })
-    ensurePrivateFile(CONFIG_PATH)
     console.log(LABELS.initWrote(CONFIG_PATH))
     return
   }
@@ -252,9 +281,7 @@ async function main() {
     let whereHostEntry = { base: BASE_FROM_ENV ?? config.base, allow_insecure: false }
     let hostError = null
     try {
-      whereHostEntry = hostName === undefined && config.hosts.length === 0
-        ? { base: BASE_FROM_ENV ?? config.base, allow_insecure: false }
-        : resolveHost(config, hostName)
+      whereHostEntry = resolveHostPreview(config, hostName, BASE_FROM_ENV)
     } catch (error) {
       hostError = String(error?.message ?? error)
     }
@@ -264,9 +291,7 @@ async function main() {
       try { whereAuthority = new URL(whereBase).host } catch {}
     }
     const whereCookieFile = flag('--cookie-file') ?? COOKIE_FROM_ENV ?? cookiePathFor(whereHostEntry)
-    console.log(JSON.stringify({
-      version: getVersion(),
-      runtime: runtimeMode(),
+    console.log(JSON.stringify(buildWherePayload({
       host: whereBase,
       authority: whereAuthority,
       allowInsecure: Boolean(whereHostEntry?.allow_insecure),
@@ -280,12 +305,11 @@ async function main() {
       boot: null,
       configFile: CONFIG_PATH,
       configError,
-      ...(hostError ? { hostError } : {}),
+      hostError,
       credentials: whereCookieFile ?? credentialsFile(),
       cacheDir: CACHE_ROOT,
       hosts: config.hosts.map(host => host.name),
-      home: homeDir(),
-    }, null, 1))
+    }), null, 1))
     return
   }
 
@@ -302,9 +326,7 @@ async function main() {
   // Host resolution, auto-probe, transport policy, tunnel, boot, and credential signing
   let hostEntry
   try {
-    hostEntry = hostName === undefined && config.hosts.length === 0
-      ? { base: BASE_FROM_ENV ?? config.base, allow_insecure: false }
-      : resolveHost(config, hostName)
+    hostEntry = resolveHostPreview(config, hostName, BASE_FROM_ENV)
   } catch (error) {
     printError('dsh-trail: ' + (error?.message ?? error))
     printError('  ' + LABELS.hostResolveHint)
@@ -341,86 +363,7 @@ async function main() {
   const isInteractiveHome = command === undefined && Boolean(process.stdout?.isTTY)
   const resolvedBase = BASE_FROM_ENV ?? hostEntry.base ?? config.base
   const cookieFile = flag('--cookie-file') ?? COOKIE_FROM_ENV ?? cookiePathFor(hostEntry)
-
-  if (command === 'mcp') {
-    if (rest.length > 0) {
-      printError('dsh-trail: ' + LABELS.mcpStrayArgs(rest.join(' ')))
-      process.exitCode = 1
-      return
-    }
-    const mcpOutput = process.stdout
-    const origConsoleLog = console.log
-    const origConsoleInfo = console.info
-    const origConsoleDebug = console.debug
-    console.log = console.error
-    console.info = console.error
-    console.debug = console.error
-
-    const mcpConn = createConnectionManager({
-      config,
-      hostEntry,
-      hostName,
-      base: resolvedBase,
-      baseFromEnv: BASE_FROM_ENV,
-      explicitProbe: hasFlag('--probe'),
-      cookieFile,
-      cookieFromEnv: COOKIE_FROM_ENV,
-      cacheRoot: CACHE_ROOT,
-      bootProfile,
-      bootPort: flag('--boot-port'),
-      bootCommand: flag('--boot-command'),
-      bootTimeoutMs: bootTimeoutSec * 1000,
-      allowUnauthenticated: false,
-      onWarning: emitWarning,
-      onStdout: line => {
-        const clean = stripTerminalControls(String(line ?? ''), { preserveNewlines: true })
-        if (clean) process.stderr.write(clean + '\n')
-      },
-    })
-    const client = createClient({ connectionManager: mcpConn })
-    const onMcpExitCleanup = () => mcpConn.cleanup()
-    process.on('exit', onMcpExitCleanup)
-
-    let mcpFailed = false
-    try {
-      await runMcpServer({
-        config,
-        client,
-        input: process.stdin,
-        output: mcpOutput,
-        log: emitWarning,
-        doctorDeps: {
-          config,
-          configError,
-          configFile: CONFIG_PATH,
-          hostName,
-          cookieFileFlag: flag('--cookie-file'),
-          cacheDirFlag: CACHE_ROOT,
-          baseFromEnv: BASE_FROM_ENV,
-          cookieFromEnv: COOKIE_FROM_ENV,
-        },
-      })
-    } catch (error) {
-      mcpFailed = true
-      printError('dsh-trail: ' + (error?.message ?? error))
-      process.exitCode = 1
-    } finally {
-      process.off('exit', onMcpExitCleanup)
-      console.log = origConsoleLog
-      console.info = origConsoleInfo
-      console.debug = origConsoleDebug
-      await client.close().catch(() => {})
-    }
-    if (process.stdout.writable && !process.stdout.destroyed && !process.stdout.writableEnded) {
-      await new Promise(resolve => process.stdout.write('', () => resolve()))
-    }
-    if (process.stderr.writable && !process.stderr.destroyed && !process.stderr.writableEnded) {
-      await new Promise(resolve => process.stderr.write('', () => resolve()))
-    }
-    process.exit(mcpFailed ? (process.exitCode || 1) : (process.exitCode ?? 0))
-  }
-
-  const conn = createConnectionManager({
+  const connectionOptions = buildConnectionOptions({
     config,
     hostEntry,
     hostName,
@@ -434,6 +377,31 @@ async function main() {
     bootPort: flag('--boot-port'),
     bootCommand: flag('--boot-command'),
     bootTimeoutMs: bootTimeoutSec * 1000,
+  })
+
+  if (command === 'mcp') {
+    await runMcp({
+      rest,
+      config,
+      connectionOptions,
+      doctorDeps: buildDoctorDeps({
+        config,
+        configError,
+        configFile: CONFIG_PATH,
+        hostName,
+        cookieFileFlag: flag('--cookie-file'),
+        cacheDirFlag: CACHE_ROOT,
+        baseFromEnv: BASE_FROM_ENV,
+        cookieFromEnv: COOKIE_FROM_ENV,
+      }),
+      emitWarning,
+      printError,
+    })
+    return
+  }
+
+  const conn = createConnectionManager({
+    ...connectionOptions,
     allowUnauthenticated: isInteractiveHome,
     onWarning: emitWarning,
     onStdout: line => process.stdout.write(line + '\n'),
@@ -523,188 +491,6 @@ async function main() {
       }
     }
 
-    const runServe = async ids => {
-      const pid = pidFile(CACHE_ROOT)
-      const lockPath = lockFile(CACHE_ROOT)
-      const recent = Number(flag('--recent') ?? 0)
-      if (ids.length === 0 && !(Number.isInteger(recent) && recent > 0)) {
-        console.error('dsh-trail: ' + LABELS.serveNeedsTarget)
-        console.error('  ' + LABELS.listSessionHint)
-        process.exitCode = 1
-        return
-      }
-
-      let listed = null
-      try {
-        listed = await conn.rpc('session/list', { _request: {} })
-      } catch (error) {
-        printError('dsh-trail: ' + LABELS.hostUnreachable(conn.base))
-        printError('  ' + String(error?.message ?? error).slice(0, 120))
-        process.exitCode = 1
-        return
-      }
-
-      if (ids.length === 0) {
-        // Same archived set as every other list: 'serve --recent' used to pick up
-        // archived Sessions and then fail on them, or worse, follow them silently.
-        const { archived } = await readArchivedSet({
-          openStream: conn.openStream,
-          BASE: conn.base,
-          cookie: conn.cookie,
-          authority: conn.authority,
-        })
-        // The default index view already leaves the subagent Sessions out.
-        const top = buildSessionIndex(listed?.items ?? [], { archived }).entries
-          .slice()
-          .sort((left, right) => right.updatedAt - left.updatedAt)
-          .slice(0, recent)
-        ids = top.map(entry => entry.id)
-        if (ids.length === 0) {
-          printError('dsh-trail: ' + LABELS.serveNoSessions)
-          process.exitCode = 1
-          return
-        }
-        console.log(LABELS.recentSessions(ids.length, ids.map(id => String(id).replace(/^session-/, '').slice(0, 8)).join(' ')))
-      }
-
-      const known = new Set(
-        buildSessionIndex(listed?.items ?? [], { includeSubagents: true }).entries.map(entry => entry.id),
-      )
-      const unknown = ids.filter(id => !known.has(id))
-      if (unknown.length > 0) {
-        printError('dsh-trail: ' + LABELS.noSuchSession(unknown.join(', ')))
-        printError('  ' + LABELS.listSessionHint)
-        process.exitCode = 1
-        return
-      }
-
-      if (!process.env.DSH_TRAIL_SERVE_CHILD) {
-        const existing = readPid(pid)
-        let alreadyRunning = false
-        if (existing?.endpoint && existing?.nonce) {
-          try {
-            const res = await queryControlServer({
-              endpoint: existing.endpoint,
-              nonce: existing.nonce,
-              action: 'status',
-              timeoutMs: 800,
-            })
-            if (res?.ok) alreadyRunning = true
-          } catch {}
-        }
-        if (!alreadyRunning && existing && looksLikeServe(existing.pid)) {
-          alreadyRunning = true
-        }
-        if (!alreadyRunning && isServeLockHeld(lockPath)) {
-          alreadyRunning = true
-        }
-        if (alreadyRunning) {
-          console.error('dsh-trail: ' + LABELS.serveAlreadyRunning(existing?.pid))
-          console.error('  ' + LABELS.serveControlHint)
-          process.exitCode = 1
-          return
-        }
-      }
-
-      if (hasFlag('--detach')) {
-        // The child builds its own tunnel. If we keep ours while it starts, ssh still
-        // holds ssh_local_port and the child's tunnel dies as occupied, so drop ours
-        // and wait for the ssh process to actually go before spawning.
-        conn.cleanup()
-        await releaseTunnels()
-        const childArgv = []
-        for (let i = 0; i < rawArgv.length; i += 1) {
-          const value = rawArgv[i]
-          if (value === '--detach') continue
-          if (value === '--session' || value === '--recent') { i += 1; continue }
-          if (value.startsWith('--session=') || value.startsWith('--recent=')) continue
-          childArgv.push(value)
-        }
-        // Hand over the session list we already resolved (--recent included) instead
-        // of making the child ask the Host again through its own tunnel.
-        for (const id of ids) childArgv.push('--session', id)
-        const childPid = await spawnDetachedServe({ argv: childArgv, cacheRoot: CACHE_ROOT })
-        console.log(LABELS.serveStarted(childPid))
-        console.log('  ' + LABELS.serveControlHint)
-        return
-      }
-
-      const endpoint = controlEndpointFor(CACHE_ROOT)
-      const nonce = crypto.randomBytes(16).toString('hex')
-      let lock
-      try {
-        lock = acquireServeLock(lockPath, { endpoint })
-      } catch (error) {
-        if (error?.code === 'ELOCKED') {
-          console.error('dsh-trail: ' + LABELS.serveAlreadyRunningBare)
-          console.error('  ' + LABELS.serveControlHint)
-          process.exitCode = 1
-          return
-        }
-        throw error
-      }
-
-      const startedAt = Date.now()
-      const controller = new AbortController()
-      const stop = () => controller.abort()
-      const onExitCleanup = () => {
-        clearPid(pid, { pid: process.pid, nonce })
-        lock.release()
-      }
-
-      let controlServer = null
-      const logLine = line => process.stderr.write(stripTerminalControls('dsh-trail: ' + line, { preserveNewlines: true }) + '\n')
-      try {
-        controlServer = await startControlServer({
-          endpoint,
-          nonce,
-          getStatus: () => ({ pid: process.pid, at: startedAt, sessions: ids, endpoint }),
-          onStop: stop,
-        })
-        writePid(pid, { pid: process.pid, nonce, endpoint, at: startedAt, sessions: ids })
-        process.on('exit', onExitCleanup)
-        process.on('SIGINT', stop)
-        process.on('SIGTERM', stop)
-        serveWarnSink = logLine
-
-        const maxMessages = Number(flag('--max-messages') ?? 50)
-        const running = serve({
-          sessions: ids,
-          follow: options => conn.followSession(options),
-          root: CACHE_ROOT,
-          maxMessages: Number.isFinite(maxMessages) && maxMessages > 0 ? maxMessages : 50,
-          signal: controller.signal,
-          log: logLine,
-        })
-
-        const abortPromise = new Promise(resolve => {
-          if (controller.signal.aborted) resolve({ kind: 'abort' })
-          else controller.signal.addEventListener('abort', () => resolve({ kind: 'abort' }), { once: true })
-        })
-
-        const outcome = await Promise.race([
-          abortPromise,
-          running.done.then(summary => ({ kind: 'done', summary })),
-        ])
-        running.stop()
-        await Promise.race([running.done.catch(() => {}), new Promise(resolve => setTimeout(resolve, 150))])
-
-        if (outcome.kind === 'done' && outcome.summary?.anyGaveUp) {
-          process.exitCode = 1
-        }
-      } finally {
-        serveWarnSink = null
-        process.off('SIGINT', stop)
-        process.off('SIGTERM', stop)
-        process.off('exit', onExitCleanup)
-        if (controlServer) {
-          await controlServer.close().catch(() => {})
-        }
-        clearPid(pid, { pid: process.pid, nonce })
-        lock.release()
-      }
-    }
-
     const runDoctorInline = async ({ verbose = false } = {}) => {
       let text = ''
       const memOut = {
@@ -715,86 +501,32 @@ async function main() {
       }
       const docArgv = verbose ? ['--verbose'] : []
       const res = await runDoctor(docArgv, {
-        config,
-        configError,
-        configFile: CONFIG_PATH,
-        hostName: conn.hostEntry?.name && conn.hostEntry.name !== 'default' && conn.hostEntry.name !== 'probe' && conn.hostEntry.name !== 'manual' && conn.hostEntry.name !== 'boot'
-          ? conn.hostEntry.name
-          : hostName,
-        cookieFileFlag: conn.cookieFile ?? flag('--cookie-file'),
-        cacheDirFlag: CACHE_ROOT,
-        baseFromEnv: conn.base,
-        cookieFromEnv: COOKIE_FROM_ENV,
+        ...buildDoctorDeps({
+          config,
+          configError,
+          configFile: CONFIG_PATH,
+          hostName: conn.hostEntry?.name && !['default', 'probe', 'manual', 'boot'].includes(conn.hostEntry.name)
+            ? conn.hostEntry.name
+            : hostName,
+          cookieFileFlag: conn.cookieFile ?? flag('--cookie-file'),
+          cacheDirFlag: CACHE_ROOT,
+          baseFromEnv: conn.base,
+          cookieFromEnv: COOKIE_FROM_ENV,
+        }),
         stdout: memOut,
       })
       return { exitCode: res?.exitCode ?? 1, report: res?.report, text }
     }
 
-    // A port nothing is listening on, for handing to a detached child. Reserved and
-    // released rather than picked from the config, which names the port we hold.
-    const findFreeLocalPort = () => new Promise((resolve, reject) => {
-      const probe = net.createServer()
-      probe.unref()
-      probe.once('error', reject)
-      probe.listen(0, '127.0.0.1', () => {
-        const chosen = probe.address()?.port
-        probe.close(() => (chosen ? resolve(chosen) : reject(new Error('could not reserve a local port'))))
-      })
+    const daemon = createDaemonActions({
+      cacheRoot: CACHE_ROOT,
+      configPath: CONFIG_PATH,
+      hostName,
+      flag,
+      conn,
     })
 
-    const daemon = {
-      status: () => inspectServeStatus(CACHE_ROOT),
-      statusLines: async () => (await inspectServeStatus(CACHE_ROOT)).lines,
-      cacheLines: () => cacheLines({ root: CACHE_ROOT }),
-      start: async ({ recent = 5 } = {}) => {
-        const current = await inspectServeStatus(CACHE_ROOT)
-        if (current.running) {
-          throw new Error(LABELS.serveRunning(current.pid))
-        }
-        const entry = conn.hostEntry
-        const entryName = entry?.name
-        const namedEntry = typeof entryName === 'string'
-          && entryName !== ''
-          && !['default', 'probe', 'manual', 'boot'].includes(entryName)
-        // Over an SSH tunnel our base is a loopback port this process owns. A child
-        // told to follow it works only while we are alive; when we exit the ssh that
-        // holds that port goes with us and the cache follows nothing. Give the child
-        // the host name and a port we are not using, so it dials its own tunnel and
-        // the two ssh processes stay independent.
-        const tunnelled = Boolean(entry?.ssh && namedEntry)
-        const hostForChild = tunnelled ? entryName : hostName
-        const args = ['serve', '--recent', String(recent), '--cache-dir', CACHE_ROOT]
-        // The daemon is its own process: without the current --config / --host /
-        // --cookie-file it would start on the defaults and follow another Host.
-        args.push('--config', CONFIG_PATH)
-        if (hostForChild !== undefined) args.push('--host', hostForChild)
-        const cookieFile = flag('--cookie-file')
-        if (cookieFile) args.push('--cookie-file', cookieFile)
-        const extraEnv = {}
-        if (tunnelled) {
-          extraEnv.DSH_TRAIL_SSH_LOCAL_PORT = String(await findFreeLocalPort())
-          // In the child this wins over --host and would name our dying port.
-          extraEnv.DSH_TRAIL_BASE = ''
-        } else {
-          extraEnv.DSH_TRAIL_BASE = conn.base
-        }
-        const childPid = await spawnDetachedServe({
-          argv: args,
-          cacheRoot: CACHE_ROOT,
-          extraEnv,
-        })
-        return LABELS.serveStartedDetached(childPid, recent)
-      },
-      stop: async () => {
-        const res = await stopServeProcess(CACHE_ROOT)
-        if (!res.ok) throw new Error(res.message)
-        return res.message
-      },
-    }
-
-    const whereInfo = () => ({
-      version: getVersion(),
-      runtime: runtimeMode(),
+    const whereInfo = () => buildWherePayload({
       host: conn.base,
       authority: conn.authority,
       sourceLabel: conn.sourceLabel,
@@ -803,18 +535,11 @@ async function main() {
       credentials: conn.cookieFile ?? credentialsFile(),
       cacheDir: CACHE_ROOT,
       hosts: config.hosts.map(host => host.name),
-      home: homeDir(),
     })
 
     const initConfig = async () => {
-      if (fs.existsSync(CONFIG_PATH)) {
-        return LABELS.initExists(CONFIG_PATH)
-      }
-      ensurePrivateDir(path.dirname(CONFIG_PATH))
-      const example = getBundledConfigExample(sampleConfig)
-      fs.writeFileSync(CONFIG_PATH, example, { mode: 0o600 })
-      ensurePrivateFile(CONFIG_PATH)
-      return LABELS.initCreated(CONFIG_PATH)
+      const res = writeInitConfig(CONFIG_PATH, { force: false })
+      return res.created ? LABELS.initCreated(CONFIG_PATH) : LABELS.initExists(CONFIG_PATH)
     }
 
     const cli = createCli({
@@ -856,7 +581,7 @@ async function main() {
     const runHomeMenu = async () => {
       const [initialStatus, initialDaemonStatus] = await Promise.all([
         conn.checkStatus(),
-        inspectServeStatus(CACHE_ROOT),
+        daemon.status(),
       ])
       tuiActive = true
       try { await cli.home({ initialStatus, initialDaemonStatus }) } finally { tuiActive = false }
@@ -881,8 +606,18 @@ async function main() {
         if (process.stdout.isTTY) tuiActive = true
         try { res = await cli.picker() } finally { tuiActive = false }
         if (res?.action === 'home' && process.stdout.isTTY) await runHomeMenu()
-      } else if (command === 'serve') await runServe(flags('--session'))
-      else usage(conn.base)
+      } else if (command === 'serve') {
+        await runServe({
+          ids: flags('--session'),
+          rawArgv,
+          flag,
+          hasFlag,
+          cacheRoot: CACHE_ROOT,
+          conn,
+          setServeWarnSink: fn => { serveWarnSink = fn },
+          printError,
+        })
+      } else usage(conn.base)
     } catch (error) {
       const message = String(error?.message ?? error)
       const refused = /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT/i.test(message)

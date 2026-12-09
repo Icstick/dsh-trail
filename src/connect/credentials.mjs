@@ -146,19 +146,11 @@ export function extractBrowserSessionSecret(text, file) {
   throw new Error('no client-connection/browser-session secret in ' + file)
 }
 
-export function signCookie(
-  authority,
-  days = 1,
-  { onWarning = defaultWarning, platform = process.platform, statSync = fs.statSync } = {},
-) {
-  const file = credentialsFile()
-  warnIfPermissive(file, { onWarning, platform, statSync })
-  const text = fs.readFileSync(file, 'utf8')
-  const token = extractBrowserSessionSecret(text, file)
+export function mintCookieFromSecret(token, authority, days = 1, source = null) {
   const secret = unurl(token)
   try {
     if (secret.length < 16) {
-      throw new Error('client-connection/browser-session secret too short in ' + file)
+      throw new Error('client-connection/browser-session secret too short' + (source ? ' in ' + source : ''))
     }
     const now = Date.now()
     const body = b64url(JSON.stringify({
@@ -170,6 +162,18 @@ export function signCookie(
   } finally {
     secret.fill(0)
   }
+}
+
+export function signCookie(
+  authority,
+  days = 1,
+  { onWarning = defaultWarning, platform = process.platform, statSync = fs.statSync } = {},
+) {
+  const file = credentialsFile()
+  warnIfPermissive(file, { onWarning, platform, statSync })
+  const text = fs.readFileSync(file, 'utf8')
+  const token = extractBrowserSessionSecret(text, file)
+  return mintCookieFromSecret(token, authority, days, file)
 }
 
 export function signCookieFromFile(
