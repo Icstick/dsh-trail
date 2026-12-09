@@ -10,9 +10,10 @@ import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { findToggleTarget, toggleThinkingFold, toggleUnitFold, createFoldState, isFoldState } from './view.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { PASTE_START, PASTE_END, createInputProcessor } from './input-editor.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Notes shown by the split and fold keys.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sessionKeys', {
   noSecondSession: '没有第二个会话：open <会话1> <会话2>',
   lastPane: '只剩一格了',
   stepsFoldedPrefix: '已切换步骤组折叠（',

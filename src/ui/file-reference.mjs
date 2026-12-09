@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { defineLabels } from '../i18n.mjs'
 // Candidate labels shown in the @-reference picker.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('fileReference', {
   refThisDir: './（引用此目录）',
   insertDirRef: '插入目录引用 @',
   dir: '目录',

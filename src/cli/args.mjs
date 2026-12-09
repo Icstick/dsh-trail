@@ -1,8 +1,9 @@
 // CLI argument parser and usage text for dsh-trail.
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Wording for the CLI error messages and the `--help` usage text.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('args', {
   missingValue: name => '参数 ' + name + ' 缺少值',
   missingValueWithNext: (name, next) => '参数 ' + name + ' 缺少值（收到 ' + next + '）',
   boolNoValue: name => '布尔参数 ' + name + ' 不接受赋值',

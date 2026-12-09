@@ -14,6 +14,21 @@ import { checkConfigDaemonDomain } from './doctor/config-daemon.mjs'
 import { checkAuthDomain } from './doctor/auth.mjs'
 import { checkToolsDomain, defaultWhich } from './doctor/tools.mjs'
 import { checkHostsDomain, resolveTargetHosts } from './doctor/hosts.mjs'
+import { defineLabels } from '../i18n.mjs'
+
+const LABELS = defineLabels('doctor', {
+  missingValue: arg => '参数 ' + arg + ' 缺少值',
+  missingValueNext: (arg, next) => '参数 ' + arg + ' 缺少值（收到 ' + next + '）',
+  missingHost: '参数 --host 缺少值',
+  missingCookie: '参数 --cookie-file 缺少值',
+  missingCacheDir: '参数 --cache-dir 缺少值',
+  secRuntime: '运行环境',
+  secConfig: '配置与缓存',
+  secAuth: '凭据与权限',
+  secTools: '外部工具',
+  secHost: targetLabel => 'Host 连接' + targetLabel,
+  summaryLine: (ok, warn, fail) => `摘要：${ok} 通过 · ${warn} 告警 · ${fail} 致命错误`,
+})
 
 const DOCTOR_FLAGS = new Set(['--json', '--verbose', '--all-hosts', '--host', '--cookie-file', '--cache-dir'])
 
@@ -37,12 +52,12 @@ export function parseDoctorArgs(argv = []) {
     else if (arg === '--all-hosts') out.allHosts = true
     else if (arg === '--host' || arg === '--cookie-file' || arg === '--cache-dir') {
       if (i + 1 >= argv.length) {
-        recordArgError(`参数 ${arg} 缺少值`)
+        recordArgError(LABELS.missingValue(arg))
         continue
       }
       const next = argv[i + 1]
       if (typeof next === 'string' && (next === '--' || DOCTOR_FLAGS.has(next))) {
-        recordArgError(`参数 ${arg} 缺少值（收到 ${next}）`)
+        recordArgError(LABELS.missingValueNext(arg, next))
         continue
       }
       if (arg === '--host') out.hostName = next
@@ -51,15 +66,15 @@ export function parseDoctorArgs(argv = []) {
       i += 1
     } else if (typeof arg === 'string' && arg.startsWith('--host=')) {
       const val = arg.slice('--host='.length)
-      if (!val) recordArgError('参数 --host 缺少值')
+      if (!val) recordArgError(LABELS.missingHost)
       else out.hostName = val
     } else if (typeof arg === 'string' && arg.startsWith('--cookie-file=')) {
       const val = arg.slice('--cookie-file='.length)
-      if (!val) recordArgError('参数 --cookie-file 缺少值')
+      if (!val) recordArgError(LABELS.missingCookie)
       else out.cookieFileFlag = val
     } else if (typeof arg === 'string' && arg.startsWith('--cache-dir=')) {
       const val = arg.slice('--cache-dir='.length)
-      if (!val) recordArgError('参数 --cache-dir 缺少值')
+      if (!val) recordArgError(LABELS.missingCacheDir)
       else out.cacheDirFlag = val
     }
   }
@@ -93,11 +108,11 @@ function formatTextReport(report, { verbose = false } = {}) {
     ? ` (target: ${stripTerminalControls(targetHost.name, { preserveNewlines: false })} -> ${stripTerminalControls(targetHost.base, { preserveNewlines: false })})`
     : ''
   const categories = [
-    ['runtime', '运行环境'],
-    ['config', '配置与缓存'],
-    ['auth', '凭据与权限'],
-    ['tools', '外部工具'],
-    ['host', 'Host 连接' + targetLabel],
+    ['runtime', LABELS.secRuntime],
+    ['config', LABELS.secConfig],
+    ['auth', LABELS.secAuth],
+    ['tools', LABELS.secTools],
+    ['host', LABELS.secHost(targetLabel)],
   ]
 
   const icon = status => (status === 'ok' ? '\u2713' : (status === 'warn' ? '!' : '\u2717'))
@@ -119,7 +134,7 @@ function formatTextReport(report, { verbose = false } = {}) {
     lines.push('')
   }
 
-  lines.push(`摘要：${summary.ok} 通过 · ${summary.warn} 告警 · ${summary.fail} 致命错误`)
+  lines.push(LABELS.summaryLine(summary.ok, summary.warn, summary.fail))
   return lines.join('\n')
 }
 

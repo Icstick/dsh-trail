@@ -12,6 +12,7 @@ import {
   TREE_LAST,
 } from '../render/symbols.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
+import { defineLabels } from '../i18n.mjs'
 import { spinGlyph } from './spin.mjs'
 import { clipFlat, clipTo, padTo, visibleWidth } from './width.mjs'
 import { renderInlineEditDiff } from './diff.mjs'
@@ -32,7 +33,7 @@ import {
 } from './render-tools.mjs'
 
 // Wording for the thinking block and the aggregated process group.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('renderProcessGroup', {
   // thinking block
   collapse: '收起',
   rowUnit: ' 行',
@@ -65,7 +66,7 @@ const renderThinkingStyle1 = ({ allLines, lineCount, summary, dur, expanded, saf
   const countLabel = lineCount > 1 ? ' (' + (expanded ? LABELS.collapse : lineCount + LABELS.rowUnit) + ')' : ''
   const right = dur ? mutedStyle(pal, dur) : ''
   const rightBudget = right ? visibleWidth(right) + 2 : 0
-  const prefixPlainW = 13 // "  ▏ ✦︎ 推理 · "
+  const prefixPlainW = visibleWidth('  ' + RAIL + ' ' + S.reasoning + LABELS.reasoningTag)
   const summaryBudget = Math.max(8, safeWidth - prefixPlainW - visibleWidth(countLabel) - rightBudget)
   const clippedSummary = clipFlat(summary, summaryBudget)
   const left = '  ' + rail + ' ' + styleStr(pal, 'reasoning', S.reasoning + LABELS.reasoningTag + clippedSummary + countLabel)

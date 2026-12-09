@@ -1,8 +1,9 @@
 // Pure/async viewer payload builders for Home Menu's scrollable detail screens.
 import { cleanInline } from '../render/text-utils.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Titles and hints for the read-only viewer overlays.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('homeViewers', {
   whereTitle: '路径与配置 (where)',
   notProvided: '(未提供)',
   none: '(无)',

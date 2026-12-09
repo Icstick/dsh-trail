@@ -12,9 +12,10 @@ import { readArchivedSet } from '../session/workspaces.mjs'
 import { createInputProcessor, isPrintable, prevGrapheme } from '../ui/input-editor.mjs'
 import { withRawScreen, clampViewport } from '../ui/raw-screen.mjs'
 import { buildSessionIndex, filterSessions, sortSessions, paintMatch } from '../ui/session-index.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Chrome of the interactive session picker.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('picker', {
   partOfTotalPrefix: '第 ',
   partOfTotalMid: '/',
   partOfTotalSuffix: ' 项',
@@ -39,6 +40,9 @@ const LABELS = Object.freeze({
   outerTitle: 'dsh-trail · 会话',
   splitOpenedPrefix: '分屏打开 ',
   openedPrefix: '打开 ',
+  filterAll: '全部',
+  filterRunning: '运行中',
+  filterCwd: '当前目录',
 })
 
 export const picker = async ({
@@ -90,7 +94,11 @@ export const picker = async ({
   const safeBase = cleanInline(BASE)
   const currentCwd = normPath(typeof cwd === 'function' ? cwd() : cwd)
   const FILTER_MODES = ['all', 'running', 'cwd']
-  const FILTER_LABELS = { all: '全部', running: '运行中', cwd: '当前目录' }
+  const FILTER_LABELS = {
+    get all() { return LABELS.filterAll },
+    get running() { return LABELS.filterRunning },
+    get cwd() { return LABELS.filterCwd },
+  }
   let filterMode = 'all'
   let filter = ''
   let index = 0

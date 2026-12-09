@@ -9,12 +9,14 @@ import {
   STATUS_BAR_LAYOUT_OPTIONS,
   PROCESS_STYLE_OPTIONS,
   CONTRAST_OPTIONS,
+  LOCALE_OPTIONS,
   BOOLEAN_PREF_OPTIONS,
   normalizeStatusBarLayout,
   normalizeProcessStyle,
   normalizeContrast,
 } from '../config.mjs'
 import { buildSessionIndex, sortSessions } from '../ui/session-index.mjs'
+import { defineLabels, getLocale, normalizeLocale } from '../i18n.mjs'
 
 export {
   THEME_OPTIONS,
@@ -22,10 +24,11 @@ export {
   STATUS_BAR_LAYOUT_OPTIONS,
   PROCESS_STYLE_OPTIONS,
   CONTRAST_OPTIONS,
+  LOCALE_OPTIONS,
 }
 
 // Page titles, item labels and descriptions for the multi-level Home menu.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('homePages', {
   back: '◂ 返回',
   current: '当前',
   noneText: '无',
@@ -116,6 +119,8 @@ const LABELS = Object.freeze({
   processStyleDesc: '1 左轨 / 2 聚合树（默认）/ 3 微胶囊',
   prefsSystemDetailTitle: '后台消息显示',
   systemDetailDesc: '[work-state] / [acp:observation] 折叠方式',
+  prefsLocaleTitle: '界面语言 (Language)',
+  localeDesc: '切换中 / 英文界面 (zh-CN / en)',
   orientation: '分屏方向',
   orientationDesc: '左右并排 / 上下堆叠',
   splitKeys: '分屏前缀键',
@@ -535,7 +540,7 @@ function buildServeMenu({ connected, daemonStatus }) {
   }
 }
 
-function buildPrefsMenu({ prefs, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow }) {
+function buildPrefsMenu({ prefs, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow, localeNow }) {
   const orientLabel = prefs?.orientation === 'horizontal' ? LABELS.orientHorizontal : LABELS.orientVertical
   const splitLabel = prefs?.splitKeys === 'alt' ? 'alt' : 'tmux (Ctrl+B)'
   return {
@@ -589,6 +594,7 @@ function buildPrefsMenu({ prefs, themeNow, artPackNow, contrastLabel, layoutNow,
         description: LABELS.initConfigDesc,
         action: { type: 'init-config' },
       },
+      subItem('pref-locale', LABELS.prefsLocaleTitle, 'prefs-locale', localeNow + ' ▸', LABELS.localeDesc),
       backItem(),
     ],
   }
@@ -611,10 +617,11 @@ export function buildMenuPage(menuId, ctx) {
   const systemDetailNow = appearance
     ? (appearance.details.get('system') ?? 'collapsed')
     : (config?.details?.system ?? 'collapsed')
+  const localeNow = normalizeLocale(prefs?.locale ?? getLocale())
 
   const state = {
     connected, connStatus, config, prefs, daemonStatus, splitFirst, cwd, recent, sessions,
-    workspaces, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow,
+    workspaces, themeNow, artPackNow, contrastLabel, layoutNow, processStyleNow, systemDetailNow, localeNow,
   }
 
   const optionPages = {
@@ -623,6 +630,7 @@ export function buildMenuPage(menuId, ctx) {
     'prefs-layout': [LABELS.prefsLayoutTitle, STATUS_BAR_LAYOUT_OPTIONS, layoutNow, 'layout-', 'set-status-bar-layout'],
     'prefs-process-style': [LABELS.prefsProcessStyleTitle, PROCESS_STYLE_OPTIONS, processStyleNow, 'process-style-', 'set-process-style'],
     'prefs-system-detail': [LABELS.prefsSystemDetailTitle, SYSTEM_DETAIL_OPTIONS, systemDetailNow, 'sysdetail-', 'set-system-detail'],
+    'prefs-locale': [LABELS.prefsLocaleTitle, LOCALE_OPTIONS, localeNow, 'locale-', 'set-locale'],
   }
   if (optionPages[menuId]) {
     return buildOptionSubmenu(menuId, ...optionPages[menuId])

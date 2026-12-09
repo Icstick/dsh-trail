@@ -28,9 +28,10 @@ import { readWorkspaces as defaultReadWorkspaces } from '../session/workspaces.m
 import { shortCwd } from '../render/text.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { buildSessionIndex, cleanInline } from '../session/session-index.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Source labels and connect failure copy shown by the home status line.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('attach', {
   sshTunnel: ssh => 'SSH 隧道 (' + ssh + ')',
   hostNode: name => '配置节点 (' + name + ')',
   hostConfig: name => '配置 (' + name + ')',

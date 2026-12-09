@@ -11,15 +11,30 @@ import { isChromaticPalette } from './ansi.mjs'
 import { renderPixelSprite, MASCOT_POSES } from './ascii-art.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { normalizeDrawerTab, renderDrawerTabBar } from './sidepanel-drawer.mjs'
+import { defineLabels } from '../i18n.mjs'
+
+const LABELS = defineLabels('sidepanel', {
+  context: '上下文',
+  model: '模型',
+  session: '会话',
+  progress: '当前进展',
+  mascot: '看板娘',
+  alertHigh: '高水位 · 建议新开/压缩',
+  alertNear: '接近上限',
+  moreHistory: '更多可加载',
+  bgJobs: n => n + ' job',
+  bgAgents: n => n + ' agent',
+  todosDone: (done, total) => done + '/' + total + ' 完成',
+})
 
 // Section marks. Geometric shapes rather than pictographs: they stay one cell
 // wide in a monospace font and read as part of the same family as ● ◇ ▓.
 const SECTION_ICONS = {
-  '上下文': '▤',   // 上下文 ▤
-  '模型': '◈',         // 模型   ◈
-  '会话': '▣',         // 会话   ▣
-  '当前进展': '◎', // 当前进展 ◎
-  '看板娘': '✦︎', // 看板娘 ✦︎
+  context: '▤',
+  model: '◈',
+  session: '▣',
+  progress: '◎',
+  mascot: '✦︎',
 }
 
 // Counts are read at a glance, not counted on fingers: 190572 is noise next to
@@ -116,7 +131,8 @@ export function sidePanel(state, extra = {}, columns = 0, {
   const pack = artPackOf(palette)
   const rows = []
 
-  const heading = text => {
+  const heading = key => {
+    const text = LABELS[key] ?? key
     if (rows.length > 0) rows.push('')
     if (pack === 'engineering') {
       const cleanLabel = clipFlat(text, inner)
@@ -134,7 +150,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
       }
       return
     }
-    const icon = SECTION_ICONS[text]
+    const icon = SECTION_ICONS[key]
     const label = pack === 'atelier'
       ? '\u2726\uFE0E ' + text
       : (icon ? icon + ' ' + text : text)
@@ -163,7 +179,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
   }
 
   const { contextPressure: ctxInfo, timing, bgCounts: bg } = selectSessionMetrics(state, extra, now)
-  heading('上下文')
+  heading('context')
   if (ctxInfo) {
     const { percent, projectedTokens, contextWindow } = ctxInfo
     const warn = percent >= 85 ? ' !' : ''
@@ -177,7 +193,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
     }
     field('tokens', compactNum(projectedTokens) + ' / ' + compactNum(contextWindow))
     if (percent >= 85) {
-      const alertText = percent >= 90 ? '高水位 · 建议新开/压缩' : '接近上限'
+      const alertText = percent >= 90 ? LABELS.alertHigh : LABELS.alertNear
       const alertCol = percent >= 90 ? (C?.error || '') : (C?.warning || '')
       field('alert', alertText, alertCol)
     }
@@ -185,7 +201,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
     field('tokens', '?')
   }
 
-  heading('模型')
+  heading('model')
   const selection = state?.projections?.modelSelection
   const model = selection?.next ?? selection?.lastUsed
   field('name', model?.model ?? '?')
@@ -193,7 +209,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
   const usage = state?.projections?.tokenUsage
   if (usage?.outputTokens !== undefined) field('out', compactNum(usage.outputTokens))
 
-  heading('会话')
+  heading('session')
   if (state?.header?.cwd) field('cwd', shortCwd(state.header.cwd))
   field('events', state?.events?.length ?? 0)
   field('preset', state?.header?.agentPreset ?? '?')
@@ -201,7 +217,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
   if (bg.jobs > 0 || bg.agents > 0) {
     field(
       'active',
-      [bg.jobs > 0 ? bg.jobs + ' job' : '', bg.agents > 0 ? bg.agents + ' agent' : ''].filter(Boolean).join(' · '),
+      [bg.jobs > 0 ? LABELS.bgJobs(bg.jobs) : '', bg.agents > 0 ? LABELS.bgAgents(bg.agents) : ''].filter(Boolean).join(' · '),
       C?.job || C?.accent || null,
     )
   }
@@ -212,7 +228,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
     field('last', formatDuration(timing.lastTurnDurationMs))
     if (timing.rateCps !== null) field('rate', timing.rateCps + ' c/s')
   }
-  if (state?.hasMore) field('history', '更多可加载')
+  if (state?.hasMore) field('history', LABELS.moreHistory)
 
   if (sidepanelWorkState !== false) {
     const ws = extractLatestWorkState(state?.events)
@@ -222,12 +238,12 @@ export function sidePanel(state, extra = {}, columns = 0, {
     )
     const todos = Array.isArray(state?.projections?.todos) ? state.projections.todos : []
     if (ws || projGoal || todos.length > 0) {
-      heading('当前进展')
+      heading('progress')
       if (ws?.goal || projGoal) field('goal', ws?.goal || projGoal)
       if (ws?.next) field('next', ws.next)
       if (todos.length > 0) {
         const doneCount = todos.filter(t => t?.status === 'completed').length
-        field('todos', doneCount + '/' + todos.length + ' 完成', doneCount === todos.length ? (C?.success || null) : (C?.accent || null))
+        field('todos', LABELS.todosDone(doneCount, todos.length), doneCount === todos.length ? (C?.success || null) : (C?.accent || null))
         const activeTodo = todos.find(t => t?.status === 'in_progress') ?? todos.find(t => t?.status !== 'completed')
         if (activeTodo?.content) field('doing', activeTodo.content, C?.info || null)
       }
@@ -236,7 +252,7 @@ export function sidePanel(state, extra = {}, columns = 0, {
 
   if (mascotPose && Object.hasOwn(MASCOT_POSES, mascotPose)) {
     const poseSpec = MASCOT_POSES[mascotPose]
-    heading('看板娘')
+    heading('mascot')
     field('mood', poseSpec.label)
     if (maxRows === 0 || rows.length + 4 <= maxRows) {
       const cap = isChromaticPalette(C) ? (capability || 'truecolor') : 'none'

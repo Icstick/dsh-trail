@@ -7,20 +7,24 @@ import { createGitPanel } from './git-panel.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { resolvePanelColors } from './panel-base.mjs'
 import { clipTo } from './width.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 export const DRAWER_TABS = Object.freeze(['status', 'files', 'git'])
 
-const TAB_ITEMS = Object.freeze([
-  { id: 'status', icon: '◎', label: '进展', text: '◎进展' },
-  { id: 'files', icon: '📁', label: '文件', text: '📁文件' },
-  { id: 'git', icon: '⎇', label: 'Git', text: '⎇Git' },
-])
-
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sidepanelDrawer', {
+  tabStatus: '进展',
+  tabFiles: '文件',
+  tabGit: 'Git',
   hintStatus: '侧栏焦点 [进展] · 1/2/3 或 [/] 切页 · Esc 返回输入',
   hintFiles: '侧栏焦点 [文件] · 1-3 / [/] 切页 · ↑↓/Enter/Backspace · / 筛选 · i 插入@ · Esc 返回',
   hintGit: '侧栏焦点 [Git] · 1-3 / [/] 切页 · Tab 状态/提交 · / 筛选 · i 插入@ · Esc 返回',
 })
+
+const TAB_ITEMS = Object.freeze([
+  { id: 'status', icon: '◎', get label() { return LABELS.tabStatus }, get text() { return '◎' + LABELS.tabStatus } },
+  { id: 'files', icon: '📁', get label() { return LABELS.tabFiles }, get text() { return '📁' + LABELS.tabFiles } },
+  { id: 'git', icon: '⎇', get label() { return LABELS.tabGit }, get text() { return '⎇' + LABELS.tabGit } },
+])
 
 const TAB_SET = new Set(DRAWER_TABS)
 
@@ -28,8 +32,8 @@ const TAB_SET = new Set(DRAWER_TABS)
 export function normalizeDrawerTab(tab) {
   const key = String(tab ?? '').trim().toLowerCase()
   if (TAB_SET.has(key)) return key
-  if (key === '1' || key === '进展') return 'status'
-  if (key === '2' || key === '文件') return 'files'
+  if (key === '1' || key === '进展' || key === 'status') return 'status'
+  if (key === '2' || key === '文件' || key === 'files') return 'files'
   if (key === '3') return 'git'
   return 'status'
 }
@@ -37,7 +41,7 @@ export function normalizeDrawerTab(tab) {
 /** Return the localized display label for a drawer tab. */
 export function drawerTabLabel(tab) {
   const norm = normalizeDrawerTab(tab)
-  return TAB_ITEMS.find(item => item.id === norm)?.label ?? '进展'
+  return TAB_ITEMS.find(item => item.id === norm)?.label ?? LABELS.tabStatus
 }
 
 /**

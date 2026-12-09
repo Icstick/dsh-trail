@@ -6,9 +6,10 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { buildSessionIndex, sortSessions } from '../session/session-index.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Split-pane toasts and pickers.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sessionSplit', {
   noSessions: '没有可用于分屏的会话',
   pickTitlePrefix: '选择分屏会话 ',
   pickTitleSuffix: ' 个',

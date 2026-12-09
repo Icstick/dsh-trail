@@ -6,9 +6,10 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { clipWithEllipsis } from './width.mjs'
 import { renderCard } from './card.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Card wording: the pane badge, status rows, the two hint sets and the fallback prompts.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('pendingLayer', {
   paneBadgePrefix: '\u7a97\u683c ',
   statusReconnected: '事件流已重连 · 这张卡可能已失效',
   statusFailed: failures => '提交失败 ' + failures + ' 次 · 可能未生效',

@@ -4,9 +4,10 @@ import { extractSessionExportData, formatSessionMarkdown } from './export-md.mjs
 // Fence parsing lives in src/render/fence.mjs: the renderer, the exporter and the
 // code-block copier must agree on where a block starts and ends.
 import { parseFenceOpen, isFenceClose } from '../render/fence.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Labels written into exported documents. HTML structure stays in the code.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('exportFormat', {
   badFormatPrefix: '不支持的导出格式 "',
   badFormatSuffix: '"（可选 md / html / json）',
   cwdLabel: '工作目录',

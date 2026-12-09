@@ -31,9 +31,10 @@ import {
   getDuoSceneSprite,
   MASCOT_POSES,
 } from './ascii-sprites.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Empty-session prompts and the mascot preview chrome.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('asciiArt', {
   startPrompt: '直接输入开始新会话',
   startPromptWithSep: ' · 直接输入开始新会话',
   hintMascot: '@ 文件 · / 命令 · /mascot 切换姿态 · /home 主菜单',

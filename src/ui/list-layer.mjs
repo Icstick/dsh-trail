@@ -16,8 +16,9 @@ import { artPackOf } from './art-pack.mjs'
 import { paintMatch } from './session-index.mjs'
 import { clampViewport } from './raw-screen.mjs'
 import { isPrintable, editLineKey } from './input-editor.mjs'
+import { defineLabels } from '../i18n.mjs'
 
-const LABELS = Object.freeze({
+const LABELS = defineLabels('listLayer', {
   aboveMore: n => '\u25b2 \u4e0a\u65b9\u8fd8\u6709 ' + n + ' \u9879',
   belowMore: n => '\u25bc \u4e0b\u65b9\u8fd8\u6709 ' + n + ' \u9879',
   compactIndicators: (above, below) => '\u25b2' + above + ' \u25bc' + below,

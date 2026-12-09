@@ -30,9 +30,10 @@ import {
   renderThinkingBlock,
   renderProcessGroup,
 } from './render-process-group.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Wording for the approval, job, agent, retry and compaction rows.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('renderEvents', {
   // approval rows
   allowedOnce: '已允许（本次）',
   rejected: '已拒绝',

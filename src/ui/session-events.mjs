@@ -6,10 +6,12 @@
 // approvals become cards: any other waterfall would render as an empty prompt.
 import { isQuestion, isApproval } from '../session/pending.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
+import { defineLabels } from '../i18n.mjs'
 // Wording for the approval and question cards this stream produces.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sessionEvents', {
   awaitingConfirm: '等待确认',
   streamDropped: '事件流断开',
+  staleCards: marked => '事件流已重连：' + marked + ' 张旧审批卡可能已失效',
 })
 
 export function startEvents({
@@ -60,7 +62,7 @@ export function startEvents({
             lastClientId = frame.clientId
             if (reconnect && typeof pending?.markStale === 'function') {
               const marked = pending.markStale()
-              if (marked > 0) onNote('事件流已重连：' + marked + ' 张旧审批卡可能已失效')
+              if (marked > 0) onNote(LABELS.staleCards(marked))
             }
             onReady()
           } else if (frame?.type === 'waterfall') {

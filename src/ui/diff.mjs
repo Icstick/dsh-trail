@@ -8,6 +8,11 @@
 // Like syntax.mjs this is strictly zero-mutation: stripAnsi(line) === the input.
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat, clipTo, visibleWidth } from './width.mjs'
+import { defineLabels } from '../i18n.mjs'
+
+const LABELS = defineLabels('diff', {
+  moreLines: n => '\u2026 另有 ' + n + ' 行',
+})
 
 export const DIFF_LANGUAGES = Object.freeze(['diff', 'patch', 'udiff'])
 
@@ -492,7 +497,7 @@ export function renderInlineEditDiff(statsOrArgs, options = {}) {
     out.push(visibleWidth(row) <= width ? row : clipTo(row, width, { ellipsis: '\u2026' }))
   }
   if (omitted > 0) {
-    const notice = '\u2026 +' + omitted + ' more'
+    const notice = LABELS.moreLines(omitted)
     const row = displayIndent + (mutedCol ? mutedCol + notice + reset : notice)
     out.push(visibleWidth(row) <= width ? row : clipTo(row, width, { ellipsis: '\u2026' }))
   }

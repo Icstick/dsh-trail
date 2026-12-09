@@ -4,9 +4,10 @@ import { createSessionState, JOURNAL_VERSION } from '../session/store.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
 import { cleanInline } from '../render/text-utils.mjs'
 import { clipFlat } from './width.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Pane status notes.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('pane', {
   reconnecting: '重连中…',
   journalMismatch: (host, client) => 'Host journal v' + host + '，本客户端按 v' + client + ' 写的',
   loadedEarlierPrefix: '载入 ',

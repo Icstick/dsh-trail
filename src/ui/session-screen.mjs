@@ -10,9 +10,10 @@ import { dimPalette } from './dim.mjs'
 import { artPackOf } from './art-pack.mjs'
 import { DEFAULTS as DETAIL_DEFAULTS } from './detail.mjs'
 import { normalizeStatusBarLayout, normalizeProcessStyle } from '../config.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Wording for split-pane chrome, the composer placeholder and toast notes.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sessionScreen', {
   prefixHelp: '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc',
   splitVertical: '上下分屏',
   splitHorizontal: '左右分屏',

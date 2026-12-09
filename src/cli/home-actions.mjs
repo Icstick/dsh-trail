@@ -8,9 +8,10 @@ import {
   buildCacheViewer,
   buildServeStatusViewer,
 } from './home-viewers.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Busy text, action prompts and status notes for the Home Menu.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('homeActions', {
   busyReprobe: '扫描本机端口…',
   busyRefresh: '刷新状态…',
   busyDoctor: '检查环境与连接…',
@@ -41,6 +42,7 @@ const LABELS = Object.freeze({
   layoutSet: value => '已切换顶栏布局：' + value,
   processStyleSet: value => '已切换过程风格：' + value,
   systemDetailSet: value => '后台消息显示已设为：' + value,
+  localeSet: value => '已切换界面语言：' + value,
   orientationSet: value => '分屏方向已设为：' + value,
   splitKeysSet: value => '分屏前缀键已设为：' + value,
   syntaxHighlightSet: on => '语法高亮：' + (on ? '开' : '关'),
@@ -408,6 +410,12 @@ export function createHomeActions(ctx) {
         setNotice(LABELS.systemDetailSet(act.value), false)
         draw()
         return
+      case 'set-locale': {
+        const applied = appearance.setLocale(act.value)
+        setNotice(LABELS.localeSet(applied), false)
+        draw()
+        return
+      }
       case 'toggle-pref': {
         const nextVal = appearance.toggle(act.key)
         const noticeFor = TOGGLE_NOTICES[act.key]

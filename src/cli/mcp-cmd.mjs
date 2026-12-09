@@ -4,8 +4,11 @@ import { createClient } from '../api.mjs'
 import { createConnectionManager } from '../connect/attach.mjs'
 import { runMcpServer } from '../mcp/server.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
+import { defineLabels } from '../i18n.mjs'
 
-const MCP_STRAY_ARGS = args => 'mcp 不接受额外位置参数：' + args
+const LABELS = defineLabels('mcpCmd', {
+  strayArgs: args => 'mcp 不接受额外位置参数：' + args,
+})
 
 export async function runMcp({
   rest,
@@ -16,7 +19,7 @@ export async function runMcp({
   printError,
 }) {
   if (rest.length > 0) {
-    printError('dsh-trail: ' + MCP_STRAY_ARGS(rest.join(' ')))
+    printError('dsh-trail: ' + LABELS.strayArgs(rest.join(' ')))
     process.exitCode = 1
     return
   }

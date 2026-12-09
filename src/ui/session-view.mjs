@@ -5,9 +5,10 @@ import {
   DEFAULT_SPLIT_RATIO,
   SPLIT_RATIO_STEP,
 } from './screen.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Toast wording for pane and split management.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sessionView', {
   otherPaneDone: '另一格已完成本轮',
   noSplit: '当前未开启分屏',
   tooNarrow: '终端尺寸过小，无法继续调整分屏比例',

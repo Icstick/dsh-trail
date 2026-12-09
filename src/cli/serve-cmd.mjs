@@ -17,8 +17,9 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { readArchivedSet } from '../session/workspaces.mjs'
 import { buildSessionIndex } from '../ui/session-index.mjs'
 import { cacheLines } from './cache.mjs'
+import { defineLabels } from '../i18n.mjs'
 
-const LABELS = Object.freeze({
+const LABELS = defineLabels('serveCmd', {
   noSuchSession: id => '没有这个会话：' + id,
   listSessionHint: '用 dsh-trail list 看现有会话。',
   hostUnreachable: base => '连不上 Host：' + base,

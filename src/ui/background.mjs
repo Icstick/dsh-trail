@@ -8,13 +8,14 @@
 import { classifyInboxOrUserEvent, parseWorkState, sourceLabelOf, sourceOf } from '../session/classify.mjs'
 import { rawTextOf } from '../render/text.mjs'
 import { clipFlat, clipTo, visibleWidth, wrap } from './width.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 export { classifyInboxOrUserEvent, parseWorkState, sourceLabelOf, rawTextOf }
 
 // Labels for the collapsed background-injection cards. The protocol tags this
 // module matches (运行状态, [work-state], [acp:observation]) are grammar, not copy;
 // they live in session/classify.mjs next to the patterns that test for them.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('background', {
   statusSnapshot: '状态快照',
   statusUpdate: '状态更新',
   expandHint: '（/details system full 展开）',

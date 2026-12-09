@@ -2,39 +2,135 @@
 // line only has to ask "what should I show above me now".
 import { CATEGORIES, LEVELS } from './detail.mjs'
 import { ART_PACK_OPTIONS } from './art-pack.mjs'
-import { THEME_OPTIONS, CONTRAST_OPTIONS } from '../config.mjs'
+import { THEME_OPTIONS, CONTRAST_OPTIONS, LOCALE_OPTIONS } from '../config.mjs'
+import { defineLabels } from '../i18n.mjs'
+
+const LABELS = defineLabels('commands', {
+  cmdDetails: '九类消息详细度 [类别] [档位]',
+  cmdSteer: '插话 [消息]',
+  cmdSessions: '切换会话 [关键词]',
+  cmdSplit: '分屏 [files|git|new|vertical|horizontal|recent|关键词]',
+  cmdRecent: '最近会话快捷切换',
+  cmdFiles: '只读文件浏览 [子路径]',
+  cmdGit: '只读 Git 状态与提交面板',
+  cmdSidebar: '侧边栏抽屉 [status|files|git|next|focus|close]（/drawer）',
+  cmdFind: '搜索消息 <关键词>（无参清除高亮）',
+  cmdTheme: '切换主题 [名称]',
+  cmdArtpack: '视觉风格 [default|engineering|atelier]',
+  cmdContrast: '对比度 [0.9|1.0|1.15]',
+  cmdBorder: '外边框 [on|off]',
+  cmdLayout: '顶栏布局 [B|C|id|branch|spark]',
+  cmdStyle: '过程事件风格 [1|2|3]（/events）',
+  cmdLang: '界面语言 [zh-CN|en]（/locale）',
+  cmdModel: '切换模型 [序号 | global <序号>]',
+  cmdRename: '重命名 <标题>',
+  cmdNew: '新建会话 [工作区序号|目录]',
+  cmdArchive: '归档会话（/unarchive 恢复）',
+  cmdWorkspace: '工作区 [<序号>|new|rename|delete|up|down]',
+  cmdQueue: '排队管理 [rm|steer|edit <序号>]',
+  cmdFork: '分叉会话 [atSeq]',
+  cmdFold: '折叠消息（/unfold 展开）',
+  cmdCopy: '复制消息或代码块 [code [序号]]（无 OSC52 可改用 dsh-trail copy）',
+  cmdExport: '导出会话 [文件] [--format md|html|json] [--tools]',
+  cmdTrajectory: '本轮轨迹',
+  cmdMascot: '看板娘姿态 [auto|idle|slacking|working|duo|preview]',
+  cmdHelp: '快捷键与命令',
+  cmdHome: '返回主菜单',
+  cmdQuit: '退出',
+  wsNew: '注册工作区 <目录>',
+  wsRename: '重命名 <序号> <新名>',
+  wsDelete: '取消分组（保留会话）<序号> yes',
+  wsUp: '上移 <序号>',
+  wsDown: '下移 <序号>',
+  qRm: '删除 <序号>',
+  qSteer: '转插话 <序号>',
+  qEdit: '编辑 <序号> <新内容>',
+  splitFiles: '分屏打开只读文件浏览 [子路径]',
+  splitGit: '分屏打开只读 Git 面板',
+  splitNew: '新建会话并分屏',
+  splitVertical: '左右分屏',
+  splitHorizontal: '上下分屏',
+  sbStatus: '切到进展/看板娘页',
+  sbFiles: '切到只读文件浏览页并聚焦',
+  sbGit: '切到只读 Git 面板页并聚焦',
+  sbNext: '切换到下一页并聚焦',
+  sbFocus: '聚焦侧边栏抽屉',
+  sbClose: '关闭抽屉回到默认侧栏',
+  catReasoning: '推理 · hidden / summary / full',
+  catToolCall: '工具调用 · hidden / line / full',
+  catToolResult: '工具结果 · collapsed / summary / full',
+  catError: '错误 · line / full',
+  catAttachment: '附件 · line / full',
+  catSubagent: '子代理 · collapsed / inline',
+  catSystem: '后台消息 · hidden / collapsed / full',
+  catJob: '后台任务 · hidden / line / full',
+  catApproval: '审批 · hidden / line / full',
+  detailsSetTo: (category, level) => category + ' 设为 ' + level,
+  borderOn: '开启外边框',
+  borderOff: '关闭外边框',
+  layoutC: '上身份 + 下瞬态分流（默认）',
+  layoutB: '双层工作台顶栏',
+  layoutId: '显示会话短 #ID [on|off]',
+  layoutBranch: '显示目录与 Git 分支 [on|off]',
+  layoutSpark: '显示盲文速率微图 [on|off]',
+  optOn: '开启',
+  optOff: '关闭',
+  style2: '聚合步骤树（默认 · 折叠分组 + 内联 Diff）',
+  style1: '统一左轨状态槽（2 列图标 + 连续左轨）',
+  style3: '语义微胶囊列（THINK/READ/EDIT/JOB/AGENT）',
+  copyCode: '复制代码块 [序号]',
+  modelGlobal: '设全局默认 <序号>',
+  fmtMd: 'Markdown 文档（默认）',
+  fmtHtml: '独立 HTML 单文件',
+  fmtJson: '结构化 JSON 数据',
+  exportMd: '导出 Markdown 到当前目录',
+  exportHtml: '导出 HTML 到当前目录',
+  exportJson: '导出 JSON 到当前目录',
+  exportFormatFlag: '指定导出格式 (md|html|json)',
+  exportToolsFlag: '包含工具调用',
+  mascotAuto: '按运行状态与时段自动联动',
+  mascotIdle: '日常待机（默认）',
+  mascotSlacking: '摸鱼打盹 · Zzz',
+  mascotWorking: '认真干活 · 星星能量',
+  mascotDuo: '鲸鱼娘 \u2665\uFE0E 哈基米贴贴互动',
+  mascotList: '打开姿态选择列表',
+  mascotPreview: '弹窗预览当前/指定姿态',
+  findNext: '跳到下一处搜索命中',
+  findPrev: '跳到上一处搜索命中',
+})
 
 export const COMMANDS = [
-  { name: '/details', description: '九类消息详细度 [类别] [档位]' },
-  { name: '/steer', description: '插话 [消息]' },
-  { name: '/sessions', description: '切换会话 [关键词]' },
-  { name: '/split', description: '分屏 [files|git|new|vertical|horizontal|recent|关键词]' },
-  { name: '/recent', description: '最近会话快捷切换' },
-  { name: '/files', description: '只读文件浏览 [子路径]' },
-  { name: '/git', description: '只读 Git 状态与提交面板' },
-  { name: '/sidebar', description: '侧边栏抽屉 [status|files|git|next|focus|close]（/drawer）' },
-  { name: '/find', description: '搜索消息 <关键词>（无参清除高亮）' },
-  { name: '/theme', description: '切换主题 [名称]' },
-  { name: '/artpack', description: '视觉风格 [default|engineering|atelier]' },
-  { name: '/contrast', description: '对比度 [0.9|1.0|1.15]' },
-  { name: '/border', description: '外边框 [on|off]' },
-  { name: '/layout', description: '顶栏布局 [B|C|id|branch|spark]' },
-  { name: '/style', description: '过程事件风格 [1|2|3]（/events）' },
-  { name: '/model', description: '切换模型 [序号 | global <序号>]' },
-  { name: '/rename', description: '重命名 <标题>' },
-  { name: '/new', description: '新建会话 [工作区序号|目录]' },
-  { name: '/archive', description: '归档会话（/unarchive 恢复）' },
-  { name: '/workspace', description: '工作区 [<序号>|new|rename|delete|up|down]' },
-  { name: '/queue', description: '排队管理 [rm|steer|edit <序号>]' },
-  { name: '/fork', description: '分叉会话 [atSeq]' },
-  { name: '/fold', description: '折叠消息（/unfold 展开）' },
-  { name: '/copy', description: '复制消息或代码块 [code [序号]]（无 OSC52 可改用 dsh-trail copy）' },
-  { name: '/export', description: '导出会话 [文件] [--format md|html|json] [--tools]' },
-  { name: '/trajectory', description: '本轮轨迹' },
-  { name: '/mascot', description: '看板娘姿态 [auto|idle|slacking|working|duo|preview]' },
-  { name: '/help', description: '快捷键与命令' },
-  { name: '/home', description: '返回主菜单' },
-  { name: '/quit', description: '退出' },
+  { name: '/details', get description() { return LABELS.cmdDetails } },
+  { name: '/steer', get description() { return LABELS.cmdSteer } },
+  { name: '/sessions', get description() { return LABELS.cmdSessions } },
+  { name: '/split', get description() { return LABELS.cmdSplit } },
+  { name: '/recent', get description() { return LABELS.cmdRecent } },
+  { name: '/files', get description() { return LABELS.cmdFiles } },
+  { name: '/git', get description() { return LABELS.cmdGit } },
+  { name: '/sidebar', get description() { return LABELS.cmdSidebar } },
+  { name: '/find', get description() { return LABELS.cmdFind } },
+  { name: '/theme', get description() { return LABELS.cmdTheme } },
+  { name: '/artpack', get description() { return LABELS.cmdArtpack } },
+  { name: '/contrast', get description() { return LABELS.cmdContrast } },
+  { name: '/border', get description() { return LABELS.cmdBorder } },
+  { name: '/layout', get description() { return LABELS.cmdLayout } },
+  { name: '/style', get description() { return LABELS.cmdStyle } },
+  { name: '/lang', get description() { return LABELS.cmdLang } },
+  { name: '/model', get description() { return LABELS.cmdModel } },
+  { name: '/rename', get description() { return LABELS.cmdRename } },
+  { name: '/new', get description() { return LABELS.cmdNew } },
+  { name: '/archive', get description() { return LABELS.cmdArchive } },
+  { name: '/workspace', get description() { return LABELS.cmdWorkspace } },
+  { name: '/queue', get description() { return LABELS.cmdQueue } },
+  { name: '/fork', get description() { return LABELS.cmdFork } },
+  { name: '/fold', get description() { return LABELS.cmdFold } },
+  { name: '/copy', get description() { return LABELS.cmdCopy } },
+  { name: '/export', get description() { return LABELS.cmdExport } },
+  { name: '/trajectory', get description() { return LABELS.cmdTrajectory } },
+  { name: '/mascot', get description() { return LABELS.cmdMascot } },
+  { name: '/help', get description() { return LABELS.cmdHelp } },
+  { name: '/home', get description() { return LABELS.cmdHome } },
+  { name: '/quit', get description() { return LABELS.cmdQuit } },
 ]
 
 export const NO_ARG_COMMANDS = new Set([
@@ -51,46 +147,46 @@ export const NO_ARG_COMMANDS = new Set([
 ])
 
 const WORKSPACE_SUBS = [
-  ['new', '注册工作区 <目录>'],
-  ['rename', '重命名 <序号> <新名>'],
-  ['delete', '取消分组（保留会话）<序号> yes'],
-  ['up', '上移 <序号>'],
-  ['down', '下移 <序号>'],
+  ['new', 'wsNew'],
+  ['rename', 'wsRename'],
+  ['delete', 'wsDelete'],
+  ['up', 'wsUp'],
+  ['down', 'wsDown'],
 ]
 
 const QUEUE_SUBS = [
-  ['rm', '删除 <序号>'],
-  ['steer', '转插话 <序号>'],
-  ['edit', '编辑 <序号> <新内容>'],
+  ['rm', 'qRm'],
+  ['steer', 'qSteer'],
+  ['edit', 'qEdit'],
 ]
 
 const SPLIT_SUBS = [
-  ['files', '分屏打开只读文件浏览 [子路径]'],
-  ['git', '分屏打开只读 Git 面板'],
-  ['new', '新建会话并分屏'],
-  ['vertical', '左右分屏'],
-  ['horizontal', '上下分屏'],
+  ['files', 'splitFiles'],
+  ['git', 'splitGit'],
+  ['new', 'splitNew'],
+  ['vertical', 'splitVertical'],
+  ['horizontal', 'splitHorizontal'],
 ]
 
 const SIDEBAR_SUBS = [
-  ['status', '切到进展/看板娘页'],
-  ['files', '切到只读文件浏览页并聚焦'],
-  ['git', '切到只读 Git 面板页并聚焦'],
-  ['next', '切换到下一页并聚焦'],
-  ['focus', '聚焦侧边栏抽屉'],
-  ['close', '关闭抽屉回到默认侧栏'],
+  ['status', 'sbStatus'],
+  ['files', 'sbFiles'],
+  ['git', 'sbGit'],
+  ['next', 'sbNext'],
+  ['focus', 'sbFocus'],
+  ['close', 'sbClose'],
 ]
 
 const CATEGORY_HINTS = {
-  reasoning: '推理 · hidden / summary / full',
-  toolCall: '工具调用 · hidden / line / full',
-  toolResult: '工具结果 · collapsed / summary / full',
-  error: '错误 · line / full',
-  attachment: '附件 · line / full',
-  subagent: '子代理 · collapsed / inline',
-  system: '后台消息 · hidden / collapsed / full',
-  job: '后台任务 · hidden / line / full',
-  approval: '审批 · hidden / line / full',
+  reasoning: 'catReasoning',
+  toolCall: 'catToolCall',
+  toolResult: 'catToolResult',
+  error: 'catError',
+  attachment: 'catAttachment',
+  subagent: 'catSubagent',
+  system: 'catSystem',
+  job: 'catJob',
+  approval: 'catApproval',
 }
 
 /** Longest common prefix across non-empty strings (case-sensitive). */
@@ -129,15 +225,22 @@ export function completionFor(input, opts = {}) {
       const prefix = parts[1]
       return CATEGORIES
         .filter(category => category.startsWith(prefix))
-        .map(category => ({ text: category, description: CATEGORY_HINTS[category] ?? '', replace: '/details ' + category + ' ' }))
+        .map(category => ({ text: category, description: LABELS[CATEGORY_HINTS[category]] ?? '', replace: '/details ' + category + ' ' }))
     }
     if (parts.length === 3) {
       const levels = Object.hasOwn(LEVELS, parts[1]) ? LEVELS[parts[1]] : []
       return levels
         .filter(level => level.startsWith(parts[2]))
-        .map(level => ({ text: level, description: parts[1] + ' 设为 ' + level, replace: '/details ' + parts[1] + ' ' + level }))
+        .map(level => ({ text: level, description: LABELS.detailsSetTo(parts[1], level), replace: '/details ' + parts[1] + ' ' + level }))
     }
     return []
+  }
+
+  if ((head === '/lang' || head === '/locale') && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    return LOCALE_OPTIONS
+      .filter(opt => opt.id.toLowerCase().startsWith(q) || opt.label.toLowerCase().startsWith(q))
+      .map(opt => ({ text: opt.id, description: opt.desc, replace: head + ' ' + opt.id }))
   }
 
   if (head === '/theme' && parts.length === 2) {
@@ -165,8 +268,8 @@ export function completionFor(input, opts = {}) {
   if (head === '/border' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return [
-      ['on', '开启外边框'],
-      ['off', '关闭外边框'],
+      ['on', LABELS.borderOn],
+      ['off', LABELS.borderOff],
     ]
       .filter(([name]) => name.startsWith(q))
       .map(([name, description]) => ({ text: name, description, replace: '/border ' + name }))
@@ -176,11 +279,11 @@ export function completionFor(input, opts = {}) {
     if (parts.length === 2) {
       const q = parts[1].toLowerCase()
       return [
-        ['C', '上身份 + 下瞬态分流（默认）', '/layout C'],
-        ['B', '双层工作台顶栏', '/layout B'],
-        ['id', '显示会话短 #ID [on|off]', '/layout id '],
-        ['branch', '显示目录与 Git 分支 [on|off]', '/layout branch '],
-        ['spark', '显示盲文速率微图 [on|off]', '/layout spark '],
+        ['C', LABELS.layoutC, '/layout C'],
+        ['B', LABELS.layoutB, '/layout B'],
+        ['id', LABELS.layoutId, '/layout id '],
+        ['branch', LABELS.layoutBranch, '/layout branch '],
+        ['spark', LABELS.layoutSpark, '/layout spark '],
       ]
         .filter(([name]) => name.toLowerCase().startsWith(q))
         .map(([name, description, replace]) => ({ text: name, description, replace }))
@@ -189,8 +292,8 @@ export function completionFor(input, opts = {}) {
       const sub = parts[1].toLowerCase()
       const q = parts[2].toLowerCase()
       return [
-        ['on', '开启'],
-        ['off', '关闭'],
+        ['on', LABELS.optOn],
+        ['off', LABELS.optOff],
       ]
         .filter(([name]) => name.startsWith(q))
         .map(([name, description]) => ({ text: name, description, replace: '/layout ' + sub + ' ' + name }))
@@ -201,9 +304,9 @@ export function completionFor(input, opts = {}) {
   if ((head === '/style' || head === '/events') && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return [
-      ['2', '聚合步骤树（默认 · 折叠分组 + 内联 Diff）', 'tree'],
-      ['1', '统一左轨状态槽（2 列图标 + 连续左轨）', 'rail'],
-      ['3', '语义微胶囊列（THINK/READ/EDIT/JOB/AGENT）', 'pill'],
+      ['2', LABELS.style2, 'tree'],
+      ['1', LABELS.style1, 'rail'],
+      ['3', LABELS.style3, 'pill'],
     ]
       .filter(([name, , alias]) => name.startsWith(q) || alias.startsWith(q))
       .map(([name, description]) => ({ text: name, description, replace: head + ' ' + name }))
@@ -213,9 +316,9 @@ export function completionFor(input, opts = {}) {
     const q = parts[1].toLowerCase()
     return SPLIT_SUBS
       .filter(([name]) => name.startsWith(q))
-      .map(([name, description]) => ({
+      .map(([name, key]) => ({
         text: name,
-        description,
+        description: LABELS[key],
         replace: name === 'files' ? '/split files ' : '/split ' + name,
       }))
   }
@@ -224,9 +327,9 @@ export function completionFor(input, opts = {}) {
     const q = parts[1].toLowerCase()
     return SIDEBAR_SUBS
       .filter(([name]) => name.startsWith(q))
-      .map(([name, description]) => ({
+      .map(([name, key]) => ({
         text: name,
-        description,
+        description: LABELS[key],
         replace: head + ' ' + name,
       }))
   }
@@ -235,9 +338,9 @@ export function completionFor(input, opts = {}) {
     const q = parts[1].toLowerCase()
     const subItems = WORKSPACE_SUBS
       .filter(([name]) => name.startsWith(q))
-      .map(([name, description]) => ({
+      .map(([name, key]) => ({
         text: name,
-        description,
+        description: LABELS[key],
         replace: name === 'up' || name === 'down' ? '/workspace ' + name : '/workspace ' + name + ' ',
       }))
     const wsList = Array.isArray(opts?.workspaces) ? opts.workspaces : []
@@ -256,13 +359,13 @@ export function completionFor(input, opts = {}) {
     const q = parts[1].toLowerCase()
     return QUEUE_SUBS
       .filter(([name]) => name.startsWith(q))
-      .map(([name, description]) => ({ text: name, description, replace: '/queue ' + name + ' ' }))
+      .map(([name, key]) => ({ text: name, description: LABELS[key], replace: '/queue ' + name + ' ' }))
   }
 
   if (head === '/copy' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     return 'code'.startsWith(q)
-      ? [{ text: 'code', description: '复制代码块 [序号]', replace: '/copy code ' }]
+      ? [{ text: 'code', description: LABELS.copyCode, replace: '/copy code ' }]
       : []
   }
 
@@ -270,7 +373,7 @@ export function completionFor(input, opts = {}) {
     const q = parts[1].toLowerCase()
     const out = []
     if ('global'.startsWith(q)) {
-      out.push({ text: 'global', description: '设全局默认 <序号>', replace: '/model global ' })
+      out.push({ text: 'global', description: LABELS.modelGlobal, replace: '/model global ' })
     }
     const choices = Array.isArray(opts?.modelChoices) ? opts.modelChoices : []
     choices.forEach((choice, idx) => {
@@ -296,9 +399,9 @@ export function completionFor(input, opts = {}) {
 
     if (prev === '--format') {
       const formats = [
-        ['md', 'Markdown 文档（默认）'],
-        ['html', '独立 HTML 单文件'],
-        ['json', '结构化 JSON 数据'],
+        ['md', LABELS.fmtMd],
+        ['html', LABELS.fmtHtml],
+        ['json', LABELS.fmtJson],
       ]
       for (const [fmt, description] of formats) {
         if (!last || fmt.startsWith(last)) {
@@ -311,9 +414,9 @@ export function completionFor(input, opts = {}) {
     const hasTarget = parts.slice(1, -1).some((tok, idx) => !tok.startsWith('--') && parts[idx]?.toLowerCase() !== '--format')
     if (!hasTarget) {
       const fileSuggestions = [
-        ['dsh-session-' + shortId + '.md', '导出 Markdown 到当前目录'],
-        ['dsh-session-' + shortId + '.html', '导出 HTML 到当前目录'],
-        ['dsh-session-' + shortId + '.json', '导出 JSON 到当前目录'],
+        ['dsh-session-' + shortId + '.md', LABELS.exportMd],
+        ['dsh-session-' + shortId + '.html', LABELS.exportHtml],
+        ['dsh-session-' + shortId + '.json', LABELS.exportJson],
       ]
       for (const [name, description] of fileSuggestions) {
         if (!last || name.startsWith(last)) {
@@ -324,14 +427,14 @@ export function completionFor(input, opts = {}) {
     if (!parts.includes('--format') && !parts.some(p => p.startsWith('--format=')) && '--format'.startsWith(last)) {
       candidates.push({
         text: '--format',
-        description: '指定导出格式 (md|html|json)',
+        description: LABELS.exportFormatFlag,
         replace: basePrefix + ' --format ',
       })
     }
     if (!parts.includes('--tools') && '--tools'.startsWith(last)) {
       candidates.push({
         text: '--tools',
-        description: '包含工具调用',
+        description: LABELS.exportToolsFlag,
         replace: basePrefix + ' --tools',
       })
     }
@@ -341,13 +444,13 @@ export function completionFor(input, opts = {}) {
   if (head === '/mascot' && parts.length === 2) {
     const q = parts[1].toLowerCase()
     const subs = [
-      ['auto', '按运行状态与时段自动联动'],
-      ['idle', '日常待机（默认）'],
-      ['slacking', '摸鱼打盹 · Zzz'],
-      ['working', '认真干活 · 星星能量'],
-      ['duo', '鲸鱼娘 \u2665\uFE0E 哈基米贴贴互动'],
-      ['list', '打开姿态选择列表'],
-      ['preview', '弹窗预览当前/指定姿态'],
+      ['auto', LABELS.mascotAuto],
+      ['idle', LABELS.mascotIdle],
+      ['slacking', LABELS.mascotSlacking],
+      ['working', LABELS.mascotWorking],
+      ['duo', LABELS.mascotDuo],
+      ['list', LABELS.mascotList],
+      ['preview', LABELS.mascotPreview],
     ]
     return subs
       .filter(([name]) => name.startsWith(q))
@@ -361,8 +464,8 @@ export function completionFor(input, opts = {}) {
   if (head === '/find' && parts.length === 2 && parts[1].startsWith('-')) {
     const q = parts[1].toLowerCase()
     return [
-      ['--next', '跳到下一处搜索命中'],
-      ['--prev', '跳到上一处搜索命中'],
+      ['--next', LABELS.findNext],
+      ['--prev', LABELS.findPrev],
     ]
       .filter(([flag]) => flag.startsWith(q))
       .map(([flag, description]) => ({ text: flag, description, replace: '/find ' + flag }))

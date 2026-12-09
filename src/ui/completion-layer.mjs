@@ -2,6 +2,14 @@
 import { normalizeKey } from './keymap.mjs'
 import { applyCompletion, longestCommonPrefix } from './commands.mjs'
 import { visibleWidth, clipTo, clipFlat, padTo } from './width.mjs'
+import { defineLabels } from '../i18n.mjs'
+
+const LABELS = defineLabels('completionLayer', {
+  atTitle: ' @引用 ',
+  compTitle: ' 补全 ',
+  atHint: ' Tab/Enter 展开或插入 · Esc 关 ',
+  compHint: ' Tab/Enter ',
+})
 
 /** Compact completion menu (top thin divider + selection highlight, no rounded box). */
 export function completionLines(ui, colorOrOpts = {}) {
@@ -19,9 +27,9 @@ export function completionLines(ui, colorOrOpts = {}) {
 
   const out = []
   const isAtList = list.some(item => item?.source === 'at')
-  const label = (isAtList ? ' @引用 ' : ' 补全 ') + (start + 1) + '-' + (start + slice.length) + '/' + total + ' '
+  const label = (isAtList ? LABELS.atTitle : LABELS.compTitle) + (start + 1) + '-' + (start + slice.length) + '/' + total + ' '
   const hint = width >= 40
-    ? (isAtList ? ' Tab/Enter 展开或插入 · Esc 关 ' : ' Tab/Enter ')
+    ? (isAtList ? LABELS.atHint : LABELS.compHint)
     : ''
   const leftDiv = '\u2500\u2500' + label
   const rightDiv = hint ? hint + '\u2500\u2500' : ''

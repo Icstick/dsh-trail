@@ -2,6 +2,26 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { defineLabels } from '../../i18n.mjs'
+
+const LABELS = defineLabels('doctorTools', {
+  sshBadHost: (name, ssh) => `Host "${name}" 的 ssh 参数无效：${ssh}`,
+  sshBadLocalPort: name => `Host "${name}" 的 ssh_local_port 必须是 1..65535 整数`,
+  sshBadRemotePort: name => `Host "${name}" 的 ssh_remote_port 必须是 1..65535 整数`,
+  sshParamHint: '禁止以 "-" 开头或包含空白/控制字符的 ssh 主机名；端口须为 1..65535。',
+  sshAvailable: 'ssh 可用',
+  sshExecFailed: msg => `配置了 ssh 隧道但无法执行 ssh -V：${msg}`,
+  installSshHint: '请安装 OpenSSH 客户端并确保 ssh 在 PATH 中。',
+  sshSkipped: '未配置 ssh 隧道，已跳过',
+  dshFound: p => `已定位：${p}`,
+  dshMissing: cmd => `PATH 中未找到 "${cmd}"（仅影响 --boot）`,
+  dshMissingHint: '不影响直连；用 --boot 需将 dsh 加入 PATH 或设 DSH_TRAIL_DSH',
+  probeOkWin: 'netstat, tasklist 可用',
+  probeOkMac: 'lsof, ps 可用',
+  probeOkLinux: 'ss, /proc 可用',
+  probeMissing: list => `缺少探测命令：${list}`,
+  probeHint: '仅影响 --probe',
+})
 
 export function defaultWhich(cmd, env, platform, fsImpl) {
   if (!cmd || typeof cmd !== 'string') return null
@@ -94,64 +114,64 @@ export function checkToolsDomain({
   let sshParamInvalid = null
   for (const h of sshHosts) {
     if (h.ssh !== undefined && !isValidSshHost(h.ssh)) {
-      sshParamInvalid = `Host "${h.name ?? 'default'}" 的 ssh 参数无效：${String(h.ssh)}`
+      sshParamInvalid = LABELS.sshBadHost(h.name ?? 'default', String(h.ssh))
       break
     }
     if (h.ssh_local_port !== undefined && !isValidPort(h.ssh_local_port)) {
-      sshParamInvalid = `Host "${h.name ?? 'default'}" 的 ssh_local_port 必须是 1..65535 整数`
+      sshParamInvalid = LABELS.sshBadLocalPort(h.name ?? 'default')
       break
     }
     if (h.ssh_remote_port !== undefined && !isValidPort(h.ssh_remote_port)) {
-      sshParamInvalid = `Host "${h.name ?? 'default'}" 的 ssh_remote_port 必须是 1..65535 整数`
+      sshParamInvalid = LABELS.sshBadRemotePort(h.name ?? 'default')
       break
     }
   }
   if (sshParamInvalid) {
-    addCheck('tools', 'tools.ssh', 'fail', sshParamInvalid, '禁止以 "-" 开头或包含空白/控制字符的 ssh 主机名；端口须为 1..65535。')
+    addCheck('tools', 'tools.ssh', 'fail', sshParamInvalid, LABELS.sshParamHint)
   } else if (sshHosts.some(h => h.ssh)) {
     try {
       const sshVer = runSshVersion(run, env)
-      addCheck('tools', 'tools.ssh', 'ok', sshVer || 'ssh 可用')
+      addCheck('tools', 'tools.ssh', 'ok', sshVer || LABELS.sshAvailable)
     } catch (error) {
       addCheck(
         'tools',
         'tools.ssh',
         'fail',
-        `配置了 ssh 隧道但无法执行 ssh -V：${error?.message ?? error}`,
-        '请安装 OpenSSH 客户端并确保 ssh 在 PATH 中。',
+        LABELS.sshExecFailed(error?.message ?? error),
+        LABELS.installSshHint,
       )
     }
   } else {
-    addCheck('tools', 'tools.ssh', 'ok', '未配置 ssh 隧道，已跳过')
+    addCheck('tools', 'tools.ssh', 'ok', LABELS.sshSkipped)
   }
 
   const dshCmd = env.DSH_TRAIL_DSH ?? 'dsh'
   const dshResolved = whichImpl(dshCmd)
   if (dshResolved) {
-    addCheck('tools', 'tools.dsh', 'ok', `已定位：${dshResolved}`)
+    addCheck('tools', 'tools.dsh', 'ok', LABELS.dshFound(dshResolved))
   } else {
     addCheck(
       'tools',
       'tools.dsh',
       'warn',
-      `PATH 中未找到 "${dshCmd}"（仅影响 --boot）`,
-      '不影响直连；用 --boot 需将 dsh 加入 PATH 或设 DSH_TRAIL_DSH',
+      LABELS.dshMissing(dshCmd),
+      LABELS.dshMissingHint,
     )
   }
 
   if (platform === 'win32') {
     const missing = ['netstat', 'tasklist'].filter(cmd => !whichImpl(cmd))
-    if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', 'netstat, tasklist 可用')
-    else addCheck('tools', 'tools.probe', 'warn', `缺少探测命令：${missing.join(', ')}`, '仅影响 --probe')
+    if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', LABELS.probeOkWin)
+    else addCheck('tools', 'tools.probe', 'warn', LABELS.probeMissing(missing.join(', ')), LABELS.probeHint)
   } else if (platform === 'darwin') {
     const missing = ['lsof', 'ps'].filter(cmd => !whichImpl(cmd))
-    if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', 'lsof, ps 可用')
-    else addCheck('tools', 'tools.probe', 'warn', `缺少探测命令：${missing.join(', ')}`, '仅影响 --probe')
+    if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', LABELS.probeOkMac)
+    else addCheck('tools', 'tools.probe', 'warn', LABELS.probeMissing(missing.join(', ')), LABELS.probeHint)
   } else {
     const missing = []
     if (!whichImpl('ss')) missing.push('ss')
     if (!fsImpl.existsSync('/proc')) missing.push('/proc')
-    if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', 'ss, /proc 可用')
-    else addCheck('tools', 'tools.probe', 'warn', `缺少探测命令：${missing.join(', ')}`, '仅影响 --probe')
+    if (missing.length === 0) addCheck('tools', 'tools.probe', 'ok', LABELS.probeOkLinux)
+    else addCheck('tools', 'tools.probe', 'warn', LABELS.probeMissing(missing.join(', ')), LABELS.probeHint)
   }
 }

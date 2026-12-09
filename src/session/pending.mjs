@@ -3,8 +3,9 @@
 import { S } from '../render/symbols.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clip } from '../render/text-utils.mjs'
+import { defineLabels } from '../i18n.mjs'
 // Card wording for pending approvals and questions.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('pending', {
   needsApproval: ' 需要授权',
   allowHint: '  y 允许一次 · n 拒绝 · Esc 交给别的客户端',
   chooseHint: '  数字选择 · Enter 提交 · Esc 交给别的客户端',

@@ -35,9 +35,10 @@ import { cacheDigest, digestLine } from './daemon/digest.mjs'
 import { cachePath } from './cache.mjs'
 import { stripTerminalControls } from './render/sanitize.mjs'
 import { getBuildInfo, getBundledConfigExample, getVersion, runtimeMode } from './runtime.mjs'
+import { defineLabels, resolveLocale, setLocale } from './i18n.mjs'
 
 // Wording the entry path prints: startup, arguments, and connection.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('main', {
   configUnreadable: file => '配置文件读不出来：' + file,
   configFixHint: '修复配置或通过 DSH_TRAIL_CONFIG 指定其他文件（dsh-trail where 可查当前路径）。',
   initRefused: file => 'config exists: ' + file + ' (use --force to overwrite)',
@@ -210,6 +211,7 @@ async function main() {
   } catch (error) {
     configError = String(error?.message ?? error)
   }
+  setLocale(resolveLocale({ config, env: process.env }))
 
   let previewBase = BASE_FROM_ENV ?? config.base
   try {

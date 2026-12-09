@@ -7,9 +7,10 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { scanCacheSync } from '../daemon/cache.mjs'
 import { clipFlat, padTo } from '../ui/width.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Wording for the cache report printed by `dsh-trail cache`.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('cacheCli', {
   noCacheDir: '还没有缓存目录：',
   noMatchPrefix: '没有匹配 ',
   noMatchSuffix: ' 的缓存。',
@@ -88,7 +89,7 @@ export function cacheLines({ root, only = null, now = Date.now() }) {
     const bits = [mb(entry.bytes), entry.frames + LABELS.framesSuffix]
     if (entry.bad > 0) bits.push(entry.bad + LABELS.unreadableRows)
     const age = shortAge(now - entry.age)
-    bits.push(age === '刚刚' ? LABELS.justWritten : age + LABELS.ageSuffix)
+    bits.push(age === '刚刚' || age === 'just now' ? LABELS.justWritten : age + LABELS.ageSuffix)
     if (entry.lastType) bits.push(LABELS.lastFramePrefix + clipFlat(entry.lastType, 32))
     return '  ' + idCol + bits.join(' · ')
   })

@@ -6,9 +6,10 @@ import { openList, closeList } from './list-layer.mjs'
 import { clipFlat } from './width.mjs'
 import { buildSessionIndex } from '../session/session-index.mjs'
 import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Notes, titles, hints and usage for the /workspace panel and its verbs.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('cmdWorkspace', {
   switched: (title, path) => '已切到 ' + title + ' · ' + path,
   missingSessionId: 'Host 没有返回会话 id',
   createdIn: title => '在 ' + title + ' 里新建了会话',

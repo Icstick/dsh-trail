@@ -16,6 +16,7 @@ import { createDetails } from './detail.mjs'
 import { paletteOf } from './palette.mjs'
 import { MASCOT_MODES } from './ascii-art.mjs'
 import { detectTerminalBackground } from './terminal-query.mjs'
+import { getLocale, setLocale as setI18nLocale, parseLocale, normalizeLocale } from '../i18n.mjs'
 
 const BOOLEAN_KEYS = new Set([
   'syntaxHighlight',
@@ -44,9 +45,10 @@ const VISUAL_REBUILD_KEYS = new Set([
   'syntaxHighlight',
   'codeBlockPrefix',
   'sidepanelWorkState',
+  'locale',
 ])
 
-const FULL_INVALIDATE_KEYS = new Set(['theme', 'artPack', 'contrast', 'colorMode'])
+const FULL_INVALIDATE_KEYS = new Set(['theme', 'artPack', 'contrast', 'colorMode', 'locale'])
 
 function setSafeConfigField(target, key, value) {
   if (!target || typeof target !== 'object' || Object.isFrozen(target)) return
@@ -144,6 +146,16 @@ export function createAppearanceStore({
       : 'tmux',
     colorMode: String(ov.colorMode ?? colorMode ?? safeConfig?.colorMode ?? fb.colorMode ?? DEFAULT_CONFIG.colorMode),
     mascotMode: normalizeMascotMode(ov.mascotMode ?? safeConfig?.mascotMode ?? fb.mascotMode ?? 'idle'),
+    locale: (() => {
+      const envLoc = parseLocale(currentEnv?.DSH_TRAIL_LOCALE ?? currentEnv?.DSH_TRAIL_LANG)
+      const explicit = ov.locale ?? envLoc ?? safeConfig?.locale ?? fb.locale
+      if (explicit !== undefined) {
+        const next = normalizeLocale(explicit)
+        setI18nLocale(next)
+        return next
+      }
+      return getLocale()
+    })(),
   }
 
   // Mirror any explicitly supplied top-level processStyle override onto mutable config,
@@ -236,6 +248,12 @@ export function createAppearanceStore({
     return commitField('splitKeys', val)
   }
 
+  const setLocale = nextLocale => {
+    const normalized = normalizeLocale(nextLocale)
+    setI18nLocale(normalized)
+    return commitField('locale', normalized)
+  }
+
   const setDetail = (category, level) => {
     const failure = details.set(category, level)
     if (failure) return failure
@@ -261,6 +279,7 @@ export function createAppearanceStore({
     if (key === 'colorMode') return setColorMode(value)
     if (key === 'orientation') return setOrientation(value)
     if (key === 'splitKeys') return setSplitKeys(value)
+    if (key === 'locale') return setLocale(value)
     if (BOOLEAN_KEYS.has(key)) return setBoolField(key, value)
     throw new Error('Unknown appearance key: ' + String(key))
   }
@@ -269,6 +288,7 @@ export function createAppearanceStore({
     if (key === 'orientation') return setOrientation(state.orientation === 'horizontal' ? 'vertical' : 'horizontal')
     if (key === 'splitKeys') return setSplitKeys(state.splitKeys === 'alt' ? 'tmux' : 'alt')
     if (key === 'contrast') return cycleContrast()
+    if (key === 'locale') return setLocale(state.locale === 'en' ? 'zh-CN' : 'en')
     if (BOOLEAN_KEYS.has(key)) return setBoolField(key, !state[key])
     throw new Error('Cannot toggle appearance key: ' + String(key))
   }
@@ -346,6 +366,7 @@ export function createAppearanceStore({
     get splitKeys() { return state.splitKeys },
     get colorMode() { return state.colorMode },
     get mascotMode() { return state.mascotMode },
+    get locale() { return state.locale },
     get details() { return details },
     get canSave() { return typeof saveConfig === 'function' || typeof configPath === 'string' },
     get(key) {
@@ -375,6 +396,7 @@ export function createAppearanceStore({
     setColorMode,
     setOrientation,
     setSplitKeys,
+    setLocale,
     setDetail,
     bindTerminal,
     resolveAutoTheme,

@@ -17,15 +17,32 @@ import { createInputProcessor, createLineEditor, windowSlice } from './home-inpu
 import { buildMenuPage } from './home-pages.mjs'
 import { renderHomeFrame } from './home-render.mjs'
 import { createHomeActions } from './home-actions.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Composer prompts and the disconnected notice.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('home', {
   sourceDefault: '默认',
   newConversation: '新建对话',
   newInWorkspace: title => '在工作区「' + title + '」新建对话',
   firstPromptHint: '输入首句按 Enter 创建会话',
   composerHint: ' · @ 引用文件 · 空回车建空白会话 · Esc 返回',
   notConnected: '未连接 Host（按 r 扫描端口）',
+  crumbRoot: '主菜单',
+  crumbSessions: '会话',
+  crumbNewWorkspace: '选择工作区',
+  crumbSplitFirst: '分屏',
+  crumbSplitSecond: '第 2 格',
+  crumbHost: '连接与 Host',
+  crumbHostSelect: '切换节点',
+  crumbHostBoot: '启动本地 Host',
+  crumbServe: '后台缓存',
+  crumbPrefs: '偏好设置',
+  crumbTheme: '主题',
+  crumbArtPack: '视觉风格',
+  crumbLayout: '顶栏布局',
+  crumbProcessStyle: '过程风格',
+  crumbSystemDetail: '后台消息',
+  crumbLocale: '界面语言',
 })
 
 export const home = async ({
@@ -146,21 +163,22 @@ export const home = async ({
 
   const breadcrumbFor = page => {
     const labelMap = {
-      root: '主菜单',
-      sessions: '会话',
-      'new-workspace': '选择工作区',
-      'split-first': '分屏',
-      'split-second': '第 2 格',
-      host: '连接与 Host',
-      'host-select': '切换节点',
-      'host-boot': '启动本地 Host',
-      serve: '后台缓存',
-      prefs: '偏好设置',
-      'prefs-theme': '主题',
-      'prefs-art-pack': '视觉风格',
-      'prefs-layout': '顶栏布局',
-      'prefs-process-style': '过程风格',
-      'prefs-system-detail': '后台消息',
+      root: LABELS.crumbRoot,
+      sessions: LABELS.crumbSessions,
+      'new-workspace': LABELS.crumbNewWorkspace,
+      'split-first': LABELS.crumbSplitFirst,
+      'split-second': LABELS.crumbSplitSecond,
+      host: LABELS.crumbHost,
+      'host-select': LABELS.crumbHostSelect,
+      'host-boot': LABELS.crumbHostBoot,
+      serve: LABELS.crumbServe,
+      prefs: LABELS.crumbPrefs,
+      'prefs-theme': LABELS.crumbTheme,
+      'prefs-art-pack': LABELS.crumbArtPack,
+      'prefs-layout': LABELS.crumbLayout,
+      'prefs-process-style': LABELS.crumbProcessStyle,
+      'prefs-system-detail': LABELS.crumbSystemDetail,
+      'prefs-locale': LABELS.crumbLocale,
     }
     const trail = stack.map(id => labelMap[id] ?? page?.title ?? id)
     if (mode === 'input' && inputSpec?.crumb) trail.push(inputSpec.crumb)

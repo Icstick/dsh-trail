@@ -7,10 +7,12 @@ import { clipFlat, clipTo, padTo, visibleWidth, wrap } from './width.mjs'
 import { extractEditDiffSummary, renderInlineEditDiff } from './diff.mjs'
 import { detectPaletteCapability as capabilityOf, extractExtColor } from './ansi.mjs'
 import { isFiniteNumber, safeElapsedMs } from './session-metrics.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Wording for the tool result overflow notice.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('renderTools', {
   hiddenLines: n => '\u2026 ' + n + ' 行未显示',
+  linesSuffix: ' lines',
 })
 
 export { isFiniteNumber, safeElapsedMs, capabilityOf }
@@ -338,7 +340,7 @@ export function renderToolCallEvent(event, rc, meta = null) {
     let bodyPrefix
     if (style === 1) {
       const rightParts = []
-      if (hasResult && resLineCount > 0) rightParts.push(resLineCount + ' lines')
+      if (hasResult && resLineCount > 0) rightParts.push(resLineCount + LABELS.linesSuffix)
       if (dur) rightParts.push(dur)
       const label = styleStr(pal, 'tool', rawName)
         + (target ? ' ' + mutedStyle(pal, target) : '')
@@ -407,7 +409,7 @@ export function renderToolResultEvent(event, { push, pal, cap, style, safeWidth,
     const rail = styleStr(pal, 'border', RAIL) || RAIL
     const icon = isErr ? S.error : CHECK
     const iconCol = isErr ? 'error' : 'success'
-    const metric = all.length + ' lines' + (dur ? ' \u00b7 ' + dur : '')
+    const metric = all.length + LABELS.linesSuffix + (dur ? ' \u00b7 ' + dur : '')
     if (summaryOnly) {
       renderStyle1Row(push, pal, safeWidth, icon, iconCol, firstLine(text), resCol, metric)
     } else {

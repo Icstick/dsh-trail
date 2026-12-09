@@ -1,6 +1,7 @@
 // Unit cache management and signature/hit helpers for view.mjs.
 import { CATEGORIES } from './detail.mjs'
 import { isFiniteNumber, resolveContextPressure, resolveTimingStats } from './session-metrics.mjs'
+import { getLocale } from '../i18n.mjs'
 
 export { resolveContextPressure, resolveTimingStats }
 
@@ -66,6 +67,7 @@ export function buildDetailsSig({ level, syntaxHighlight, codeBlockPrefix, codeB
     + '|cbp=' + (codeBlockPrefix !== false)
     + '|cbn=' + Boolean(codeBlockNumbers)
     + '|osc8=' + (osc8 !== false)
+    + '|lang=' + getLocale()
 }
 
 /** Build a stable cache key signature for the active palette. */

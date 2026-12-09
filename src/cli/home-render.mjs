@@ -6,9 +6,10 @@ import { renderHomeBanner } from '../ui/ascii-art.mjs'
 import { artPackOf } from '../ui/art-pack.mjs'
 import { renderCard } from '../ui/card.mjs'
 import { clampViewport } from '../ui/raw-screen.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Status capsule, prompt and viewer wording drawn by the Home frame.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('homeRender', {
   // status capsule
   connected: '已连接',
   unauthenticated: '未鉴权',

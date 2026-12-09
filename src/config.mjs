@@ -7,6 +7,13 @@ import { PRESETS, SEMANTIC_ROLES, normalizeCapability, CONTRAST_LEVELS, normaliz
 import { ART_PACKS, ART_PACK_OPTIONS, isValidArtPack, normalizeArtPack } from './ui/art-pack.mjs'
 import { CATEGORIES, LEVELS } from './ui/detail.mjs'
 import { parseKey } from './ui/keymap.mjs'
+import {
+  DEFAULT_LOCALE,
+  SUPPORTED_LOCALES,
+  parseLocale,
+  normalizeLocale,
+  defineLabels,
+} from './i18n.mjs'
 
 import { configDir, configFile, cacheDir } from './paths.mjs'
 
@@ -67,6 +74,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   bellOnPending: true,
   bellOnTurnEnd: false,
   mcpPermission: 'read-only',
+  locale: DEFAULT_LOCALE,
   details: Object.freeze({}),
   keybindings: Object.freeze({}),
 })
@@ -74,7 +82,7 @@ export const DEFAULT_CONFIG = Object.freeze({
 const DEFAULTS = DEFAULT_CONFIG
 
 // Display labels and descriptions for config options shared by Home Menu, slash commands, and completions.
-const OPTION_LABELS = Object.freeze({
+const OPTION_LABELS = defineLabels('configOptions', {
   themeMidnightDesc: '深蓝（默认）',
   themeNordDesc: '低对比冷灰',
   themeMochaDesc: '暖调深色',
@@ -120,51 +128,58 @@ const OPTION_LABELS = Object.freeze({
   boolBellPendingDesc: '收到审批或提问时响铃',
   boolBellTurnEndLabel: '回合结束响铃',
   boolBellTurnEndDesc: '回复完成时响铃',
+  localeZhDesc: '简体中文（默认）',
+  localeEnDesc: 'English',
 })
 
 export const THEME_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'midnight', label: 'midnight', desc: OPTION_LABELS.themeMidnightDesc }),
-  Object.freeze({ id: 'nord-mist', label: 'nord-mist', desc: OPTION_LABELS.themeNordDesc }),
-  Object.freeze({ id: 'catppuccin-mocha', label: 'catppuccin-mocha', desc: OPTION_LABELS.themeMochaDesc }),
-  Object.freeze({ id: 'paper-light', label: 'paper-light', desc: OPTION_LABELS.themePaperDesc }),
-  Object.freeze({ id: 'violet-frost', label: 'violet-frost', desc: OPTION_LABELS.themeVioletDesc }),
-  Object.freeze({ id: 'mono', label: 'mono', desc: OPTION_LABELS.themeMonoDesc }),
+  Object.freeze({ id: 'midnight', label: 'midnight', get desc() { return OPTION_LABELS.themeMidnightDesc } }),
+  Object.freeze({ id: 'nord-mist', label: 'nord-mist', get desc() { return OPTION_LABELS.themeNordDesc } }),
+  Object.freeze({ id: 'catppuccin-mocha', label: 'catppuccin-mocha', get desc() { return OPTION_LABELS.themeMochaDesc } }),
+  Object.freeze({ id: 'paper-light', label: 'paper-light', get desc() { return OPTION_LABELS.themePaperDesc } }),
+  Object.freeze({ id: 'violet-frost', label: 'violet-frost', get desc() { return OPTION_LABELS.themeVioletDesc } }),
+  Object.freeze({ id: 'mono', label: 'mono', get desc() { return OPTION_LABELS.themeMonoDesc } }),
 ])
 
 export const SYSTEM_DETAIL_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'collapsed', label: 'collapsed', desc: OPTION_LABELS.sysCollapsedDesc }),
-  Object.freeze({ id: 'hidden', label: 'hidden', desc: OPTION_LABELS.sysHiddenDesc }),
-  Object.freeze({ id: 'full', label: 'full', desc: OPTION_LABELS.sysFullDesc }),
+  Object.freeze({ id: 'collapsed', label: 'collapsed', get desc() { return OPTION_LABELS.sysCollapsedDesc } }),
+  Object.freeze({ id: 'hidden', label: 'hidden', get desc() { return OPTION_LABELS.sysHiddenDesc } }),
+  Object.freeze({ id: 'full', label: 'full', get desc() { return OPTION_LABELS.sysFullDesc } }),
 ])
 
 export const STATUS_BAR_LAYOUT_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'C', label: OPTION_LABELS.layoutCLabel, desc: OPTION_LABELS.layoutCDesc }),
-  Object.freeze({ id: 'B', label: OPTION_LABELS.layoutBLabel, desc: OPTION_LABELS.layoutBDesc }),
+  Object.freeze({ id: 'C', get label() { return OPTION_LABELS.layoutCLabel }, get desc() { return OPTION_LABELS.layoutCDesc } }),
+  Object.freeze({ id: 'B', get label() { return OPTION_LABELS.layoutBLabel }, get desc() { return OPTION_LABELS.layoutBDesc } }),
 ])
 
 export const PROCESS_STYLE_OPTIONS = Object.freeze([
-  Object.freeze({ id: 1, label: OPTION_LABELS.style1Label, desc: OPTION_LABELS.style1Desc }),
-  Object.freeze({ id: 2, label: OPTION_LABELS.style2Label, desc: OPTION_LABELS.style2Desc }),
-  Object.freeze({ id: 3, label: OPTION_LABELS.style3Label, desc: OPTION_LABELS.style3Desc }),
+  Object.freeze({ id: 1, get label() { return OPTION_LABELS.style1Label }, get desc() { return OPTION_LABELS.style1Desc } }),
+  Object.freeze({ id: 2, get label() { return OPTION_LABELS.style2Label }, get desc() { return OPTION_LABELS.style2Desc } }),
+  Object.freeze({ id: 3, get label() { return OPTION_LABELS.style3Label }, get desc() { return OPTION_LABELS.style3Desc } }),
 ])
 
 export const CONTRAST_OPTIONS = Object.freeze([
-  Object.freeze({ id: 0.9, label: OPTION_LABELS.contrastSoftLabel, desc: OPTION_LABELS.contrastSoftDesc }),
-  Object.freeze({ id: 1.0, label: OPTION_LABELS.contrastStdLabel, desc: OPTION_LABELS.contrastStdDesc }),
-  Object.freeze({ id: 1.15, label: OPTION_LABELS.contrastHighLabel, desc: OPTION_LABELS.contrastHighDesc }),
+  Object.freeze({ id: 0.9, get label() { return OPTION_LABELS.contrastSoftLabel }, get desc() { return OPTION_LABELS.contrastSoftDesc } }),
+  Object.freeze({ id: 1.0, get label() { return OPTION_LABELS.contrastStdLabel }, get desc() { return OPTION_LABELS.contrastStdDesc } }),
+  Object.freeze({ id: 1.15, get label() { return OPTION_LABELS.contrastHighLabel }, get desc() { return OPTION_LABELS.contrastHighDesc } }),
+])
+
+export const LOCALE_OPTIONS = Object.freeze([
+  Object.freeze({ id: 'zh-CN', label: 'zh-CN', get desc() { return OPTION_LABELS.localeZhDesc } }),
+  Object.freeze({ id: 'en', label: 'en', get desc() { return OPTION_LABELS.localeEnDesc } }),
 ])
 
 export const BOOLEAN_PREF_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'pref-syntax', key: 'syntaxHighlight', label: OPTION_LABELS.boolSyntaxLabel, defaultValue: DEFAULT_CONFIG.syntaxHighlight, desc: OPTION_LABELS.boolSyntaxDesc }),
-  Object.freeze({ id: 'pref-code-prefix', key: 'codeBlockPrefix', label: OPTION_LABELS.boolCodePrefixLabel, defaultValue: DEFAULT_CONFIG.codeBlockPrefix, desc: OPTION_LABELS.boolCodePrefixDesc }),
-  Object.freeze({ id: 'pref-sidepanel-work', key: 'sidepanelWorkState', label: OPTION_LABELS.boolSidepanelLabel, defaultValue: DEFAULT_CONFIG.sidepanelWorkState, desc: OPTION_LABELS.boolSidepanelDesc }),
-  Object.freeze({ id: 'pref-outer-border', key: 'outerBorder', label: OPTION_LABELS.boolOuterBorderLabel, defaultValue: DEFAULT_CONFIG.outerBorder, desc: OPTION_LABELS.boolOuterBorderDesc }),
-  Object.freeze({ id: 'pref-show-session-id', key: 'showSessionId', label: OPTION_LABELS.boolSessionIdLabel, defaultValue: DEFAULT_CONFIG.showSessionId, desc: OPTION_LABELS.boolSessionIdDesc }),
-  Object.freeze({ id: 'pref-show-branch', key: 'showBranch', label: OPTION_LABELS.boolBranchLabel, defaultValue: DEFAULT_CONFIG.showBranch, desc: OPTION_LABELS.boolBranchDesc }),
-  Object.freeze({ id: 'pref-show-sparkline', key: 'showSparkline', label: OPTION_LABELS.boolSparklineLabel, defaultValue: DEFAULT_CONFIG.showSparkline, desc: OPTION_LABELS.boolSparklineDesc }),
-  Object.freeze({ id: 'pref-ascii-art', key: 'asciiArt', label: OPTION_LABELS.boolAsciiArtLabel, defaultValue: DEFAULT_CONFIG.asciiArt, desc: OPTION_LABELS.boolAsciiArtDesc }),
-  Object.freeze({ id: 'pref-bell-pending', key: 'bellOnPending', label: OPTION_LABELS.boolBellPendingLabel, defaultValue: DEFAULT_CONFIG.bellOnPending, desc: OPTION_LABELS.boolBellPendingDesc }),
-  Object.freeze({ id: 'pref-bell-turn-end', key: 'bellOnTurnEnd', label: OPTION_LABELS.boolBellTurnEndLabel, defaultValue: DEFAULT_CONFIG.bellOnTurnEnd, desc: OPTION_LABELS.boolBellTurnEndDesc }),
+  Object.freeze({ id: 'pref-syntax', key: 'syntaxHighlight', get label() { return OPTION_LABELS.boolSyntaxLabel }, defaultValue: DEFAULT_CONFIG.syntaxHighlight, get desc() { return OPTION_LABELS.boolSyntaxDesc } }),
+  Object.freeze({ id: 'pref-code-prefix', key: 'codeBlockPrefix', get label() { return OPTION_LABELS.boolCodePrefixLabel }, defaultValue: DEFAULT_CONFIG.codeBlockPrefix, get desc() { return OPTION_LABELS.boolCodePrefixDesc } }),
+  Object.freeze({ id: 'pref-sidepanel-work', key: 'sidepanelWorkState', get label() { return OPTION_LABELS.boolSidepanelLabel }, defaultValue: DEFAULT_CONFIG.sidepanelWorkState, get desc() { return OPTION_LABELS.boolSidepanelDesc } }),
+  Object.freeze({ id: 'pref-outer-border', key: 'outerBorder', get label() { return OPTION_LABELS.boolOuterBorderLabel }, defaultValue: DEFAULT_CONFIG.outerBorder, get desc() { return OPTION_LABELS.boolOuterBorderDesc } }),
+  Object.freeze({ id: 'pref-show-session-id', key: 'showSessionId', get label() { return OPTION_LABELS.boolSessionIdLabel }, defaultValue: DEFAULT_CONFIG.showSessionId, get desc() { return OPTION_LABELS.boolSessionIdDesc } }),
+  Object.freeze({ id: 'pref-show-branch', key: 'showBranch', get label() { return OPTION_LABELS.boolBranchLabel }, defaultValue: DEFAULT_CONFIG.showBranch, get desc() { return OPTION_LABELS.boolBranchDesc } }),
+  Object.freeze({ id: 'pref-show-sparkline', key: 'showSparkline', get label() { return OPTION_LABELS.boolSparklineLabel }, defaultValue: DEFAULT_CONFIG.showSparkline, get desc() { return OPTION_LABELS.boolSparklineDesc } }),
+  Object.freeze({ id: 'pref-ascii-art', key: 'asciiArt', get label() { return OPTION_LABELS.boolAsciiArtLabel }, defaultValue: DEFAULT_CONFIG.asciiArt, get desc() { return OPTION_LABELS.boolAsciiArtDesc } }),
+  Object.freeze({ id: 'pref-bell-pending', key: 'bellOnPending', get label() { return OPTION_LABELS.boolBellPendingLabel }, defaultValue: DEFAULT_CONFIG.bellOnPending, get desc() { return OPTION_LABELS.boolBellPendingDesc } }),
+  Object.freeze({ id: 'pref-bell-turn-end', key: 'bellOnTurnEnd', get label() { return OPTION_LABELS.boolBellTurnEndLabel }, defaultValue: DEFAULT_CONFIG.bellOnTurnEnd, get desc() { return OPTION_LABELS.boolBellTurnEndDesc } }),
 ])
 
 export const CONFIG_OPTION_META = Object.freeze({
@@ -187,6 +202,7 @@ export const CONFIG_OPTION_META = Object.freeze({
   bellOnPending: Object.freeze({ key: 'bellOnPending', type: 'boolean', defaultValue: DEFAULT_CONFIG.bellOnPending }),
   bellOnTurnEnd: Object.freeze({ key: 'bellOnTurnEnd', type: 'boolean', defaultValue: DEFAULT_CONFIG.bellOnTurnEnd }),
   mcpPermission: Object.freeze({ key: 'mcpPermission', type: 'enum', defaultValue: DEFAULT_CONFIG.mcpPermission, values: MCP_PERMISSIONS }),
+  locale: Object.freeze({ key: 'locale', type: 'enum', defaultValue: DEFAULT_CONFIG.locale, options: LOCALE_OPTIONS, normalize: normalizeLocale }),
   details: Object.freeze({ key: 'details', type: 'details', defaultValue: DEFAULT_CONFIG.details, categories: CATEGORIES, levels: LEVELS }),
 })
 
@@ -425,6 +441,19 @@ export function validateConfig(parsed) {
     )
   }
 
+  let locale = DEFAULTS.locale
+  if (parsed.locale !== undefined) {
+    const parsedLocale = parseLocale(parsed.locale)
+    if (!parsedLocale) {
+      throw new Error(
+        'config: locale must be one of: '
+        + SUPPORTED_LOCALES.join(', ')
+        + ' (got ' + formatInvalidConfigValue(parsed.locale) + ')',
+      )
+    }
+    locale = parsedLocale
+  }
+
   return {
     hosts,
     base,
@@ -447,6 +476,7 @@ export function validateConfig(parsed) {
     bellOnPending: parsed.bellOnPending ?? DEFAULTS.bellOnPending,
     bellOnTurnEnd: parsed.bellOnTurnEnd ?? DEFAULTS.bellOnTurnEnd,
     mcpPermission,
+    locale,
     details: validateDetails(parsed.details),
     keybindings: validateKeybindings(parsed.keybindings),
   }
@@ -559,6 +589,7 @@ export const USER_PREF_KEYS = Object.freeze([
   'asciiArt',
   'bellOnPending',
   'bellOnTurnEnd',
+  'locale',
 ])
 
 const PREF_KEYS = USER_PREF_KEYS
@@ -690,6 +721,8 @@ export function saveUserPreferences(prefs = {}, filePath = CONFIG_FILE) {
       val = normalizeProcessStyle(val)
     } else if (key === 'contrast') {
       val = normalizeContrast(val)
+    } else if (key === 'locale') {
+      val = normalizeLocale(val)
     } else if (key === 'showSessionId' || key === 'showBranch' || key === 'showSparkline') {
       val = typeof val === 'boolean' ? val : DEFAULTS[key]
     }

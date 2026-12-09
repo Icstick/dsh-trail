@@ -40,6 +40,7 @@ export type ContrastLevel = 0.9 | 1 | 1.15
 
 export type StatusBarLayout = 'B' | 'C'
 export type ProcessStyle = 1 | 2 | 3
+export type LocaleName = 'zh-CN' | 'en'
 
 export interface ThemeOverride {
   preset?: ThemePresetName
@@ -102,6 +103,7 @@ export interface TrailConfig {
   bellOnPending: boolean
   bellOnTurnEnd: boolean
   mcpPermission?: McpPermission
+  locale?: LocaleName
   details: DetailsMap
   keybindings: KeybindingMap
 }
@@ -124,6 +126,7 @@ export interface UserPreferences {
   asciiArt?: boolean
   bellOnPending?: boolean
   bellOnTurnEnd?: boolean
+  locale?: LocaleName
   details?: {
     system?: string
     [category: string]: string | undefined

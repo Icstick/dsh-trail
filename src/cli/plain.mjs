@@ -12,9 +12,10 @@ import { clipFlat, padTo } from '../ui/width.mjs'
 import { resolveExportFormat, formatSession } from '../ui/export-format.mjs'
 import { buildSessionIndex } from '../ui/session-index.mjs'
 import { readArchivedSet } from '../session/workspaces.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Trailers printed under the plain session list.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('plain', {
   hiddenArchivedPrefix: '另有 ',
   hiddenArchivedSuffix: ' 条归档会话（已隐藏）',
   hiddenSubagentsSuffix: ' 条子代理会话（--all 查看）',

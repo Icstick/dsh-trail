@@ -3,9 +3,10 @@ import { cleanInline } from '../render/text-utils.mjs'
 import { conciseToolAction, extractToolTarget, extractToolResultText } from './render-events.mjs'
 import { extractEditDiffSummary } from './diff.mjs'
 import { isFiniteNumber } from './session-metrics.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Outcome wording and the fallback tool name for approval steps.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('viewGrouping', {
   outcomeAllowedOnce: '已允许（本次）',
   outcomeRejected: '已拒绝',
   outcomeOther: value => '已' + value,

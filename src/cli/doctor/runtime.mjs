@@ -1,5 +1,16 @@
 // Doctor Domain 1: Node.js runtime version and terminal/TTY/locale checks.
 import { detectColorCapability } from '../../ui/theme.mjs'
+import { defineLabels } from '../../i18n.mjs'
+
+const LABELS = defineLabels('doctorRuntime', {
+  upgradeNodeHint: '升级 Node.js >=22.19.0 或改用预构建二进制。',
+  nonTty: cap => `非 TTY · ${cap}`,
+  pipeOnlyHint: '仅可用管道命令（list / tail / copy / doctor --json）。',
+  narrowTerm: (cols, rows, cap) => `终端较窄 ${cols}x${rows || '?'} (<60 列) · ${cap}`,
+  widthHint: '建议宽度 >=60 列（>=120 列展开右侧栏）。',
+  nonUtf8: (cols, rows, localeRaw) => `TTY ${cols || '?'}x${rows || '?'} · 非 UTF-8 locale (${localeRaw})`,
+  utf8Hint: '建议设置 LANG=C.UTF-8 或 zh_CN.UTF-8。',
+})
 
 export function checkNodeVersion(nodeVersion) {
   const parts = String(nodeVersion ?? '').replace(/^v/, '').split('.')
@@ -25,7 +36,7 @@ export function checkRuntimeDomain({
       'runtime.node',
       'fail',
       `${runtimeInfo.node} < 22.19.0`,
-      '升级 Node.js >=22.19.0 或改用预构建二进制。',
+      LABELS.upgradeNodeHint,
     )
   }
 
@@ -41,8 +52,8 @@ export function checkRuntimeDomain({
       'runtime',
       'runtime.terminal',
       'warn',
-      `非 TTY · ${colorCap}`,
-      '仅可用管道命令（list / tail / copy / doctor --json）。',
+      LABELS.nonTty(colorCap),
+      LABELS.pipeOnlyHint,
       `TERM=${env.TERM ?? ''} COLORTERM=${env.COLORTERM ?? ''}`,
     )
   } else if (cols > 0 && cols < 60) {
@@ -50,8 +61,8 @@ export function checkRuntimeDomain({
       'runtime',
       'runtime.terminal',
       'warn',
-      `终端较窄 ${cols}x${rows || '?'} (<60 列) · ${colorCap}`,
-      '建议宽度 >=60 列（>=120 列展开右侧栏）。',
+      LABELS.narrowTerm(cols, rows, colorCap),
+      LABELS.widthHint,
       `TERM=${env.TERM ?? ''} COLORTERM=${env.COLORTERM ?? ''}`,
     )
   } else if (badLocale) {
@@ -59,8 +70,8 @@ export function checkRuntimeDomain({
       'runtime',
       'runtime.terminal',
       'warn',
-      `TTY ${cols || '?'}x${rows || '?'} · 非 UTF-8 locale (${localeRaw})`,
-      '建议设置 LANG=C.UTF-8 或 zh_CN.UTF-8。',
+      LABELS.nonUtf8(cols, rows, localeRaw),
+      LABELS.utf8Hint,
     )
   } else {
     addCheck(

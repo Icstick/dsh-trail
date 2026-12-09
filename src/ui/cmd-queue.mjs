@@ -4,9 +4,10 @@ import { openList, closeList } from './list-layer.mjs'
 import { clipFlat } from './width.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Wording for the queued-turn manager.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('cmdQueue', {
   emptyTitle: '队列 0 条',
   emptyHint: '  没有排队的内容',
   titlePrefix: '队列 ',

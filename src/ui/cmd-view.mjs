@@ -13,8 +13,10 @@ import {
   CONTRAST_OPTIONS,
   STATUS_BAR_LAYOUT_OPTIONS,
   PROCESS_STYLE_OPTIONS,
+  LOCALE_OPTIONS,
   normalizeContrast,
 } from '../config.mjs'
+import { SUPPORTED_LOCALES, parseLocale, getLocale, setLocale, defineLabels } from '../i18n.mjs'
 import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
 import { padTo, clipFlat } from './width.mjs'
 import { copyWithFallback } from './clipboard.mjs'
@@ -32,13 +34,15 @@ export { extractCodeBlocks, extractEventCodeBlocks, extractStreamingCodeBlocks }
 // Notes, titles and hints for the slash commands handled in this module.
 // The key-label map and the style/mascot option tables stay above as they are:
 // they are already tables, and one more indirection would only hide them.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('cmdView', {
   helpComplete: '补全命令、参数或 @路径',
   helpHistory: '翻阅输入历史（或 Ctrl+↑/↓）',
   helpPrefix: 'o 分屏 · r 最近 · w 焦点 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格',
   helpSearch: '跳转上/下一处搜索命中（或 Ctrl+G / Alt+G）',
   helpBlock: '切换选中代码块（配合 /copy 复制）',
   helpAt: '引用文件或目录',
+  helpCtrlBKey: 'Ctrl+B 子键',
+  helpAtPathKey: '@路径',
   helpTitle: '帮助',
   helpHint: '↑↓ 翻 · Esc 关闭',
   modelPrefix: '模型：',
@@ -92,6 +96,9 @@ const LABELS = Object.freeze({
   artSwitchedPrefix: '已切换视觉风格：',
   artUnsupported: '当前模式不支持切换视觉风格',
   unknownArtPrefix: '未知视觉风格：',
+  langTitlePrefix: '界面语言 (',
+  langSwitchedPrefix: '已切换界面语言：',
+  unknownLangPrefix: '未知语言：',
   usageBorder: '用法：/border [on|off]',
   borderPrefix: '外边框：',
   onWord: '开',
@@ -117,6 +124,7 @@ const LABELS = Object.freeze({
   styleUnsupported: '当前模式不支持切换过程风格',
   usageStyle: '用法：/style [1|2|3]',
   autoLabel: 'auto (自动联动)',
+  mascotAutoDesc: '运行时认真干活，深夜/午休摸鱼，傍晚双人贴贴',
   optLayoutC: 'C · 单行静态顶栏',
   optLayoutB: 'B · 双层工作台顶栏',
   optTopId: 'id · 会话短 #ID',
@@ -149,7 +157,7 @@ const streamingTextOf = state => {
   return parts.join('\n')
 }
 
-const ACTION_LABELS = {
+const ACTION_LABELS = defineLabels('cmdViewActions', {
   'app:quit': '退出',
   'app:prefix': '分屏前缀',
   'app:cancel': '清空输入 / 取消当前轮',
@@ -167,7 +175,7 @@ const ACTION_LABELS = {
   'scroll:down': '向下滚动',
   'scroll:top': '滚到顶部',
   'scroll:bottom': '滚到底部',
-}
+})
 
 const shortCopyId = (state, sessionId) => {
   const raw = cleanInline(String(state?.header?.id ?? sessionId ?? '')).replace(/^session-/, '')
@@ -214,10 +222,10 @@ export async function runViewCommand(text, ctx) {
     const extraHints = [
       { label: padTo('Tab / Shift+Tab', 16) + LABELS.helpComplete },
       { label: padTo('Alt+P / Alt+N', 16) + LABELS.helpHistory },
-      { label: padTo('Ctrl+B 子键', 16) + LABELS.helpPrefix },
+      { label: padTo(LABELS.helpCtrlBKey, 16) + LABELS.helpPrefix },
       { label: padTo('F3 / Shift+F3', 16) + LABELS.helpSearch },
       { label: padTo('Alt+C', 16) + LABELS.helpBlock },
-      { label: padTo('@路径', 16) + LABELS.helpAt },
+      { label: padTo(LABELS.helpAtPathKey, 16) + LABELS.helpAt },
     ]
     openList(ui, {
       title: LABELS.helpTitle,
@@ -564,6 +572,45 @@ export async function runViewCommand(text, ctx) {
     redraw(); return true
   }
 
+  if (text === '/lang' || text.startsWith('/lang ') || text === '/locale' || text.startsWith('/locale ')) {
+    const rawArg = text.startsWith('/locale')
+      ? cleanInline(text.slice(7)).trim()
+      : cleanInline(text.slice(5)).trim()
+    const applyLang = loc => (
+      typeof appearance?.setLocale === 'function'
+        ? appearance.setLocale(loc)
+        : setLocale(loc)
+    )
+    if (!rawArg) {
+      const curLocale = appearance?.locale ?? getLocale()
+      ui.completions = []
+      ui.popupOverride = null
+      openList(ui, {
+        title: LABELS.langTitlePrefix + LOCALE_OPTIONS.length + LABELS.countSuffix,
+        hint: LABELS.pickHint,
+        filterable: true,
+        rows: LOCALE_OPTIONS.map(opt => ({
+          label: (opt.id === curLocale ? '● ' : '○ ') + padTo(opt.label, 10) + opt.desc,
+          onEnter: () => {
+            closeList(ui)
+            const applied = applyLang(opt.id)
+            notify(ctx, LABELS.langSwitchedPrefix + applied, { level: 'success' })
+            redraw()
+          },
+        })),
+      })
+      redraw(); return true
+    }
+    const parsed = parseLocale(rawArg)
+    if (!parsed) {
+      notify(ctx, LABELS.unknownLangPrefix + clipFlat(rawArg, 24) + LABELS.optionalOpen + SUPPORTED_LOCALES.join('/') + LABELS.optionalClose, { level: 'warn' })
+      redraw(); return true
+    }
+    const applied = applyLang(parsed)
+    notify(ctx, LABELS.langSwitchedPrefix + applied, { level: 'success' })
+    redraw(); return true
+  }
+
   if (text === '/contrast' || text.startsWith('/contrast ')) {
     const arg = cleanInline(text.slice(9)).trim()
     if (!arg) {
@@ -855,7 +902,7 @@ export async function runViewCommand(text, ctx) {
 
     if (!raw || raw === 'list') {
       const items = [
-        { id: 'auto', label: LABELS.autoLabel, description: '运行时认真干活，深夜/午休摸鱼，傍晚双人贴贴' },
+        { id: 'auto', label: LABELS.autoLabel, description: LABELS.mascotAutoDesc },
         ...Object.values(MASCOT_POSES).map(p => ({ id: p.id, label: p.id + ' · ' + p.label, description: p.description })),
       ]
       ui.completions = []

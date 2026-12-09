@@ -16,6 +16,7 @@ import { S } from '../render/symbols.mjs'
 import { formatDuration, cleanInline } from '../render/text-utils.mjs'
 import { shortCwd, titleOf } from '../render/text.mjs'
 import { visibleWidth, clipTo, clipFlat, padTo } from './width.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 export {
   clearGitBranchCache,
@@ -27,7 +28,7 @@ export {
 
 // User-facing strings for the top bar and the bottom divider, grouped by surface.
 // Hoisted so wording can be read (and later translated) without chasing the code.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('statusBar', {
   // title row
   reconnecting: '重连中',
   sessionPrefix: '会话 ',
@@ -40,6 +41,8 @@ const LABELS = Object.freeze({
   queueAfter: ' \u00b7 队列 ',
   queuePrefix: '队列 ',
   ready: '就绪',
+  bgJobs: n => n + ' job',
+  bgAgents: n => n + ' agent',
   // search indicator
   searchPrefix: '搜索 "',
   searchHint: ' \u00b7 F3/Alt+G 跳转 \u00b7 Esc 清除',
@@ -239,7 +242,7 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
   const rightR1Plain = (bgCounts.jobs > 0 || bgCounts.agents > 0)
     ? (compact
       ? S.tool + ' ' + bgCounts.jobs + 'j/' + bgCounts.agents + 'a'
-      : S.tool + ' ' + bgCounts.jobs + ' job \u00b7 ' + bgCounts.agents + ' agent')
+      : S.tool + ' ' + LABELS.bgJobs(bgCounts.jobs) + ' \u00b7 ' + LABELS.bgAgents(bgCounts.agents))
     : ''
 
   const sidPillText = sidText

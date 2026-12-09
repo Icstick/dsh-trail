@@ -10,9 +10,10 @@ import { openList, closeList } from './list-layer.mjs'
 import { resolveExportFormat, formatSession } from './export-format.mjs'
 import { buildSessionIndex, filterSessions, groupByWorkspace } from '../session/session-index.mjs'
 import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Notes, titles and hints for the session commands.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('cmdSession', {
   usageRename: '用法：/rename 新标题',
   renamed: '已改名：',
   renameFailed: '改名失败：',

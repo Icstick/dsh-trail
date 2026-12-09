@@ -19,9 +19,10 @@ import {
   createScrollViewport,
   createPanelFrame,
 } from './panel-base.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Titles, section labels and hints for the read-only Git status, log and diff panel.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('gitPanel', {
   titleRemote: 'Git · 远端（只读不可用）',
   titleNotRepo: 'Git · 非仓库',
   commitsSummary: n => '提交 · ' + n + ' 条',

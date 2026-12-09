@@ -1,9 +1,10 @@
 // Truecolor pixel sprite definitions for DeepSeek Whale-Girl (chibi fanart)
 // and Gemini Cat-Girl (chibi heterochromia companion), plus 1-cell-safe Quadrant wordmarks.
 // Palette keys map single characters to [r, g, b]; '.' represents transparent.
+import { defineLabels } from '../i18n.mjs'
 
 // Pose names, descriptions and captions shown by /mascot.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('asciiSprites', {
   idleLabel: '日常待机',
   idleDesc: '鲸鱼娘与哈基米标准待机站姿',
   idleCaption: '日常待机中 · 直接输入开始新会话',
@@ -505,12 +506,12 @@ export const MASCOT_DUO_SCENE_SPRITE = Object.freeze({
 
 const duoPose = {
   id: 'duo',
-  label: LABELS.duoLabel,
-  description: LABELS.duoDesc,
+  get label() { return LABELS.duoLabel },
+  get description() { return LABELS.duoDesc },
   whale: WHALE_GIRL_DUO_SPRITE,
   cat: GEMINI_CAT_DUO_SPRITE,
   compact: COMPACT_CAT_SPRITE,
-  caption: LABELS.duoCaption,
+  get caption() { return LABELS.duoCaption },
 }
 Object.defineProperty(duoPose, 'combined', {
   enumerable: true,
@@ -522,33 +523,33 @@ Object.freeze(duoPose)
 export const MASCOT_POSES = Object.freeze({
   idle: Object.freeze({
     id: 'idle',
-    label: LABELS.idleLabel,
-    description: LABELS.idleDesc,
+    get label() { return LABELS.idleLabel },
+    get description() { return LABELS.idleDesc },
     whale: WHALE_GIRL_SPRITE,
     cat: GEMINI_CAT_SPRITE,
     compact: COMPACT_CHIBI_SPRITE,
     combined: null,
-    caption: LABELS.idleCaption,
+    get caption() { return LABELS.idleCaption },
   }),
   slacking: Object.freeze({
     id: 'slacking',
-    label: LABELS.napLabel,
-    description: LABELS.napDesc,
+    get label() { return LABELS.napLabel },
+    get description() { return LABELS.napDesc },
     whale: WHALE_GIRL_SLACKING_SPRITE,
     cat: GEMINI_CAT_SLACKING_SPRITE,
     compact: COMPACT_CAT_SPRITE,
     combined: null,
-    caption: LABELS.napCaption,
+    get caption() { return LABELS.napCaption },
   }),
   working: Object.freeze({
     id: 'working',
-    label: LABELS.workLabel,
-    description: LABELS.workDesc,
+    get label() { return LABELS.workLabel },
+    get description() { return LABELS.workDesc },
     whale: WHALE_GIRL_WORKING_SPRITE,
     cat: GEMINI_CAT_WORKING_SPRITE,
     compact: COMPACT_CHIBI_SPRITE,
     combined: null,
-    caption: LABELS.workCaption,
+    get caption() { return LABELS.workCaption },
   }),
   duo: duoPose,
 })

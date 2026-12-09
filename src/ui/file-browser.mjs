@@ -20,9 +20,10 @@ import {
   createScrollViewport,
   createPanelFrame,
 } from './panel-base.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Titles, empty states and hints for the read-only file browser.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('fileBrowser', {
   truncationNotice: '… 超过 2000 行已截断（只读预览）',
   remoteReadDenied: '远端会话仅支持浏览与插入路径，无法读取文件内容',
   dirMissing: '工作区目录不存在：',

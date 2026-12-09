@@ -3,9 +3,10 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { normalizeProcessStyle } from '../config.mjs'
 import { DEFAULTS } from './detail.mjs'
 import { isFiniteNumber } from './session-metrics.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Folded-unit summary line.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('viewFolding', {
   foldedUnit: count => '已折叠 ' + count + ' 行（/unfold 展开）',
 })
 

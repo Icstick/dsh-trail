@@ -3,13 +3,15 @@ import { blocksOf } from '../session/store.mjs'
 import { stripTerminalControls } from './sanitize.mjs'
 import { clip, toolSummary, cleanInline } from './text-utils.mjs'
 import { S, HOURGLASS } from './symbols.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Compact age strings: 刚刚 / 12 分钟 / 3 小时 / 2 天.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('renderText', {
   justNow: '刚刚',
   minutesSuffix: ' 分钟',
   hoursSuffix: ' 小时',
   daysSuffix: ' 天',
+  jobFinished: ' 已完成',
 })
 
 /** Title of a session list item, whatever shape the projections put it in. */
@@ -79,7 +81,7 @@ export function renderEvent(event, details = 'summary') {
     case 'job/settled': {
       const kind = cleanInline(data.kind ?? 'job', 'job')
       const label = clip(data.label, 60)
-      lines.push('  ' + HOURGLASS + ' ' + kind + ' finished' + (label ? ' · ' + label : ''))
+      lines.push('  ' + HOURGLASS + ' ' + kind + LABELS.jobFinished + (label ? ' · ' + label : ''))
       break
     }
     case 'user/message': {

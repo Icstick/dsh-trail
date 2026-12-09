@@ -5,9 +5,10 @@ import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat } from './width.mjs'
 import { runCommand } from './commands-run.mjs'
 import { applyCompletion } from './commands.mjs'
+import { defineLabels } from '../i18n.mjs'
 
 // Status notes shown after a send, a cancel or a queue edit.
-const LABELS = Object.freeze({
+const LABELS = defineLabels('sessionActions', {
   editSwitchedDropped: '已切换会话，丢弃这次排队项编辑',
   queueRewritten: '已改写排队项',
   queueGone: '这条已经不在队列里了（大概已经开始跑了）',

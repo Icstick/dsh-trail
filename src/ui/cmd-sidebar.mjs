@@ -3,8 +3,9 @@
 import { notifyNote } from './cmd-helpers.mjs'
 import { breakpoint } from './responsive.mjs'
 import { drawerTabLabel } from './sidepanel-drawer.mjs'
+import { defineLabels } from '../i18n.mjs'
 
-const LABELS = Object.freeze({
+const LABELS = defineLabels('cmdSidebar', {
   usageSidebar: '用法：/sidebar [status|files|git|next|focus|close]',
   unsupported: '当前视图不支持侧边栏抽屉',
   narrowScreen: '当前终端宽度不足 120 列，未显示侧边栏',
