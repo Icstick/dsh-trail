@@ -2,7 +2,7 @@
 
 DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与桌面版 / Web 共享同一份会话和事件流。
 
-[![Version](https://img.shields.io/badge/version-0.5.4-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.7.0-blue.svg)](package.json)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-339933.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -10,12 +10,15 @@ DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与
 
 - **直连 DSH Host**：走 HTTP RPC 与 WebSocket 流，不依赖 DSH 内部包。
 - **自动发现本机端口**：无参启动优先连 `127.0.0.1:3080`，无响应时自动探测本机监听端口。
-- **全屏 TUI**：主菜单、会话搜索、左右/上下分屏、宽屏右侧信息栏与 `/sidebar` 三页签抽屉（进展 / Files / Git，`>=120` 列）、命令与文件补全、审批与提问卡片、6 套主题（`theme = "auto"` 时按终端底色自动选）、`zh-CN` / `en` 双语界面（`/lang` 切换，默认 `zh-CN`）。
-- **列表实时过滤**：`/sessions`、`/model`、`/help`、`/trajectory`、`/split` 的列表里按 `/` 输入关键词即时过滤。
+- **全屏 TUI 与四页签右侧状态栏**：主菜单、会话搜索、左右/上下分屏、宽屏（`>=120` 列）右侧状态栏与 `/sidebar` 四页签抽屉（`◎总览 · ◉并行 · 📁文件 · ⎇Git`）、动态中段信息（`⚖︎ 待答 / ◉ 并行` 与零额外 RPC 的 `✎ 近期改动 / 活动`）、Git 分支脏状态（如 `dev (M3 ?1)`）与弹性高度裁剪、命令与 `@` 文件补全、审批与提问卡片、6 套主题（`theme = "auto"` 时按终端底色自动选）、`zh-CN` / `en` 双语界面（`/lang` 切换，默认 `zh-CN`）。
+- **跨会话待答收件箱与失焦桌面通知**：后台会话或子代理的审批/提问不再丢失也不抢当前焦点，汇总进 `/inbox`（`Ctrl+B i`）与顶栏/底栏角标（`⚖︎ N`），支持原地 `y`/`n` 审批或一键跳转/分屏；启用 `DECSET 1004` 焦点追踪，仅在终端失焦时通过 `OSC 9` / `OSC 777` 发送新审批、长回合完成（默认 `>= 10s`）或报错中断通知。
+- **并行监控雷达**：只读 `/monitor`、`/split monitor`（`Ctrl+B m`）与侧边栏 `◉并行` 页签，基于活跃会话与子代理父子树展示运行态、当前工具、待答、完成/报错与上下文水位，支持 `Enter` 切换主格、`s` 分屏跟流、`p` 置顶、`/` 实时过滤（受控上限 `<= 8` 路轻量追踪）。
+- **重度 TUI 高频手感三件套**：`Ctrl+X Ctrl+E` 挂起终端调用 `$VISUAL`/`$EDITOR` 编辑长 Prompt 并回填；`/code` 与 `/changes` 列出本会话代码块（Enter 复制、`g` 跳转）与 Agent 修改文件（一键联动 `/git` 看 diff）；`/pin` / `/pins`（`Ctrl+B p` / `P` / `[` / `]`）置顶核心会话并快速轮切。
+- **列表实时过滤**：`/sessions`、`/model`、`/help`、`/trajectory`、`/split`、`/monitor`、`/inbox`、`/code`、`/changes` 均支持按 `/` 输入关键词即时过滤。
 - **顶栏与过程展示**：顶栏布局 `B`（双层工作台）/ `C`（单行静态身份）可选，过程事件 `1`（左轨）/ `2`（聚合步骤树）/ `3`（语义微胶囊）三档风格，Truecolor 分级配色与行级差分渲染。
 - **管道友好**：`list` / `tail` / `copy` / `export` / `send` / `doctor` 均可在非 TTY 下运行，支持 `--json`。
 - **离线帧缓存**：`dsh-trail serve` 后台记录事件帧到 `~/.dsh-trail/cache`，重开终端时先回放再续传。
-- **三种交付形态**：Windows 安装包（NSIS，免管理员）、零依赖单文件 Bundle（1.1 MB，需 Node）、Node SEA 单二进制（34–42 MB，自带运行时）；另有 `install.ps1` / `install.sh` 一行装。
+- **三种交付形态**：Windows 安装包（NSIS，免管理员）、零依赖单文件 Bundle（~1.6 MB，需 Node）、Node SEA 单二进制（34–42 MB，自带运行时）；另有 `install.ps1` / `install.sh` 一行装。
 
 ## 安装
 
@@ -26,12 +29,12 @@ DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与
 | 双击安装，进「应用和功能」可卸载 | `dsh-trail-win32-x64-setup.exe` | ~35 MB | 不要 |
 | 免安装，解压即用 | Release 里的平台压缩包 | 34–42 MB | 不要 |
 | 一行命令，装到用户目录并进 PATH | `install.ps1` / `install.sh` | 同上 | 不要 |
-| **只要有 Node 的机器上最省事** | `dsh-trail.mjs` 单文件 | **1.1 MB** | 要 ≥ 22.19 |
+| **只要有 Node 的机器上最省事** | `dsh-trail.mjs` 单文件 | **~1.6 MB** | 要 ≥ 22.19 |
 | 改代码 | `git clone` + `npm run build` | — | 要 |
 
 ### 为什么体积差 30 倍
 
-SEA 二进制里 `node.exe` 占 89.6 MB（压缩后约 33 MB），你的程序只有 1.11 MB。**那 34 MB 买的是「目标机器上不用装 Node」**。如果你的机器本来就有 Node，下 `dsh-trail.mjs` 效果完全一样：
+SEA 二进制里 `node.exe` 占 89.6 MB（压缩后约 33 MB），你的程序只有 ~1.6 MB。**那 34 MB 买的是「目标机器上不用装 Node」**。如果你的机器本来就有 Node，下 `dsh-trail.mjs` 效果完全一样：
 
 ```bash
 node dsh-trail.mjs doctor
@@ -64,14 +67,14 @@ curl -fsSL https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.sh
 
 ```powershell
 # Windows：锁版本 / 换目录 / 卸载
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Version 0.5.4
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Version 0.7.0
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -InstallDir D:\tools\dsh-trail -NoPath
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/Icstick/dsh-trail/master/install.ps1))) -Uninstall
 ```
 
 ```bash
 # Linux / macOS：锁版本 / 换前缀 / 卸载
-curl -fsSL .../install.sh | sh -s -- 0.5.4
+curl -fsSL .../install.sh | sh -s -- 0.7.0
 curl -fsSL .../install.sh | sh -s -- --prefix "$HOME/.local"
 curl -fsSL .../install.sh | sh -s -- --uninstall
 ```
@@ -152,7 +155,9 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `Ctrl+O` | 切换工具调用显示档位 |
 | `Ctrl+P` / `Ctrl+N` | 选中上一条 / 下一条消息（`Esc` 取消） |
 | `PgUp/PgDn` / `Home/End` / 滚轮 | 滚动消息（触顶自动加载更早历史） |
+| `Ctrl+X Ctrl+E` | 挂起终端并调用 `$VISUAL`/`$EDITOR` 编辑临时 `.md` 后回填输入框 |
 | `Ctrl+B` + `w` / `o` / `z` / `\|` / `-` / `s` / `n` / `h` / `x` | 切焦点 / 开关分屏 / 全屏 / 左右 / 上下 / 换位 / 新格 / 主菜单 / 关格 |
+| `Ctrl+B` + `i` / `m` / `p` / `P` / `[` / `]` | 全局待答收件箱 / 并行监控雷达 / 置顶当前会话 / 置顶列表 / 轮切置顶会话 |
 
 悬浮列表内用 `↑↓` / `jk` 移动、`Enter` 确认、`Esc` 关闭。审批卡片按 `y` 允许、`n` 拒绝、`Esc` 转交；输入框里已经有字时，`y`/`n` 是正常输入，改用 `Alt+Y` / `Alt+N`。提问卡片按 `1-9` 选择、`Enter` 提交。
 
@@ -163,9 +168,13 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/home` | 返回主菜单 |
 | `/sessions [关键词]` | 列出并切换会话（面板内按 `s` 分屏打开，按 `/` 实时过滤） |
 | `/recent` | 最近会话快捷切换 |
-| `/split [new\|vertical\|horizontal\|关键词]` | 分屏打开会话（列表内按 `/` 过滤） |
-| `/files` / `/git` | 文件树 / Git 面板；`/git` 内 `Tab` 切页、`/` 过滤、`i` 把选中路径作为 `@路径` 插入输入框 |
-| `/sidebar [status\|files\|git\|next\|focus\|close]`（别名 `/drawer`） | 宽屏侧边栏抽屉：进展 / Files / Git 三个页签 |
+| `/split [monitor\|files\|git\|new\|vertical\|horizontal\|关键词]` | 分屏打开面板或会话（列表内按 `/` 过滤） |
+| `/inbox` | 全局跨会话待答收件箱（`y`/`n` 原地审批、`Enter` 跳转、`s` 分屏） |
+| `/monitor` | 只读并行监控雷达（活跃会话与子代理父子树，`Enter` 切格、`s` 分屏、`p` 置顶、`/` 过滤） |
+| `/files` / `/git` | 只读文件树 / Git 面板；`/git` 内 `Tab` 切页、`/` 过滤、`i` 把选中路径作为 `@路径` 插入输入框 |
+| `/code` / `/changes` | 本会话代码块索引（Enter 复制 / `g` 跳转）与 Agent 改动文件索引（Enter/`d` 联动 `/git` 看 Diff、`s` 分屏 Diff、`i` 插入 `@`） |
+| `/pin [list\|next\|prev\|clear]` / `/pins` | 置顶核心会话（最多 8 个）、查看置顶列表与前后快速轮切 |
+| `/sidebar [status\|monitor\|files\|git\|next\|focus\|close]`（别名 `/drawer`） | 宽屏四页签侧边栏抽屉：`◎总览 · ◉并行 · 📁文件 · ⎇Git` |
 | `/lang [zh-CN\|en]`（别名 `/locale`） | 切换界面语言 |
 | `/new [工作区序号\|目录]` | 新建会话 |
 | `/find <关键词>` | 搜索已加载消息并跳转 |
@@ -243,6 +252,11 @@ base = "http://127.0.0.1:3080"
 # colorMode = "auto"
 # outerBorder = true
 # asciiArt = true
+# bellOnPending = true
+# bellOnTurnEnd = false
+# notifyOnBlur = true          # 终端失焦时发送桌面通知（OSC 9 / OSC 777）
+# notifyTurnThresholdMs = 10000 # 失焦长回合完成通知阈值（毫秒，0 表示每轮都通知）
+# notifyProtocol = "auto"      # 桌面通知协议：auto / osc9 / osc777 / both / off
 # splitKeys = "tmux"
 # orientation = "vertical"
 ```

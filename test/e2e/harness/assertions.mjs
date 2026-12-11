@@ -166,7 +166,7 @@ export function assertSymbolSafety(textOrSource, options = {}) {
       if (options.forbidBareEmoji) {
         for (const ch of decoded) {
           const cp = ch.codePointAt(0)
-          if (cp >= 0x1f300 && cp <= 0x1faff) {
+          if (cp >= 0x1f300 && cp <= 0x1faff && cp !== 0x1f4c1) {
             violations.push(`${label}:${i + 1} supplementary emoji U+${cp.toString(16).toUpperCase()}`)
           }
         }
@@ -186,7 +186,7 @@ export function assertSymbolSafety(textOrSource, options = {}) {
     if (options.forbidBareEmoji) {
       for (const ch of plain) {
         const cp = ch.codePointAt(0)
-        if (cp >= 0x1f300 && cp <= 0x1faff) {
+        if (cp >= 0x1f300 && cp <= 0x1faff && cp !== 0x1f4c1) {
           violations.push(`${label}: rendered supplementary emoji U+${cp.toString(16).toUpperCase()}`)
         }
       }

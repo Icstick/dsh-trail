@@ -29,6 +29,7 @@ export { probeHost, resolveHost, cookiePathFor } from './connect/host.mjs'
 export const MAX_CONFIG_BYTES = 256 * 1024
 
 export const MCP_PERMISSIONS = Object.freeze(['read-only', 'allow-prompt-and-readwrite'])
+export const NOTIFY_PROTOCOLS = Object.freeze(['auto', 'osc9', 'osc777', 'both', 'off'])
 export const CONTRAST_VALUES = CONTRAST_LEVELS
 export { normalizeContrast }
 
@@ -403,10 +404,39 @@ export function validateConfig(parsed) {
     'asciiArt',
     'bellOnPending',
     'bellOnTurnEnd',
+    'notifyOnBlur',
   ]) {
     if (parsed[flagName] !== undefined && typeof parsed[flagName] !== 'boolean') {
       throw new Error('config: ' + flagName + ' must be a boolean')
     }
+  }
+
+  let notifyTurnThresholdMs
+  if (parsed.notifyTurnThresholdMs !== undefined) {
+    if (!Number.isInteger(parsed.notifyTurnThresholdMs) || parsed.notifyTurnThresholdMs < 0) {
+      throw new Error(
+        'config: notifyTurnThresholdMs must be a non-negative integer (got '
+        + formatInvalidConfigValue(parsed.notifyTurnThresholdMs)
+        + ')',
+      )
+    }
+    notifyTurnThresholdMs = parsed.notifyTurnThresholdMs
+  }
+
+  let notifyProtocol
+  if (parsed.notifyProtocol !== undefined) {
+    if (typeof parsed.notifyProtocol !== 'string') {
+      throw new Error('config: notifyProtocol must be one of: ' + NOTIFY_PROTOCOLS.join(', '))
+    }
+    const normalizedProto = parsed.notifyProtocol.trim().toLowerCase()
+    if (!NOTIFY_PROTOCOLS.includes(normalizedProto)) {
+      throw new Error(
+        'config: notifyProtocol must be one of: '
+        + NOTIFY_PROTOCOLS.join(', ')
+        + ' (got ' + formatInvalidConfigValue(parsed.notifyProtocol) + ')',
+      )
+    }
+    notifyProtocol = normalizedProto
   }
 
   const artPack = parsed.artPack === undefined ? DEFAULTS.artPack : parsed.artPack
@@ -475,6 +505,9 @@ export function validateConfig(parsed) {
     asciiArt: parsed.asciiArt ?? DEFAULTS.asciiArt,
     bellOnPending: parsed.bellOnPending ?? DEFAULTS.bellOnPending,
     bellOnTurnEnd: parsed.bellOnTurnEnd ?? DEFAULTS.bellOnTurnEnd,
+    ...(parsed.notifyOnBlur !== undefined ? { notifyOnBlur: parsed.notifyOnBlur } : {}),
+    ...(notifyTurnThresholdMs !== undefined ? { notifyTurnThresholdMs } : {}),
+    ...(notifyProtocol !== undefined ? { notifyProtocol } : {}),
     mcpPermission,
     locale,
     details: validateDetails(parsed.details),
@@ -544,6 +577,9 @@ export function sampleConfig() {
     '# asciiArt = true              # 主菜单与空会话 ASCII 图',
     '# bellOnPending = true         # 待审批/提问时响铃',
     '# bellOnTurnEnd = false        # 回合结束时响铃',
+    '# notifyOnBlur = true          # 终端失焦时发送桌面通知（OSC 9 / OSC 777）',
+    '# notifyTurnThresholdMs = 10000 # 失焦长回合完成通知阈值（毫秒，0 表示每轮都通知）',
+    '# notifyProtocol = "auto"      # 桌面通知协议：auto / osc9 / osc777 / both / off',
     '',
     '# 分屏：splitKeys = "tmux" (Ctrl+B) | "alt"；orientation = "vertical" | "horizontal"',
     '# splitKeys = "tmux"',

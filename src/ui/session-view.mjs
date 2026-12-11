@@ -59,6 +59,13 @@ import { createGitPanel } from './git-panel.mjs'
 import { createSidepanelDrawer } from './sidepanel-drawer.mjs'
 import { isWide } from './responsive.mjs'
 import { copyWithFallback } from './clipboard.mjs'
+import { getVersion } from '../runtime.mjs'
+import { createPendingInbox, syncPendingAndInbox, openInboxModal } from './pending-inbox.mjs'
+import { createFocusTracker, createDesktopNotifier } from './desktop-notify.mjs'
+import { createMonitorStore } from './monitor-store.mjs'
+import { createMonitorPanel } from './monitor-panel.mjs'
+import { createPinStore } from './pin-store.mjs'
+import { cancelGitStatusProbes } from './session-metrics.mjs'
 
 // The transport puts a 15s deadline on every Host call (src/connect/rpc.mjs). A
 // settle is not an ordinary call: the reader is looking at a card that says it is
@@ -106,6 +113,9 @@ export async function openSession({
   isLocalHost,
   bellOnPending,
   bellOnTurnEnd,
+  notifyOnBlur,
+  notifyTurnThresholdMs,
+  notifyProtocol,
   settleTimeoutMs,
   colorMode,
   env = process.env,
@@ -159,7 +169,23 @@ export async function openSession({
     ? settleTimeoutMs
     : SETTLE_TIMEOUT_MS
 
+  const resolvedNotifyOnBlur = typeof notifyOnBlur === 'boolean'
+    ? notifyOnBlur
+    : (typeof safeConfig.notifyOnBlur === 'boolean' ? safeConfig.notifyOnBlur : true)
+  const resolvedNotifyThresholdMs = Number.isFinite(Number(notifyTurnThresholdMs)) && Number(notifyTurnThresholdMs) >= 0
+    ? Number(notifyTurnThresholdMs)
+    : (Number.isFinite(Number(safeConfig.notifyTurnThresholdMs)) && Number(safeConfig.notifyTurnThresholdMs) >= 0
+      ? Number(safeConfig.notifyTurnThresholdMs)
+      : 10_000)
+  const resolvedNotifyProtocol = typeof notifyProtocol === 'string' && notifyProtocol.trim()
+    ? notifyProtocol.trim()
+    : (typeof safeConfig.notifyProtocol === 'string' && safeConfig.notifyProtocol.trim()
+      ? safeConfig.notifyProtocol.trim()
+      : 'auto')
+
   const pending = createPending()
+  const inbox = createPendingInbox()
+  const pinStore = createPinStore({ env })
   // `theme = "auto"` asks the terminal what colour its background is. Anything
   // typed while the answer is in flight is replayed once the keys are attached.
   const replayedInput = appearance.theme === 'auto'
@@ -176,12 +202,40 @@ export async function openSession({
     }
   }
 
+  let desktopNotifier = null
+  const focusTracker = createFocusTracker({
+    initialFocused: true,
+    onChange: focused => {
+      if (focused) desktopNotifier?.clearDedupe?.()
+    },
+  })
+  desktopNotifier = createDesktopNotifier({
+    isFocused: () => focusTracker.isFocused(),
+    enabled: resolvedNotifyOnBlur,
+    protocol: resolvedNotifyProtocol,
+    turnThresholdMs: resolvedNotifyThresholdMs,
+    write: seq => {
+      if (!finished) {
+        try { stream.write(seq) } catch {}
+      }
+    },
+    env,
+  })
+
   // Placeholder until requestRedraw exists; panes start before that and would
   // otherwise touch the view before it is ready.
   let notify = () => {}
   let screenView = null
   let panes = null
   let drawer = null
+  let monitorStore = null
+  let actions = null
+
+  const syncPendingAndInboxFn = () => {
+    const res = syncPendingAndInbox({ pending, inbox, panes })
+    if (ui) ui.inboxCount = inbox.count
+    return res
+  }
 
   const createPaneFor = id => {
     const cache = createUnitCache()
@@ -195,12 +249,29 @@ export async function openSession({
       }),
       rpc,
       onUpdate: p => notify(p),
-      onTurnEnd: p => {
+      onTurnEnd: (p, ev) => {
         if (appearance.bellOnTurnEnd) ringBell()
         if (panes && panes.count > 1 && panes.focusedPane !== p) {
           const idx = panes.panes.indexOf(p)
           if (idx >= 0) toast.show(LABELS.otherPaneDone, { level: 'info', paneIndex: idx })
         }
+        desktopNotifier.notifyTurnEnd({
+          turnKey: `${p.sessionId}:done:${ev?.seq ?? Date.now()}`,
+          sessionTitle: p.title || p.sessionId,
+          durationMs: p.extra?.lastTurnDurationMs,
+          isError: false,
+        })
+      },
+      onError: (p, ev) => {
+        const data = ev?.data ?? {}
+        const errMsg = data.message ?? data.error?.message ?? (typeof data.error === 'string' ? data.error : data.reason) ?? ''
+        desktopNotifier.notifyTurnEnd({
+          turnKey: `${p.sessionId}:err:${ev?.seq ?? Date.now()}`,
+          sessionTitle: p.title || p.sessionId,
+          durationMs: p.extra?.lastTurnDurationMs,
+          isError: true,
+          errorMessage: errMsg,
+        })
       },
       onTrim: trimmed => evictUnitCacheSeqs(cache, trimmed),
       measureAddedRows: ({ added, state: paneState }) => {
@@ -241,6 +312,8 @@ export async function openSession({
     anchor: null,
     search: null,
     selectedCodeBlock: null,
+    ctrlXPrefix: false,
+    inboxCount: 0,
   }
 
   let restored = false
@@ -307,6 +380,7 @@ export async function openSession({
         ui.search = null
       }
       drawer?.syncCwd?.(panes.activeSessionPane()?.state?.header?.cwd || process.cwd())
+      syncPendingAndInboxFn()
     },
     onChange: ({ reason }) => {
       if (reason === 'split-ratio') {
@@ -316,6 +390,8 @@ export async function openSession({
       if (drawer?.focused && (panes.activePanel || panes.split || !isSessionPane(panes.focusedPane))) {
         drawer.unfocus()
       }
+      syncPendingAndInboxFn()
+      monitorStore?.reconcile?.()
       requestUrgentRedraw()
     },
   })
@@ -359,6 +435,30 @@ export async function openSession({
     onChange: () => requestRedraw({ urgent: false }),
   })
 
+  monitorStore = createMonitorStore({
+    rpc,
+    openStream,
+    BASE,
+    cookie,
+    authority,
+    allowInsecure: false,
+    panes,
+    pending,
+    inbox,
+    pinStore,
+    workspaces,
+    onUpdate: () => requestRedraw({ urgent: false }),
+    onTurnEvent: ({ sessionId: sid, sessionTitle, durationMs, isError, errorMessage }) => {
+      desktopNotifier.notifyTurnEnd({
+        turnKey: `${sid}:${isError ? 'err' : 'done'}:${Date.now()}`,
+        sessionTitle,
+        durationMs,
+        isError,
+        errorMessage,
+      })
+    },
+  })
+
   const {
     openSplit,
     openToolSplit,
@@ -374,6 +474,7 @@ export async function openSession({
     toast,
     screen,
     workspaces,
+    pinStore,
     isFinished: () => finished,
     requestRedraw: requestUrgentRedraw,
   })
@@ -517,6 +618,87 @@ export async function openSession({
     openToolSplit(makeGitPane())
   }
 
+  const openInbox = () => openInboxModal(ui, {
+    inbox,
+    pending,
+    panes,
+    rpc,
+    toast,
+    redraw: () => {
+      ui.inboxCount = inbox.count
+      requestUrgentRedraw()
+    },
+    openSplit: id => {
+      panes.closePanel()
+      openSplit(id)
+      syncPendingAndInboxFn()
+    },
+    onSwitchSession: id => {
+      panes.closePanel()
+      panes.retargetPane(panes.activeSessionPane(), id)
+      syncPendingAndInboxFn()
+    },
+    syncPendingAndInbox: syncPendingAndInboxFn,
+    getSessionMeta: id => monitorStore.getSessionMeta(id),
+    settleTimeoutMs: settleDeadlineMs,
+  })
+
+  const makeMonitorPane = () => {
+    const p = createMonitorPanel({
+      store: monitorStore,
+      compact: false,
+      onUpdate: () => requestUrgentRedraw(),
+      onSwitchSession: id => {
+        panes.closePanel()
+        panes.retargetPane(panes.activeSessionPane(), id)
+        syncPendingAndInboxFn()
+        requestUrgentRedraw()
+      },
+      onSplitSession: id => {
+        panes.closePanel()
+        openSplit(id)
+        syncPendingAndInboxFn()
+        requestUrgentRedraw()
+      },
+      onTogglePin: id => actions?.togglePin(id),
+      onOpenInbox: () => openInbox(),
+      onPromoteSplit: () => panes.promotePanel(p),
+      onClose: () => panes.closePane(p),
+      onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: panes.focus }),
+    })
+    return p
+  }
+
+  const openMonitor = () => {
+    drawer?.unfocus?.()
+    panes.openPanel(makeMonitorPane())
+    requestUrgentRedraw()
+  }
+
+  const openMonitorSplit = () => {
+    drawer?.unfocus?.()
+    panes.closePanel()
+    openToolSplit(makeMonitorPane())
+  }
+
+  const openChangesGitDiff = async targetPath => {
+    drawer?.unfocus?.()
+    const p = makeGitPane()
+    panes.openPanel(p)
+    requestUrgentRedraw()
+    await p.openDiffForPath(targetPath)
+    requestUrgentRedraw()
+  }
+
+  const openChangesGitSplit = async targetPath => {
+    drawer?.unfocus?.()
+    panes.closePanel()
+    const p = makeGitPane()
+    openToolSplit(p)
+    await p.openDiffForPath(targetPath)
+    requestUrgentRedraw()
+  }
+
   const getDrawerAvailability = () => {
     if (panes.activePanel) return { ok: false, reason: 'panel' }
     if (panes.split) return { ok: false, reason: 'split' }
@@ -535,8 +717,26 @@ export async function openSession({
     rpc,
     sessionId: panes.activeSessionPane()?.sessionId ?? sessionId,
     canShow: getDrawerAvailability,
+    monitorStore,
+    pinStore,
+    createMonitorPanel: opts => createMonitorPanel({
+      ...opts,
+      store: opts.monitorStore ?? monitorStore,
+      onTogglePin: id => actions?.togglePin(id),
+    }),
     onUpdate: () => requestUrgentRedraw(),
     onInsertMention: mention => insertMentionIntoComposer(mention),
+    onSwitchSession: id => {
+      panes.retargetPane(panes.activeSessionPane(), id)
+      syncPendingAndInboxFn()
+      requestUrgentRedraw()
+    },
+    onSplitSession: id => {
+      openSplit(id)
+      syncPendingAndInboxFn()
+      requestUrgentRedraw()
+    },
+    onOpenInbox: () => openInbox(),
     onCopyFile: text => {
       const res = copyWithFallback(text, { stream })
       toast.show(
@@ -547,7 +747,8 @@ export async function openSession({
     onCopyGit: text => copyWithFallback(text, { stream }),
     onPromoteSplit: (kind, inst) => {
       drawer.close()
-      if (kind === 'files') openFilesSplit(inst?.currentRel ?? '')
+      if (kind === 'monitor') openMonitorSplit()
+      else if (kind === 'files') openFilesSplit(inst?.currentRel ?? '')
       else if (kind === 'git') openGitSplit()
     },
     onNotify: (msg, level) => toast.show(msg, { level: level ?? 'info', paneIndex: panes.focus }),
@@ -567,11 +768,16 @@ export async function openSession({
     cursor: () => bottom.cursor,
     getUnitCache: pane => paneCaches.get(pane),
     isLocalHost: resolvedIsLocalHost,
+    version: getVersion(),
+    inbox,
+    monitorStore,
+    pinStore,
     // Async branch lookup finished after the first paint: repaint so the header shows it.
     onBranchUpdate: () => requestUrgentRedraw(),
+    onGitStatusUpdate: () => requestRedraw({ urgent: false }),
     hasPendingFor: sid => {
       const target = String(sid)
-      return pending.first?.agentId !== undefined && String(pending.first.agentId) === target
+      return pending.items.some(item => item?.agentId !== undefined && String(item.agentId) === target)
     },
   })
   const redraw = () => {
@@ -731,7 +937,7 @@ export async function openSession({
     screen.exit()
   }
 
-  const actions = createActions({
+  actions = createActions({
     rpc,
     ui,
     panes,
@@ -740,6 +946,9 @@ export async function openSession({
     toast,
     // The /copy path inherits this stream; createActions forwards it to the command ctx.
     stream,
+    screen,
+    input,
+    env,
     redraw,
     restore,
     onExit: () => requestExit('quit'),
@@ -758,6 +967,19 @@ export async function openSession({
     openGitView,
     openFilesSplit,
     openGitSplit,
+    openInbox,
+    openMonitor,
+    openMonitorSplit,
+    openChangesGitDiff,
+    openChangesGitSplit,
+    insertMention: mention => insertMentionIntoComposer(mention),
+    inbox,
+    pending,
+    pinStore,
+    monitorStore,
+    syncPendingAndInbox: syncPendingAndInboxFn,
+    getSessionMeta: id => monitorStore.getSessionMeta(id),
+    settleTimeoutMs: settleDeadlineMs,
   })
   const submit = actions.submit
   const cancel = actions.cancel
@@ -914,6 +1136,13 @@ export async function openSession({
     jumpSearch: screenView.jumpSearch,
     cycleCodeBlock: screenView.cycleCodeBlock,
     toast,
+    focusTracker,
+    openInbox: actions.openInbox,
+    openMonitor: actions.openMonitor,
+    togglePin: actions.togglePin,
+    openPins: actions.openPins,
+    cyclePin: actions.cyclePin,
+    openExternalEditorAction: actions.openExternalEditorAction,
   }, input)
 
   const liveTick = setInterval(() => {
@@ -929,8 +1158,30 @@ export async function openSession({
 
   // Panes own their own follow streams and queue probes; main only starts them.
   for (const pane of panes.panes) pane.start()
+  if (typeof rpc === 'function') {
+    void monitorStore.start()
+  }
+
+  const notifyPendingFrame = frame => {
+    if (!frame) return
+    const meta = monitorStore.getSessionMeta(frame.agentId)
+    const req = frame.request && typeof frame.request === 'object' ? frame.request : {}
+    const questions = Array.isArray(req.questions)
+      ? req.questions
+      : (Array.isArray(frame.questions) ? frame.questions : null)
+    const q = questions ? questions[0] : null
+    const prompt = q?.question ?? req.displayReason?.zh ?? req.displayReason?.en ?? req.reason ?? ''
+    desktopNotifier.notifyPending({
+      eventId: frame.eventId,
+      sessionTitle: meta?.title || (frame.agentId ? String(frame.agentId) : ''),
+      toolName: req.toolName ?? '',
+      prompt,
+      isApproval: isApproval(frame.event),
+    })
+  }
+
   // Approvals and questions arrive on the Host-wide stream; the module filters
-  // them down to the Sessions this view is watching.
+  // them down to the Sessions this view is watching, and routes others to inbox.
   const eventsHandle = startEvents({
     openStream,
     BASE,
@@ -939,11 +1190,28 @@ export async function openSession({
     ui,
     panes,
     pending,
-    onReady: () => requestRedraw({ urgent: false }),
+    inbox,
+    onReady: () => {
+      ui.inboxCount = inbox.count
+      requestRedraw({ urgent: false })
+    },
     onRedraw: () => requestRedraw({ urgent: false }),
-    onCard: note => {
+    onCard: (note, frame) => {
       toast.show(note, { level: 'warn', paneIndex: panes.focus })
       if (appearance.bellOnPending) ringBell()
+      notifyPendingFrame(frame)
+    },
+    onInboxCard: frame => {
+      ui.inboxCount = inbox.count
+      monitorStore.reconcile()
+      if (appearance.bellOnPending) ringBell()
+      notifyPendingFrame(frame)
+      requestUrgentRedraw()
+    },
+    onCancel: () => {
+      ui.inboxCount = inbox.count
+      monitorStore.reconcile()
+      requestUrgentRedraw()
     },
     onNote: note => { toast.show(note, { level: 'warn', paneIndex: panes.focus }) },
   })
@@ -965,6 +1233,9 @@ export async function openSession({
     try { detachKeys?.() } catch {}
     try { eventsHandle?.abort?.() } catch {}
     try { workspaces?.stop?.() } catch {}
+    try { monitorStore?.stop?.() } catch {}
+    try { desktopNotifier?.dispose?.() } catch {}
+    try { cancelGitStatusProbes() } catch {}
     panes.stopAll()
     try { drawer?.stop?.() } catch {}
     toast.dispose()

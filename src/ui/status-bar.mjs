@@ -237,13 +237,19 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
   const bg = pal?.statusBg || ''
   const pillBg = pal?.statusPillBg || ''
   const reset = pal?.reset || ''
+  const inboxCount = Math.max(0, Math.trunc(Number(opts?.inboxCount ?? opts?.ui?.inboxCount ?? 0) || 0))
+  const inboxBadge = inboxCount > 0 ? S.approval + ' ' + inboxCount : ''
+  const inboxColor = pal?.warning || pal?.error || pal?.accent || ''
 
-  // Row 1: ● title [#id]    ~/dir ( branch)    ⚙︎ N job · M agent
-  const rightR1Plain = (bgCounts.jobs > 0 || bgCounts.agents > 0)
+  // Row 1: ● title [#id]    ~/dir ( branch)    ⚖︎ N · ⚙︎ N job · M agent
+  const bgText = (bgCounts.jobs > 0 || bgCounts.agents > 0)
     ? (compact
       ? S.tool + ' ' + bgCounts.jobs + 'j/' + bgCounts.agents + 'a'
       : S.tool + ' ' + LABELS.bgJobs(bgCounts.jobs) + ' \u00b7 ' + LABELS.bgAgents(bgCounts.agents))
     : ''
+  let fittedInbox = inboxBadge
+  let fittedBg = bgText
+  let rightR1Plain = [fittedInbox, fittedBg].filter(Boolean).join(' \u00b7 ')
 
   const sidPillText = sidText
     ? (reset && pillBg ? ' ' + sidText + ' ' : (reset ? sidText : '[' + sidText + ']'))
@@ -259,8 +265,22 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
   let fittedRightR1 = rightR1Plain
 
   if (width > 0) {
-    if (rightR1W > Math.floor(width * 0.45)) {
-      fittedRightR1 = clipTo(rightR1Plain, Math.max(4, Math.floor(width * 0.4)), { ellipsis: '\u2026' })
+    const maxRightW = Math.max(4, Math.floor(width * 0.45))
+    if (rightR1W > maxRightW) {
+      if (fittedInbox && fittedBg) {
+        fittedBg = ''
+        fittedRightR1 = fittedInbox
+        if (visibleWidth(fittedRightR1) > maxRightW) {
+          fittedInbox = clipTo(fittedInbox, maxRightW, { ellipsis: '\u2026' })
+          fittedRightR1 = fittedInbox
+        }
+      } else if (fittedInbox) {
+        fittedInbox = clipTo(fittedInbox, maxRightW, { ellipsis: '\u2026' })
+        fittedRightR1 = fittedInbox
+      } else {
+        fittedBg = clipTo(fittedBg, Math.max(4, Math.floor(width * 0.4)), { ellipsis: '\u2026' })
+        fittedRightR1 = fittedBg
+      }
     }
     const rW = visibleWidth(fittedRightR1)
     const minMidGap = rW > 0 ? 2 : 0
@@ -302,7 +322,10 @@ const renderTopBarLayoutB = (state, extra, width, opts) => {
   const r1DirStyled = fittedDir ? paintSeg(pal, pal?.systemMuted || pal?.dim, fittedDir, { bg }) : ''
   const r1DirW = visibleWidth(fittedDir)
 
-  const r1RightStyled = fittedRightR1 ? paintSeg(pal, pal?.statusFg || pal?.dim, fittedRightR1, { bg }) : ''
+  const r1RightParts = []
+  if (fittedInbox) r1RightParts.push(paintSeg(pal, inboxColor, fittedInbox, { bg }))
+  if (fittedBg) r1RightParts.push(paintSeg(pal, pal?.statusFg || pal?.dim, fittedBg, { bg }))
+  const r1RightStyled = r1RightParts.join(paintSeg(pal, pal?.border || pal?.dim, ' \u00b7 ', { bg }))
   const r1RightActualW = visibleWidth(fittedRightR1)
 
   let row1Styled = ''
@@ -438,8 +461,12 @@ const renderTopBarLayoutC = (state, extra, width, opts) => {
   const tk = resolveSharedTokens(state, extra, width, opts)
   const { pal, dot, dotColor, sidText, title, dirPart, modelStr, ctx } = tk
   const bg = pal?.statusBg || ''
+  const inboxCount = Math.max(0, Math.trunc(Number(opts?.inboxCount ?? opts?.ui?.inboxCount ?? 0) || 0))
+  const inboxBadge = inboxCount > 0 ? S.approval + ' ' + inboxCount : ''
+  const inboxColor = pal?.warning || pal?.error || pal?.accent || ''
 
   // Strictly static top row: NO spin, NO elapsed, NO rateCps, NO sparkline
+  let fittedInbox = inboxBadge
   let fittedModel = modelStr
   let fittedCtx = ctx.text
   if (width > 0) {
@@ -451,9 +478,22 @@ const renderTopBarLayoutC = (state, extra, width, opts) => {
     } else if (width < 60 && visibleWidth(fittedModel) > 14) {
       fittedModel = clipTo(fittedModel, 14, { ellipsis: '\u2026' })
     }
+    if (fittedInbox) {
+      const maxInboxW = Math.max(4, width - 6)
+      if (visibleWidth(fittedInbox) > maxInboxW) {
+        fittedInbox = clipTo(fittedInbox, maxInboxW, { ellipsis: '\u2026' })
+      }
+      // Keep inbox badge prioritized on narrow screens (< 60 cols) by shedding model/ctx if needed.
+      if (width < 60 && visibleWidth([fittedInbox, fittedModel, fittedCtx].filter(Boolean).join(' \u2502 ')) > Math.floor(width * 0.55)) {
+        fittedModel = ''
+        if (visibleWidth([fittedInbox, fittedCtx].filter(Boolean).join(' \u2502 ')) > Math.floor(width * 0.55)) {
+          fittedCtx = ''
+        }
+      }
+    }
   }
 
-  const rightJoinPlain = [fittedModel, fittedCtx].filter(Boolean).join(' \u2502 ')
+  const rightJoinPlain = [fittedInbox, fittedModel, fittedCtx].filter(Boolean).join(' \u2502 ')
   const rightW = visibleWidth(rightJoinPlain)
 
   let fittedSid = sidText
@@ -504,13 +544,14 @@ const renderTopBarLayoutC = (state, extra, width, opts) => {
     leftW += 3 + visibleWidth(fittedDir)
   }
 
-  const rightSegs = []
-  if (fittedModel) rightSegs.push(paintSeg(pal, pal?.statusFg || pal?.dim, fittedModel, { bg }))
-  if (fittedModel && fittedCtx) rightSegs.push(paintSeg(pal, pal?.border || pal?.dim, ' \u2502 ', { bg }))
-  if (fittedCtx) rightSegs.push(paintSeg(pal, ctx.color, fittedCtx, { bg }))
+  const rightParts = []
+  if (fittedInbox) rightParts.push(paintSeg(pal, inboxColor, fittedInbox, { bg }))
+  if (fittedModel) rightParts.push(paintSeg(pal, pal?.statusFg || pal?.dim, fittedModel, { bg }))
+  if (fittedCtx) rightParts.push(paintSeg(pal, ctx.color, fittedCtx, { bg }))
+  const rightSep = paintSeg(pal, pal?.border || pal?.dim, ' \u2502 ', { bg })
 
   const leftStyled = leftSegs.join('')
-  const rightStyled = rightSegs.join('')
+  const rightStyled = rightParts.join(rightSep)
 
   let rowStyled = ''
   let rowW = leftW + rightW
@@ -582,6 +623,8 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
   }
 
   const { timing, bgCounts, toolsRunning } = selectSessionMetrics(state, extra, now)
+  const inboxCount = Math.max(0, Math.trunc(Number(opts?.inboxCount ?? ui?.inboxCount ?? 0) || 0))
+  const inboxBadge = inboxCount > 0 ? S.approval + ' ' + inboxCount : ''
   const bgSummary = [
     bgCounts.jobs > 0 ? S.tool + ' ' + bgCounts.jobs : '',
     bgCounts.agents > 0 ? '\u25c8 ' + bgCounts.agents : '',
@@ -601,8 +644,10 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
   if (extra?.running) {
     liveRole = 'warning'
     const labelVerb = toolsRunning ? LABELS.runningTools : LABELS.running
-    const buildRunning = ({ withSpark = true, withBg = true, withQueue = true, withRate = true, withElapsed = true } = {}) => {
-      const parts = [runGlyph + ' ' + labelVerb]
+    const buildRunning = ({ withInbox = true, withSpark = true, withBg = true, withQueue = true, withRate = true, withElapsed = true } = {}) => {
+      const parts = []
+      if (withInbox && inboxBadge) parts.push(inboxBadge)
+      parts.push(runGlyph + ' ' + labelVerb)
       if (withElapsed && timing.elapsedMs !== null) parts.push(formatDuration(timing.elapsedMs))
       if (withRate && timing.rateCps !== null) parts.push(timing.rateCps + 'c/s')
       if (withBg && bgSummary) parts.push(bgSummary)
@@ -612,27 +657,30 @@ export function renderBottomDivider(state, extra = {}, width = 0, opts = {}) {
       return spark ? base + ' ' + spark : base
     }
     liveText = pickFitting([
-      buildRunning({ withSpark: true, withBg: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
-      buildRunning({ withSpark: false, withBg: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
-      buildRunning({ withSpark: false, withBg: true, withQueue: false, withRate: true, withElapsed: true }),
-      buildRunning({ withSpark: false, withBg: true, withQueue: false, withRate: false, withElapsed: true }),
-      buildRunning({ withSpark: false, withBg: true, withQueue: false, withRate: false, withElapsed: false }),
-      buildRunning({ withSpark: false, withBg: false, withQueue: false, withRate: false, withElapsed: false }),
+      buildRunning({ withInbox: true, withSpark: true, withBg: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
+      buildRunning({ withInbox: true, withSpark: false, withBg: true, withQueue: width >= 90, withRate: true, withElapsed: true }),
+      buildRunning({ withInbox: true, withSpark: false, withBg: true, withQueue: false, withRate: true, withElapsed: true }),
+      buildRunning({ withInbox: true, withSpark: false, withBg: true, withQueue: false, withRate: false, withElapsed: true }),
+      buildRunning({ withInbox: true, withSpark: false, withBg: true, withQueue: false, withRate: false, withElapsed: false }),
+      buildRunning({ withInbox: true, withSpark: false, withBg: false, withQueue: false, withRate: false, withElapsed: false }),
+      buildRunning({ withInbox: false, withSpark: false, withBg: false, withQueue: false, withRate: false, withElapsed: false }),
     ])
   } else if (timing.lastTurnDurationMs !== null) {
     const idleBase = LABELS.idleWithDot + formatDuration(timing.lastTurnDurationMs)
     const queuePart = extra?.queueSize > 0 ? LABELS.queuePrefix + extra.queueSize : ''
     liveText = pickFitting([
-      [idleBase, bgSummary, queuePart].filter(Boolean).join(' \u00b7 '),
-      [idleBase, bgSummary].filter(Boolean).join(' \u00b7 '),
-      idleBase,
+      [inboxBadge, idleBase, bgSummary, queuePart].filter(Boolean).join(' \u00b7 '),
+      [inboxBadge, idleBase, bgSummary].filter(Boolean).join(' \u00b7 '),
+      [inboxBadge, idleBase].filter(Boolean).join(' \u00b7 '),
+      inboxBadge || idleBase,
     ])
-    if (bgSummary) liveRole = 'warning'
-  } else if (bgSummary || extra?.queueSize > 0) {
+    if (inboxBadge || bgSummary) liveRole = 'warning'
+  } else if (inboxBadge || bgSummary || extra?.queueSize > 0) {
     const queuePart = extra?.queueSize > 0 ? LABELS.queuePrefix + extra.queueSize : ''
     liveText = pickFitting([
-      [bgSummary, queuePart].filter(Boolean).join(' \u00b7 '),
-      bgSummary || queuePart,
+      [inboxBadge, bgSummary, queuePart].filter(Boolean).join(' \u00b7 '),
+      [inboxBadge, bgSummary].filter(Boolean).join(' \u00b7 '),
+      inboxBadge || bgSummary || queuePart,
     ])
     liveRole = 'warning'
   }

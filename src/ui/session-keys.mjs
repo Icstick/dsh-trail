@@ -62,6 +62,13 @@ export function attachKeys(ctx, input = process.stdin) {
     paneIndexAt,
     historyPrev,
     historyNext,
+    focusTracker = null,
+    openInbox = null,
+    openMonitor = null,
+    togglePin = null,
+    openPins = null,
+    cyclePin = null,
+    openExternalEditorAction = null,
   } = ctx
   const details = appearance.details
 
@@ -109,7 +116,7 @@ export function attachKeys(ctx, input = process.stdin) {
 
   const bottomCtx = {
     onSubmit: () => { clearBurstRefreshTimer(); void submit() },
-    onLayerChange: () => { panes.prefix = false },
+    onLayerChange: () => { panes.prefix = false; ui.ctrlXPrefix = false },
   }
 
   const handleSgrMouse = (key, allowPaneHit) => {
@@ -200,6 +207,18 @@ export function attachKeys(ctx, input = process.stdin) {
       resetSplitRatio?.()
     } else if (norm === 'r') {
       if (typeof openRecentSwitcher === 'function') void openRecentSwitcher()
+    } else if (norm === 'i') {
+      if (typeof openInbox === 'function') void openInbox()
+    } else if (norm === 'm') {
+      if (typeof openMonitor === 'function') void openMonitor()
+    } else if (norm === 'p') {
+      if (typeof togglePin === 'function') void togglePin()
+    } else if (norm === 'P') {
+      if (typeof openPins === 'function') void openPins()
+    } else if (norm === ']') {
+      if (typeof cyclePin === 'function') void cyclePin(1)
+    } else if (norm === '[') {
+      if (typeof cyclePin === 'function') void cyclePin(-1)
     } else if (norm === 'x') {
       const res = panes.closePane()
       if (!res.closed) {
@@ -283,10 +302,14 @@ export function attachKeys(ctx, input = process.stdin) {
   }
 
   const dispatchKey = (key, stateFlags) => {
+    // 1. Focus tracking sequences (\x1b[I / \x1b[O) MUST be intercepted first.
+    if (focusTracker?.handleSequence?.(key)) {
+      return 'continue'
+    }
+
     const norm = normalizeKey(key)
 
-    // Global bindings come from the keymap table, so [keybindings] in the config
-    // actually reaches them. /quit and Ctrl+D are the same exit, by different routes.
+    // 2. Global bindings (`app:quit`, `alt` splitKeys, `app:prefix`) & `panes.prefix` (`Ctrl+B ...`).
     const global = keymap.resolve(key, 'global')
     if (global?.action === 'app:quit') {
       if (typeof onExit === 'function') onExit()
@@ -299,6 +322,7 @@ export function attachKeys(ctx, input = process.stdin) {
       return 'continue'
     }
     if (global?.action === 'app:prefix') {
+      ui.ctrlXPrefix = false
       panes.prefix = !panes.prefix
       scheduleRedraw()
       return 'continue'
@@ -308,6 +332,25 @@ export function attachKeys(ctx, input = process.stdin) {
       return 'continue'
     }
 
+    // 3. Ctrl+X chord BEFORE targetTool and bottom.handleKey (so editLineKey's Ctrl+E
+    //    End-of-line binding does not swallow Ctrl+X Ctrl+E).
+    if (ui.ctrlXPrefix) {
+      ui.ctrlXPrefix = false
+      const modalOpen = (layers?.all ?? []).some(l => l.modal && l.isOpen?.())
+      if (!modalOpen) {
+        if (norm === '\u0005') {
+          void openExternalEditorAction?.()
+          return 'continue'
+        }
+        if (norm === '\u001b') {
+          scheduleRedraw()
+          return 'continue'
+        }
+      }
+      scheduleRedraw()
+    }
+
+    // 4. Target tool / active panel / layers.
     const activePanel = panes.activePanel ?? null
     const focusedPane = panes.focusedPane
     const targetTool = activePanel ?? (typeof focusedPane?.handleKey === 'function' ? focusedPane : null)
@@ -414,6 +457,13 @@ export function attachKeys(ctx, input = process.stdin) {
     }
     if (norm === '\u001b[F') { if (panes.focusedPane) panes.focusedPane.scroll = 0; scheduleRedraw(); return 'continue' }
     if (norm === '\u001b[H') { scrollBy(1e9); return 'continue' }
+
+    // 6. Arm Ctrl+X prefix ONLY when no modal layer is open.
+    if (norm === '\u0018' && !(layers?.all ?? []).some(l => l.modal && l.isOpen?.())) {
+      ui.ctrlXPrefix = true
+      scheduleRedraw()
+      return 'continue'
+    }
     return 'continue'
   }
 

@@ -9,11 +9,17 @@ const LABELS = defineLabels('commands', {
   cmdDetails: '九类消息详细度 [类别] [档位]',
   cmdSteer: '插话 [消息]',
   cmdSessions: '切换会话 [关键词]',
-  cmdSplit: '分屏 [files|git|new|vertical|horizontal|recent|关键词]',
+  cmdSplit: '分屏 [monitor|files|git|new|vertical|horizontal|recent|关键词]',
   cmdRecent: '最近会话快捷切换',
+  cmdInbox: '跨会话待答收件箱',
+  cmdMonitor: '只读并行监控雷达',
   cmdFiles: '只读文件浏览 [子路径]',
   cmdGit: '只读 Git 状态与提交面板',
-  cmdSidebar: '侧边栏抽屉 [status|files|git|next|focus|close]（/drawer）',
+  cmdCode: '本会话代码块索引 [关键词]',
+  cmdChanges: '本会话文件改动索引 [关键词]',
+  cmdPin: '置顶/轮切核心会话 [list|next|prev|clear]',
+  cmdPins: '查看已置顶会话列表',
+  cmdSidebar: '侧边栏抽屉 [status|monitor|files|git|next|focus|close]（/drawer）',
   cmdFind: '搜索消息 <关键词>（无参清除高亮）',
   cmdTheme: '切换主题 [名称]',
   cmdArtpack: '视觉风格 [default|engineering|atelier]',
@@ -45,17 +51,23 @@ const LABELS = defineLabels('commands', {
   qRm: '删除 <序号>',
   qSteer: '转插话 <序号>',
   qEdit: '编辑 <序号> <新内容>',
+  splitMonitor: '分屏打开只读并行监控面板',
   splitFiles: '分屏打开只读文件浏览 [子路径]',
   splitGit: '分屏打开只读 Git 面板',
   splitNew: '新建会话并分屏',
   splitVertical: '左右分屏',
   splitHorizontal: '上下分屏',
   sbStatus: '切到进展/看板娘页',
+  sbMonitor: '切到并行监控页并聚焦',
   sbFiles: '切到只读文件浏览页并聚焦',
   sbGit: '切到只读 Git 面板页并聚焦',
   sbNext: '切换到下一页并聚焦',
   sbFocus: '聚焦侧边栏抽屉',
   sbClose: '关闭抽屉回到默认侧栏',
+  pinList: '打开已置顶会话列表',
+  pinNext: '切到下一个置顶会话',
+  pinPrev: '切到上一个置顶会话',
+  pinClear: '清空全部置顶会话',
   catReasoning: '推理 · hidden / summary / full',
   catToolCall: '工具调用 · hidden / line / full',
   catToolResult: '工具结果 · collapsed / summary / full',
@@ -105,8 +117,14 @@ export const COMMANDS = [
   { name: '/sessions', get description() { return LABELS.cmdSessions } },
   { name: '/split', get description() { return LABELS.cmdSplit } },
   { name: '/recent', get description() { return LABELS.cmdRecent } },
+  { name: '/inbox', get description() { return LABELS.cmdInbox } },
+  { name: '/monitor', get description() { return LABELS.cmdMonitor } },
   { name: '/files', get description() { return LABELS.cmdFiles } },
   { name: '/git', get description() { return LABELS.cmdGit } },
+  { name: '/code', get description() { return LABELS.cmdCode } },
+  { name: '/changes', get description() { return LABELS.cmdChanges } },
+  { name: '/pin', get description() { return LABELS.cmdPin } },
+  { name: '/pins', get description() { return LABELS.cmdPins } },
   { name: '/sidebar', get description() { return LABELS.cmdSidebar } },
   { name: '/find', get description() { return LABELS.cmdFind } },
   { name: '/theme', get description() { return LABELS.cmdTheme } },
@@ -143,6 +161,9 @@ export const NO_ARG_COMMANDS = new Set([
   '/unarchive',
   '/trajectory',
   '/recent',
+  '/inbox',
+  '/monitor',
+  '/pins',
   '/git',
 ])
 
@@ -161,6 +182,7 @@ const QUEUE_SUBS = [
 ]
 
 const SPLIT_SUBS = [
+  ['monitor', 'splitMonitor'],
   ['files', 'splitFiles'],
   ['git', 'splitGit'],
   ['new', 'splitNew'],
@@ -170,11 +192,19 @@ const SPLIT_SUBS = [
 
 const SIDEBAR_SUBS = [
   ['status', 'sbStatus'],
+  ['monitor', 'sbMonitor'],
   ['files', 'sbFiles'],
   ['git', 'sbGit'],
   ['next', 'sbNext'],
   ['focus', 'sbFocus'],
   ['close', 'sbClose'],
+]
+
+const PIN_SUBS = [
+  ['list', 'pinList'],
+  ['next', 'pinNext'],
+  ['prev', 'pinPrev'],
+  ['clear', 'pinClear'],
 ]
 
 const CATEGORY_HINTS = {
@@ -331,6 +361,17 @@ export function completionFor(input, opts = {}) {
         text: name,
         description: LABELS[key],
         replace: head + ' ' + name,
+      }))
+  }
+
+  if (head === '/pin' && parts.length === 2) {
+    const q = parts[1].toLowerCase()
+    return PIN_SUBS
+      .filter(([name]) => name.startsWith(q))
+      .map(([name, key]) => ({
+        text: name,
+        description: LABELS[key],
+        replace: '/pin ' + name,
       }))
   }
 

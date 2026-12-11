@@ -49,9 +49,12 @@ export function createSplitController({
   toast,
   screen,
   workspaces,
+  pinStore = null,
+  isPinned = null,
   isFinished,
   requestRedraw,
 }) {
+  const checkPinned = id => (typeof isPinned === 'function' ? Boolean(isPinned(id)) : Boolean(pinStore?.has?.(id)))
   const openSplit = (nextSessionId, nextOrientation = null) => panes.openSplit(nextSessionId, nextOrientation)
   const openToolSplit = (toolPane, nextOrientation = null) => panes.openToolSplit(toolPane, nextOrientation)
 
@@ -149,6 +152,9 @@ export function createSplitController({
           const leftCur = left.id === currentId ? 1 : 0
           const rightCur = right.id === currentId ? 1 : 0
           if (leftCur !== rightCur) return leftCur - rightCur
+          const leftPin = checkPinned(left.id) ? 1 : 0
+          const rightPin = checkPinned(right.id) ? 1 : 0
+          if (leftPin !== rightPin) return rightPin - leftPin
           return scoreOf(right) - scoreOf(left)
         })
         .slice(0, 40)
@@ -165,6 +171,7 @@ export function createSplitController({
         filterable: true,
         rows: items.map(entry => ({
           label: (entry.id === currentId ? LABELS.currentTag : '')
+            + (checkPinned(entry.id) ? '★ ' : '')
             + clipWithEllipsis(entry.title, 26)
             + '  ·  '
             + shortCwd(entry.cwd)

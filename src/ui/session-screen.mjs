@@ -14,7 +14,8 @@ import { defineLabels } from '../i18n.mjs'
 
 // Wording for split-pane chrome, the composer placeholder and toast notes.
 const LABELS = defineLabels('sessionScreen', {
-  prefixHelp: '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · h 主页 · x 关格 · Esc',
+  prefixHelp: '  w 焦点 · o 分屏 · r 最近 · z 全屏 · |/- 方向 · </>|= 比例 · s 换位 · n 新格 · i 待答 · m 监控 · p 置顶 · [/] 轮切 · h 主页 · x 关格 · Esc',
+  ctrlXHint: '[Ctrl+X · Ctrl+E 外置编辑器 · Esc 取消]',
   splitVertical: '上下分屏',
   splitHorizontal: '左右分屏',
   composerPlaceholder: '输入消息 · @ 文件 · / 命令 · Tab 补全',
@@ -48,7 +49,44 @@ export function createScreenView(ctx) {
     version = '0.4.0',
     hasPendingFor = null,
     onBranchUpdate = null,
+    inbox = null,
+    inboxCount = 0,
+    getInboxCount = null,
+    getInboxItems = null,
+    parallelSessions = null,
+    getParallelSessions = null,
+    monitorStore = null,
+    pinStore = null,
+    gitStatus = undefined,
+    getGitStatus = null,
+    onGitStatusUpdate = null,
   } = ctx
+
+  const resolveInboxCount = () => {
+    if (typeof getInboxCount === 'function') return Math.max(0, Math.trunc(Number(getInboxCount()) || 0))
+    if (inbox && typeof inbox.count === 'number') return Math.max(0, Math.trunc(inbox.count))
+    if (typeof inboxCount === 'function') return Math.max(0, Math.trunc(Number(inboxCount()) || 0))
+    if (Number.isFinite(Number(inboxCount)) && Number(inboxCount) > 0) return Math.trunc(Number(inboxCount))
+    return Math.max(0, Math.trunc(Number(ui?.inboxCount) || 0))
+  }
+  const resolveInboxItems = () => {
+    if (typeof getInboxItems === 'function') return getInboxItems() ?? []
+    if (Array.isArray(inbox?.items)) return inbox.items
+    return []
+  }
+  const resolveParallelSessions = excludeSessionId => {
+    if (typeof getParallelSessions === 'function') return getParallelSessions(excludeSessionId) ?? []
+    if (Array.isArray(parallelSessions)) return parallelSessions
+    if (typeof monitorStore?.getParallelSummary === 'function') {
+      return monitorStore.getParallelSummary({ excludeSessionId, limit: 4 }) ?? []
+    }
+    return []
+  }
+  const resolveGitStatusArg = cwd => {
+    if (typeof getGitStatus === 'function') return getGitStatus(cwd)
+    return gitStatus
+  }
+  void pinStore
 
   const details = appearance.details
   const currentTheme = () => appearance.themeObject
@@ -144,14 +182,20 @@ export function createScreenView(ctx) {
       drawer.syncCwd?.(statusState.header.cwd)
     }
     const defaultMaxRows = Math.max(4, rows - topBarRows - 2)
-    const panelMaxRows = (drawer && Number.isFinite(drawerMaxRows) && drawerMaxRows > 0)
-      ? Math.max(4, Math.floor(drawerMaxRows))
+    const panelMaxRows = (Number.isFinite(drawerMaxRows) && drawerMaxRows > 0)
+      ? Math.max(1, Math.floor(drawerMaxRows))
       : defaultMaxRows
     const panel = singleSession && statusState
       ? sidePanel(statusState, statusExtra, width, {
         palette: pal,
         sidepanelWorkState: appearance.sidepanelWorkState !== false,
         maxRows: panelMaxRows,
+        inboxCount: resolveInboxCount(),
+        inboxItems: resolveInboxItems(),
+        parallelSessions: resolveParallelSessions(statusPane?.sessionId ?? null),
+        gitStatus: resolveGitStatusArg(statusState?.header?.cwd),
+        isLocalHost: isLocalHostOn(),
+        onGitStatusUpdate,
         ...(mascotPose ? { mascotPose, capability: currentCap() } : {}),
         ...(drawer ? { drawer } : {}),
       })
@@ -243,7 +287,7 @@ export function createScreenView(ctx) {
     const prefixLabel = keymap.label('app:prefix')
     const prefixHintText = panes.prefix
       ? ('[' + prefixLabel + LABELS.prefixHelp + ']')
-      : ''
+      : (ui.ctrlXPrefix ? LABELS.ctrlXHint : '')
     const extraNote = cleanInline(panes.extra?.note ?? '')
     const notePill = !toastLine && !prefixHintText && extraNote
       ? ((pal.reset ? ((pal.statusPillBg || pal.surfacePopup || '') + (pal.info || pal.accent || '')) : '')
@@ -278,6 +322,7 @@ export function createScreenView(ctx) {
     const emptyFallbackState = { header: {}, projections: {}, events: [], streaming: new Map() }
     const statusState = panes.state ?? statusPane?.state ?? emptyFallbackState
     const statusExtra = panes.extra ?? statusPane?.extra ?? {}
+    const currentInboxCount = resolveInboxCount()
     const topBarLines = renderTopStatusBar(statusState, statusExtra, columns, {
       layout: layoutMode,
       palette: pal,
@@ -287,12 +332,14 @@ export function createScreenView(ctx) {
       showSparkline: isShowSparklineOn(),
       isLocalHost: isLocalHostOn(),
       onBranchUpdate,
+      inboxCount: currentInboxCount,
       now,
     })
     const divider = renderBottomDivider(statusState, statusExtra, columns, {
       layout: layoutMode,
       palette: pal,
       showSparkline: isShowSparklineOn(),
+      inboxCount: currentInboxCount,
       ui,
       keymap,
       now,

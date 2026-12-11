@@ -73,20 +73,23 @@ function createFakeTty(columns = 140, rows = 36) {
 }
 
 test('renderDrawerTabBar fits narrow sidepanel width and highlights active tab', () => {
-  assert.deepEqual(DRAWER_TABS, ['status', 'files', 'git'])
+  assert.deepEqual(DRAWER_TABS, ['status', 'monitor', 'files', 'git'])
   assert.equal(normalizeDrawerTab('FILES'), 'files')
-  assert.equal(normalizeDrawerTab('2'), 'files')
+  assert.equal(normalizeDrawerTab('2'), 'monitor')
+  assert.equal(normalizeDrawerTab('3'), 'files')
   assert.equal(normalizeDrawerTab('unknown'), 'status')
 
   const pal = paletteOf(createTheme('midnight', { capability: 'truecolor' }), 'truecolor')
   for (const tab of DRAWER_TABS) {
-    const rows = renderDrawerTabBar(26, pal, { tab, focused: true })
-    assert.equal(rows.length, 2)
-    for (const row of rows) {
+    const narrowRows = renderDrawerTabBar(26, pal, { tab, focused: true })
+    assert.equal(narrowRows.length, 2)
+    for (const row of narrowRows) {
       assert.ok(visibleWidth(row) <= 26, `row exceeded 26 cols: ${visibleWidth(row)}`)
     }
+    const rows = renderDrawerTabBar(36, pal, { tab, focused: true })
     const plain = stripAnsi(rows[0])
-    if (tab === 'status') assert.match(plain, /\[◎进展\]/)
+    if (tab === 'status') assert.match(plain, /\[◎总览\]/)
+    if (tab === 'monitor') assert.match(plain, /\[◉并行\]/)
     if (tab === 'files') assert.match(plain, /\[📁文件\]/)
     if (tab === 'git') assert.match(plain, /\[⎇Git\]/)
   }
@@ -141,14 +144,14 @@ test('createSidepanelDrawer manages tabs, lazy panels, filter/mention delegation
   assert.equal(drawer.isActive(), true)
   assert.equal(drawer.focused, true)
   assert.equal(drawer.tab, 'status')
-  assert.match(stripAnsi(drawer.renderFocusHint(120)), /侧栏焦点 \[进展\]/)
+  assert.match(stripAnsi(drawer.renderFocusHint(120)), /侧栏焦点 \[总览\]/)
 
   // Ctrl+C and SGR mouse are not swallowed
   assert.equal(drawer.handleKey('\u0003'), false)
   assert.equal(drawer.handleKey('\u001b[<64;10;10M'), false)
 
-  // Press '2' -> switches to files and starts lazy fileBrowser
-  assert.equal(drawer.handleKey('2'), true)
+  // Press '3' -> switches to files and starts lazy fileBrowser
+  assert.equal(drawer.handleKey('3'), true)
   assert.equal(drawer.tab, 'files')
   assert.ok(drawer.fileBrowser)
   assert.equal(startCalls, 1)
@@ -380,8 +383,8 @@ test('openSession end-to-end: /sidebar files & git, / filter, i insert @path, 1/
   input.emit('data', '1')
   await flush(8)
   plain = stripAnsi(stream.text)
-  assert.match(plain, /\[◎进展\]/)
-  assert.match(plain, /侧栏焦点 \[进展\]/)
+  assert.match(plain, /\[◎总览\]/)
+  assert.match(plain, /侧栏焦点 \[总览\]/)
 
   // Esc exits drawer focus back to composer
   stream.clear()

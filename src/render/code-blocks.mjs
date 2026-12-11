@@ -2,28 +2,42 @@
 import { stripTerminalControls } from './sanitize.mjs'
 import { parseFenceOpen, isFenceClose } from './fence.mjs'
 import { eventText } from './text.mjs'
+import { cleanInline } from './text-utils.mjs'
+
+function makeCodeBlockEntry(lang, buf) {
+  const code = buf.join('\n')
+  const firstNonEmpty = buf.find(line => line.trim().length > 0) ?? ''
+  return {
+    lang: cleanInline(lang),
+    code,
+    preview: cleanInline(firstNonEmpty),
+  }
+}
 
 /**
- * Extract fenced code blocks from raw Markdown text under the `archive` sanitization tier
- * so tabs and newlines survive verbatim while terminal control sequences are stripped.
+ * Extract fenced code block entries (`{ lang, code, preview }`) from raw Markdown
+ * text under the `archive` sanitization tier so tabs and newlines survive verbatim
+ * while terminal control sequences are stripped.
  */
-export function extractCodeBlocks(rawText) {
+export function extractCodeBlockEntries(rawText) {
   const clean = stripTerminalControls(String(rawText ?? ''), { tier: 'archive' })
   if (!clean) return []
   const lines = clean.split('\n')
-  const blocks = []
+  const entries = []
   let fenced = false
   let fenceChar = ''
   let fenceLen = 0
+  let fenceLang = ''
   let buf = []
 
   for (const line of lines) {
     if (fenced) {
       if (isFenceClose(line, fenceChar, fenceLen)) {
-        blocks.push(buf.join('\n'))
+        entries.push(makeCodeBlockEntry(fenceLang, buf))
         fenced = false
         fenceChar = ''
         fenceLen = 0
+        fenceLang = ''
         buf = []
         continue
       }
@@ -35,11 +49,34 @@ export function extractCodeBlocks(rawText) {
       fenced = true
       fenceChar = open.char
       fenceLen = open.len
+      fenceLang = open.lang ?? ''
       buf = []
     }
   }
-  if (fenced) blocks.push(buf.join('\n'))
-  return blocks
+  if (fenced) entries.push(makeCodeBlockEntry(fenceLang, buf))
+  return entries
+}
+
+/**
+ * Extract fenced code blocks from raw Markdown text under the `archive` sanitization tier
+ * so tabs and newlines survive verbatim while terminal control sequences are stripped.
+ */
+export function extractCodeBlocks(rawText) {
+  return extractCodeBlockEntries(rawText).map(entry => entry.code)
+}
+
+/** Extract all fenced code block entries from one committed Journal event. */
+export function extractEventCodeBlockEntries(event) {
+  if (event?.type === 'assistant/message' && Array.isArray(event?.data?.message?.content)) {
+    const entries = []
+    for (const block of event.data.message.content) {
+      if (block?.type === 'text' && typeof block.text === 'string') {
+        entries.push(...extractCodeBlockEntries(block.text))
+      }
+    }
+    return entries
+  }
+  return extractCodeBlockEntries(eventText(event, { tier: 'archive' }))
 }
 
 /** Extract all fenced code blocks from one committed Journal event. */
@@ -54,6 +91,16 @@ export function extractEventCodeBlocks(event) {
     return blocks
   }
   return extractCodeBlocks(eventText(event))
+}
+
+/** Extract all fenced code block entries from active (non-done) streaming entries in SessionState. */
+export function extractStreamingCodeBlockEntries(state) {
+  const entries = []
+  for (const item of state?.streaming?.values?.() ?? []) {
+    if (!item || item.done || typeof item.text !== 'string' || !item.text) continue
+    entries.push(...extractCodeBlockEntries(item.text))
+  }
+  return entries
 }
 
 /** Extract all fenced code blocks from active (non-done) streaming entries in SessionState. */

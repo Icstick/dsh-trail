@@ -34,6 +34,9 @@ base = "http://127.0.0.1:3080"
 # asciiArt = true              # 主菜单与空会话 ASCII 图
 # bellOnPending = true         # 待审批/提问时响铃
 # bellOnTurnEnd = false        # 回合结束时响铃
+# notifyOnBlur = true          # 终端失焦时发送桌面通知（OSC 9 / OSC 777）
+# notifyTurnThresholdMs = 10000 # 失焦长回合完成通知阈值（毫秒，0 表示每轮都通知）
+# notifyProtocol = "auto"      # 桌面通知协议：auto / osc9 / osc777 / both / off
 
 # 分屏：splitKeys = "tmux" (Ctrl+B) | "alt"；orientation = "vertical" | "horizontal"
 # splitKeys = "tmux"

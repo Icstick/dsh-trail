@@ -99,13 +99,15 @@ test('a panel row is padded to exactly the panel width', () => {
 test('sidePanel starts at row 0 without leading spacer, renders short cwd, and compacts spacers under tight maxRows', () => {
   const st = state({ header: { agentPreset: 'yuki', cwd: 'D:\\repo\\dsh-trail' } })
   const full = sidePanel(st, {}, 160)
-  assert.match(stripAnsi(full.body[0]), /^\u25a4 上下文/)
+  assert.match(stripAnsi(full.body[0]), /\[◎总览\].*◉并行.*📁文件.*⎇Git/)
+  assert.match(stripAnsi(full.body[1]), /^\u25a4 上下文/)
   assert.ok(full.body.some(line => stripAnsi(line).includes('repo/dsh-trail')))
 
   const compact = sidePanel(st, {}, 160, { maxRows: 8 })
   assert.ok(compact.body.length <= 8)
   assert.equal(compact.body.includes(''), false)
-  assert.match(stripAnsi(compact.body[0]), /^\u25a4 上下文/)
+  assert.match(stripAnsi(compact.body[0]), /\[◎总览\].*◉并行.*📁文件.*⎇Git/)
+  assert.match(stripAnsi(compact.body[1]), /^\u25a4 上下文/)
 })
 
 test('sidePanel shows high-watermark alert >= 85%, live/post timing stats, safe ? fallback, and optional mascotPose', () => {
@@ -207,7 +209,7 @@ test('sidePanel remains byte-identical when drawer is absent or inactive, and dr
     drawer: { tab: 'status', active: true, focused: true, isActive: () => true },
   })
   assert.ok(statusActive.body.length <= 12)
-  assert.match(stripAnsi(statusActive.body[0]), /\[◎进展\].*📁文件.*⎇Git/)
+  assert.match(stripAnsi(statusActive.body[0]), /\[◎总览\].*◉并行.*📁文件.*⎇Git/)
   assert.ok(statusActive.body.some(row => stripAnsi(row).includes('上下文')))
   for (const row of statusActive.body) {
     assert.ok(visibleWidth(row) <= statusActive.width - 2, 'status drawer row fits width - 2')
@@ -231,7 +233,7 @@ test('sidePanel remains byte-identical when drawer is absent or inactive, and dr
   function filesActiveWidthExpected(cols) {
     return sidePanel(st, {}, cols).width - 2
   }
-  assert.match(stripAnsi(filesActive.body[0]), /◎进展.*\[📁文件\].*⎇Git/)
+  assert.match(stripAnsi(filesActive.body[0]), /◎总览.*◉并行.*\[📁文件\].*⎇Git/)
   assert.ok(filesActive.body.some(row => stripAnsi(row).includes('hello.js')))
   for (const row of filesActive.body) {
     assert.ok(visibleWidth(row) <= filesActive.width - 2, 'files drawer row fits width - 2')

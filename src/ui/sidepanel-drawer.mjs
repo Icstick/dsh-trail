@@ -1,40 +1,45 @@
-// Wide-screen sidepanel workbench drawer: manages `status` / `files` / `git`
+// Wide-screen sidepanel workbench drawer: manages `status` / `monitor` / `files` / `git`
 // tabs, lazy read-only panel instances, compact tab header rendering, and the
 // non-modal focus-layer key router without touching session-keys.mjs.
 import path from 'node:path'
 import { createFileBrowser } from './file-browser.mjs'
 import { createGitPanel } from './git-panel.mjs'
+import { createMonitorPanel } from './monitor-panel.mjs'
 import { normalizeKey } from './keymap.mjs'
 import { resolvePanelColors } from './panel-base.mjs'
-import { clipTo } from './width.mjs'
+import { clipTo, visibleWidth } from './width.mjs'
 import { defineLabels } from '../i18n.mjs'
 
-export const DRAWER_TABS = Object.freeze(['status', 'files', 'git'])
+export const DRAWER_TABS = Object.freeze(['status', 'monitor', 'files', 'git'])
 
 const LABELS = defineLabels('sidepanelDrawer', {
-  tabStatus: '进展',
+  tabStatus: '总览',
+  tabMonitor: '并行',
   tabFiles: '文件',
   tabGit: 'Git',
-  hintStatus: '侧栏焦点 [进展] · 1/2/3 或 [/] 切页 · Esc 返回输入',
-  hintFiles: '侧栏焦点 [文件] · 1-3 / [/] 切页 · ↑↓/Enter/Backspace · / 筛选 · i 插入@ · Esc 返回',
-  hintGit: '侧栏焦点 [Git] · 1-3 / [/] 切页 · Tab 状态/提交 · / 筛选 · i 插入@ · Esc 返回',
+  hintStatus: '侧栏焦点 [总览] · 1-4 或 [/] 切页 · Esc 返回输入',
+  hintMonitor: '侧栏焦点 [并行] · 1-4 / [/] 切页 · ↑↓/Enter 切会话 · s 分屏 · p 置顶 · / 筛选 · i 待答 · Esc 返回',
+  hintFiles: '侧栏焦点 [文件] · 1-4 / [/] 切页 · ↑↓/Enter/Backspace · / 筛选 · i 插入@ · Esc 返回',
+  hintGit: '侧栏焦点 [Git] · 1-4 / [/] 切页 · Tab 状态/提交 · / 筛选 · i 插入@ · Esc 返回',
 })
 
 const TAB_ITEMS = Object.freeze([
   { id: 'status', icon: '◎', get label() { return LABELS.tabStatus }, get text() { return '◎' + LABELS.tabStatus } },
+  { id: 'monitor', icon: '◉', get label() { return LABELS.tabMonitor }, get text() { return '◉' + LABELS.tabMonitor } },
   { id: 'files', icon: '📁', get label() { return LABELS.tabFiles }, get text() { return '📁' + LABELS.tabFiles } },
   { id: 'git', icon: '⎇', get label() { return LABELS.tabGit }, get text() { return '⎇' + LABELS.tabGit } },
 ])
 
 const TAB_SET = new Set(DRAWER_TABS)
 
-/** Normalize a drawer tab identifier to `'status' | 'files' | 'git'`. */
+/** Normalize a drawer tab identifier to `'status' | 'monitor' | 'files' | 'git'`. */
 export function normalizeDrawerTab(tab) {
   const key = String(tab ?? '').trim().toLowerCase()
   if (TAB_SET.has(key)) return key
-  if (key === '1' || key === '进展' || key === 'status') return 'status'
-  if (key === '2' || key === '文件' || key === 'files') return 'files'
-  if (key === '3') return 'git'
+  if (key === '1' || key === '总览' || key === '进展' || key === 'overview' || key === 'status') return 'status'
+  if (key === '2' || key === '并行' || key === 'parallel' || key === 'agents' || key === 'monitor') return 'monitor'
+  if (key === '3' || key === '文件' || key === 'files') return 'files'
+  if (key === '4' || key === 'git') return 'git'
   return 'status'
 }
 
@@ -46,31 +51,48 @@ export function drawerTabLabel(tab) {
 
 /**
  * Render the compact drawer tab bar (and optional horizontal rule) fitted to `width`.
- * Highlights the active tab with brackets and palette accent/selection styling.
+ * Highlights the active tab with brackets and palette accent/selection styling,
+ * and shows an alert badge on the `monitor` tab when `inboxCount > 0`.
  */
 export function renderDrawerTabBar(width = 26, palette = null, {
   tab = 'status',
   focused = false,
   includeDivider = true,
+  inboxCount = 0,
 } = {}) {
   const safeW = Math.max(1, Math.floor(Number(width) || 26))
   const activeTab = normalizeDrawerTab(tab)
-  const { C, reset, accentCol, headingCol, mutedCol, borderCol, selCol } = resolvePanelColors(palette, focused)
+  const badgeCount = Math.max(0, Math.trunc(Number(inboxCount) || 0))
+  const { C, reset, accentCol, headingCol, mutedCol, borderCol, selCol, warnCol } = resolvePanelColors(palette, focused)
 
-  const sep = C && borderCol ? borderCol + ' · ' + reset : ' · '
   const activeStyle = C
     ? (focused ? (selCol || accentCol || headingCol) : (accentCol || headingCol))
     : ''
+  const badgeCol = C ? (warnCol || accentCol || '') : ''
 
   const parts = TAB_ITEMS.map(item => {
+    const hasBadge = item.id === 'monitor' && badgeCount > 0
+    const badgePlain = hasBadge ? '\u00b7' + badgeCount : ''
     if (item.id === activeTab) {
-      const token = `[${item.text}]`
+      const token = `[${item.text}${badgePlain}]`
       return activeStyle ? activeStyle + token + reset : token
     }
-    return C && mutedCol ? mutedCol + item.text + reset : item.text
+    const baseText = C && mutedCol ? mutedCol + item.text + reset : item.text
+    if (!hasBadge) return baseText
+    const badgeStyled = C && badgeCol ? badgeCol + badgePlain + reset : badgePlain
+    return baseText + badgeStyled
   })
 
-  const lines = [clipTo(parts.join(sep), safeW, { ellipsis: '…' })]
+  const wideSep = C && borderCol ? borderCol + ' \u00b7 ' + reset : ' \u00b7 '
+  const wideRow = parts.join(wideSep)
+  let barLine = wideRow
+  if (visibleWidth(wideRow) > safeW) {
+    const tightSep = ' '
+    const tightRow = parts.join(tightSep)
+    barLine = visibleWidth(tightRow) <= safeW ? tightRow : tightRow
+  }
+
+  const lines = [clipTo(barLine, safeW, { ellipsis: '…' })]
   if (includeDivider) {
     const divCol = C ? (focused ? (C.borderFocus || accentCol || borderCol) : borderCol) : ''
     const rule = '─'.repeat(safeW)
@@ -80,8 +102,8 @@ export function renderDrawerTabBar(width = 26, palette = null, {
 }
 
 /**
- * Create a sidepanel workbench drawer controller managing `status` / `files` / `git`
- * tabs, lazy `createFileBrowser`/`createGitPanel` lifecycles, and focus-layer keys.
+ * Create a sidepanel workbench drawer controller managing `status` / `monitor` / `files` / `git`
+ * tabs, lazy read-only panel lifecycles, and focus-layer keys.
  */
 export function createSidepanelDrawer(options = {}) {
   const {
@@ -93,8 +115,15 @@ export function createSidepanelDrawer(options = {}) {
     canShow = null,
     createFileBrowser: injectFileBrowser = createFileBrowser,
     createGitPanel: injectGitPanel = createGitPanel,
+    createMonitorPanel: injectMonitorPanel = createMonitorPanel,
+    monitorStore = null,
+    pinStore = null,
     onUpdate = () => {},
     onInsertMention = null,
+    onSwitchSession = null,
+    onSplitSession = null,
+    onTogglePin = null,
+    onOpenInbox = null,
     onCopyFile = null,
     onCopyGit = null,
     onCopy = null,
@@ -106,6 +135,7 @@ export function createSidepanelDrawer(options = {}) {
   let active = false
   let tab = 'status'
   let focused = false
+  let monitorPanel = null
   let fileBrowser = null
   let gitPanel = null
 
@@ -196,7 +226,41 @@ export function createSidepanelDrawer(options = {}) {
     return gitPanel
   }
 
+  const ensureMonitorPanel = () => {
+    if (!monitorPanel) {
+      monitorPanel = injectMonitorPanel({
+        id: 'drawer-monitor',
+        compact: true,
+        store: monitorStore,
+        monitorStore,
+        pinStore,
+        onUpdate: () => onUpdate(),
+        onSwitchSession: id => {
+          setFocused(false)
+          onSwitchSession?.(id)
+        },
+        onSplitSession: id => {
+          setFocused(false)
+          onSplitSession?.(id)
+        },
+        onTogglePin: onTogglePin ?? (pinStore ? id => pinStore.toggle(id) : null),
+        onOpenInbox: () => {
+          setFocused(false)
+          onOpenInbox?.()
+        },
+        onPromoteSplit: () => onPromoteSplit?.('monitor', monitorPanel),
+        onClose: () => {
+          setFocused(false)
+          onUpdate()
+        },
+        onNotify,
+      })
+    }
+    return monitorPanel
+  }
+
   const startActivePanel = () => {
+    if (tab === 'monitor') return ensureMonitorPanel().start?.()
     if (tab === 'files') return ensureFileBrowser().start?.()
     if (tab === 'git') return ensureGitPanel().start?.()
     return undefined
@@ -205,8 +269,12 @@ export function createSidepanelDrawer(options = {}) {
   const setTab = (nextTab, { focus: shouldFocus } = {}) => {
     const key = String(nextTab ?? '').trim().toLowerCase()
     if (!TAB_SET.has(key)) return false
+    const prevTab = tab
     active = true
     tab = key
+    if (prevTab === 'monitor' && key !== 'monitor') {
+      try { monitorPanel?.stop?.() } catch {}
+    }
     if (shouldFocus !== undefined) setFocused(shouldFocus)
     startActivePanel()
     onUpdate()
@@ -229,6 +297,7 @@ export function createSidepanelDrawer(options = {}) {
 
   const stop = () => {
     setFocused(false)
+    try { monitorPanel?.stop?.() } catch {}
     try { fileBrowser?.stop?.() } catch {}
     try { gitPanel?.stop?.() } catch {}
   }
@@ -253,6 +322,7 @@ export function createSidepanelDrawer(options = {}) {
   }
 
   const activeToolInstance = () => {
+    if (tab === 'monitor') return monitorPanel
     if (tab === 'files') return fileBrowser
     if (tab === 'git') return gitPanel
     return null
@@ -267,20 +337,23 @@ export function createSidepanelDrawer(options = {}) {
     // Preserve Ctrl+C (app:cancel) and SGR mouse events so they keep routing normally.
     if (norm === '\u0003' || /^\u001b\[<\d+;\d+;\d+[Mm]$/u.test(key)) return false
 
-    const currentInst = tab === 'files'
-      ? ensureFileBrowser()
-      : (tab === 'git' ? ensureGitPanel() : null)
+    const currentInst = tab === 'monitor'
+      ? ensureMonitorPanel()
+      : (tab === 'files'
+        ? ensureFileBrowser()
+        : (tab === 'git' ? ensureGitPanel() : null))
 
-    // When inline `/` filtering is active inside files/git, delegate first so
-    // `1`/`2`/`3`/`[`/`]` and `Esc` edit or exit the filter instead of switching tabs.
+    // When inline `/` filtering is active inside monitor/files/git, delegate first so
+    // `1`..`4`/`[`/`]` and `Esc` edit or exit the filter instead of switching tabs.
     if (currentInst?.filtering) {
       if (currentInst.handleKey(norm, key)) onUpdate()
       return true
     }
 
     if (norm === '1') return setTab('status', { focus: true })
-    if (norm === '2') return setTab('files', { focus: true })
-    if (norm === '3') return setTab('git', { focus: true })
+    if (norm === '2') return setTab('monitor', { focus: true })
+    if (norm === '3') return setTab('files', { focus: true })
+    if (norm === '4') return setTab('git', { focus: true })
     if (norm === '[') return stepTab(-1, { focus: true })
     if (norm === ']') return stepTab(1, { focus: true })
 
@@ -302,6 +375,12 @@ export function createSidepanelDrawer(options = {}) {
 
   const renderPanelBody = (width, palette = null, { height = 20, focused: isFocused = focused } = {}) => {
     syncCwd()
+    if (tab === 'monitor') {
+      const inst = ensureMonitorPanel()
+      inst.start?.()
+      const res = inst.renderLines(width, palette, { height, focused: isFocused })
+      return Array.isArray(res?.lines) ? res.lines : []
+    }
     if (tab === 'files') {
       const inst = ensureFileBrowser()
       inst.start?.()
@@ -320,9 +399,11 @@ export function createSidepanelDrawer(options = {}) {
   const renderFocusHint = (width = 120, palette = null) => {
     if (!focused) return ''
     const safeW = Math.max(1, Math.floor(Number(width) || 120))
-    const text = tab === 'files'
-      ? LABELS.hintFiles
-      : (tab === 'git' ? LABELS.hintGit : LABELS.hintStatus)
+    const text = tab === 'monitor'
+      ? LABELS.hintMonitor
+      : (tab === 'files'
+        ? LABELS.hintFiles
+        : (tab === 'git' ? LABELS.hintGit : LABELS.hintStatus))
     const C = palette && palette.reset ? palette : null
     const style = C ? ((C.statusBg || '') + (C.accent || C.statusFg || C.dim || '')) : ''
     const clipped = clipTo(text, safeW, { ellipsis: '…' })
@@ -342,6 +423,7 @@ export function createSidepanelDrawer(options = {}) {
     get tab() { return tab },
     get focused() { return focused },
     get cwd() { return lastCwd },
+    get monitorPanel() { return monitorPanel },
     get fileBrowser() { return fileBrowser },
     get gitPanel() { return gitPanel },
     isActive,

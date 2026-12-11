@@ -102,6 +102,11 @@ const LABELS = defineLabels('cmdSession', {
   exportFailed: '导出失败：',
   noFilesSplit: '当前视图不支持分屏文件浏览',
   noGitSplit: '当前视图不支持分屏 Git 面板',
+  noInboxSupport: '当前视图不支持跨会话待答收件箱',
+  noMonitorSupport: '当前视图不支持并行监控面板',
+  noMonitorSplit: '当前视图不支持分屏并行监控',
+  noPinSupport: '当前视图不支持会话置顶',
+  usagePin: '用法：/pin [list|next|prev|clear]',
 })
 
 const seconds = ms => (Math.round((ms ?? 0) / 100) / 10).toFixed(1) + 's'
@@ -381,6 +386,7 @@ export async function runSessionCommand(text, ctx) {
       const hint = typeof openSplit === 'function'
         ? LABELS.pickSessHintBoth
         : LABELS.pickSessHintOne
+      const isPinned = id => (typeof ctx.isPinned === 'function' ? Boolean(ctx.isPinned(id)) : Boolean(ctx.pinStore?.has?.(id)))
       const showPanel = focusCwd => {
         const previousOffset = focusCwd === undefined ? 0 : (ui.list?.scrollOffset ?? 0)
         const rows = []
@@ -397,9 +403,14 @@ export async function runSessionCommand(text, ctx) {
             },
           })
           if (isFolded) continue
-          group.entries.forEach((entry, position) => {
-            const branch = position === group.entries.length - 1 ? '\u2514 ' : '\u251c '
-            const head = branch + (entry.running ? '\u25cf ' : '  ')
+          const sortedEntries = [...group.entries].sort((a, b) => {
+            const ap = isPinned(a.id) ? 1 : 0
+            const bp = isPinned(b.id) ? 1 : 0
+            return bp - ap
+          })
+          sortedEntries.forEach((entry, position) => {
+            const branch = position === sortedEntries.length - 1 ? '\u2514 ' : '\u251c '
+            const head = branch + (entry.running ? '\u25cf ' : '  ') + (isPinned(entry.id) ? '★ ' : '')
             const titleText = clipWithEllipsis(entry.title, 28)
             const tail = '  ·  ' + shortCwd(entry.cwd) + '  ·  ' + shortAge(entry.updatedAt)
             const row = {
@@ -451,6 +462,47 @@ export async function runSessionCommand(text, ctx) {
     redraw(); return true
   }
 
+  if (text === '/inbox') {
+    if (typeof ctx.openInbox === 'function') await ctx.openInbox()
+    else notify(ctx, LABELS.noInboxSupport, { level: 'warn' })
+    redraw(); return true
+  }
+
+  if (text === '/monitor') {
+    if (typeof ctx.openMonitor === 'function') await ctx.openMonitor()
+    else notify(ctx, LABELS.noMonitorSupport, { level: 'warn' })
+    redraw(); return true
+  }
+
+  if (text === '/pins') {
+    if (typeof ctx.openPins === 'function') await ctx.openPins()
+    else notify(ctx, LABELS.noPinSupport, { level: 'warn' })
+    redraw(); return true
+  }
+
+  if (text === '/pin' || text.startsWith('/pin ')) {
+    const sub = cleanInline(text.slice(4)).toLowerCase()
+    if (!sub) {
+      if (typeof ctx.togglePin === 'function') await ctx.togglePin()
+      else notify(ctx, LABELS.noPinSupport, { level: 'warn' })
+    } else if (sub === 'list') {
+      if (typeof ctx.openPins === 'function') await ctx.openPins()
+      else notify(ctx, LABELS.noPinSupport, { level: 'warn' })
+    } else if (sub === 'next') {
+      if (typeof ctx.cyclePin === 'function') await ctx.cyclePin(1)
+      else notify(ctx, LABELS.noPinSupport, { level: 'warn' })
+    } else if (sub === 'prev') {
+      if (typeof ctx.cyclePin === 'function') await ctx.cyclePin(-1)
+      else notify(ctx, LABELS.noPinSupport, { level: 'warn' })
+    } else if (sub === 'clear') {
+      if (typeof ctx.clearPins === 'function') await ctx.clearPins()
+      else notify(ctx, LABELS.noPinSupport, { level: 'warn' })
+    } else {
+      notify(ctx, LABELS.usagePin, { level: 'warn' })
+    }
+    redraw(); return true
+  }
+
   if (text === '/split' || text.startsWith('/split ')) {
     const arg = cleanInline(text.slice(6))
     if (!arg) {
@@ -488,6 +540,14 @@ export async function runSessionCommand(text, ctx) {
         }
       } else {
         notify(ctx, LABELS.noSplitSupport, { level: 'warn' })
+      }
+      redraw(); return true
+    }
+    if (arg === 'monitor') {
+      if (typeof ctx.openMonitorSplit === 'function') {
+        ctx.openMonitorSplit()
+      } else {
+        notify(ctx, LABELS.noMonitorSplit, { level: 'warn' })
       }
       redraw(); return true
     }

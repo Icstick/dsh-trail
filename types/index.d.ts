@@ -7,6 +7,7 @@ import type { Readable, Writable } from 'node:stream'
 export type SplitKeysMode = 'tmux' | 'alt'
 export type SplitOrientation = 'vertical' | 'horizontal'
 export type McpPermission = 'read-only' | 'allow-prompt-and-readwrite'
+export type NotifyProtocol = 'auto' | 'osc9' | 'osc777' | 'both' | 'off'
 export type ColorCapability = 'none' | 'basic16' | 'ansi256' | 'truecolor'
 export type ColorMode =
   | 'auto'
@@ -102,6 +103,9 @@ export interface TrailConfig {
   asciiArt: boolean
   bellOnPending: boolean
   bellOnTurnEnd: boolean
+  notifyOnBlur?: boolean
+  notifyTurnThresholdMs?: number
+  notifyProtocol?: NotifyProtocol
   mcpPermission?: McpPermission
   locale?: LocaleName
   details: DetailsMap
@@ -797,6 +801,9 @@ export interface OpenSessionOptions {
   isLocalHost?: boolean
   bellOnPending?: boolean
   bellOnTurnEnd?: boolean
+  notifyOnBlur?: boolean
+  notifyTurnThresholdMs?: number
+  notifyProtocol?: NotifyProtocol
   colorMode?: ColorMode
   env?: Record<string, string | undefined>
   stream?: Writable

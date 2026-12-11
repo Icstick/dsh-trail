@@ -55,6 +55,40 @@ export async function withRawScreen({
 }
 
 /**
+ * Temporarily leave alternate screen + raw stdin mode to run an external
+ * interactive process (e.g. $VISUAL / $EDITOR), then restore raw mode, resize
+ * handler, and alternate screen in `finally`.
+ */
+export async function withSuspendedScreen({
+  stdin = null,
+  screen = null,
+  onResize = undefined,
+} = {}, fn) {
+  const wasRaw = Boolean(stdin?.isRaw)
+  const wasPaused = typeof stdin?.isPaused === 'function' ? stdin.isPaused() : false
+  const prevOnResize = screen ? screen.onResize : null
+
+  if (screen) screen.onResize = null
+  try {
+    if (typeof stdin?.setRawMode === 'function') stdin.setRawMode(false)
+  } catch {}
+  stdin?.pause?.()
+  screen?.exit?.()
+
+  try {
+    return typeof fn === 'function' ? await fn() : undefined
+  } finally {
+    screen?.enter?.()
+    screen?.invalidate?.()
+    if (screen) screen.onResize = onResize ?? prevOnResize
+    try {
+      if (typeof stdin?.setRawMode === 'function') stdin.setRawMode(wasRaw)
+    } catch {}
+    if (!wasPaused) stdin?.resume?.()
+  }
+}
+
+/**
  * Clamp `index` and `scrollOffset` within `[0, length)` so the active row
  * remains visible inside `[scrollOffset, scrollOffset + viewSize)`.
  *

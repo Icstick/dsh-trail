@@ -2,6 +2,34 @@
 
 All notable changes to `dsh-trail` are documented in this file.
 
+## [0.7.0] - 2026-12-11
+
+0.6.0 之后的重大体验升级：「重度 TUI + 并行监控 + 右侧状态栏增强」，完整交付 Wave 1–3 与宽屏右侧状态栏增强。对外 `openSession` / SDK / `types/*.d.ts` 保持向后兼容，仅新增可选失焦通知配置字段。
+
+### 用户可见
+
+- **Wave 1 · 全局待答收件箱（`/inbox` / `Ctrl+B i`）**：不再丢弃非当前 Pane 的 `$events` `waterfall` 审批/提问帧，汇总进跨会话待答队列（不抢当前焦点，收到 `cancel` 自动销账），并在顶栏/底栏显示 `⚖︎ N` 角标。`/inbox` 浮层展示来源会话、子代理父子关系、工具名与原因，支持审批原地 `y`/`n`、超时/失败本地丢弃 `x`，以及 `Enter` 跳转 / `s` 分屏打开。
+- **Wave 1 · 失焦桌面通知（`DECSET 1004` + `OSC 9` / `OSC 777`）**：启用终端焦点追踪，仅在终端失焦时对新待答、超过阈值（默认 `10000ms`）的长回合完成以及报错中断发送原生桌面通知，切回终端后立即静音。新增可选配置 `notifyOnBlur`、`notifyTurnThresholdMs` 与 `notifyProtocol`（`auto` / `osc9` / `osc777` / `both` / `off`）。
+- **Wave 2 · 并行监控雷达（`/monitor` / `/split monitor` / `Ctrl+B m`）**：新增只读并行监控面板，基于活跃会话与子代理父子树展示运行态、当前工具、待答、完成/报错、上下文水位与最近活跃时间，支持 Master-Detail 联动（`Enter` 切主会话格、`s` 分屏跟流、`p` 置顶、`/` 实时过滤）。
+- **右侧宽屏状态栏增强（`/sidebar` 四页签）**：
+  - 顶栏常驻 1 行高四页签 `◎总览 · ◉并行 · 📁文件 · ⎇Git`（有跨会话待答时在 `◉并行` 挂提示）。
+  - 中段新增动态 `⚖︎ 待答 / ◉ 并行`（有待答时置顶高亮并提示 `/inbox`，无并发自动折叠隐藏）与零额外 RPC 的 `✎ 近期改动 / 活动`（从 `state.events` 增量提取 Top 4–5 修改文件与最近 3–4 次工具终态 `✓`/`✖︎`）；`▣ 会话` 区异步探测并展示 Git 分支脏状态（如 `dev (M3 ?1)`）。
+  - 按 `maxRows` 严格优先级弹性裁剪（`待答告警` > `上下文/模型/会话核心` > `并行活跃` > `近期改动` > `当前进展` > `看板娘`），高度充裕时看板娘自然沉底锚定。
+- **Wave 3 · 外置编辑器（`Ctrl+X Ctrl+E`）**：挂起终端并调用 `$VISUAL`/`$EDITOR` 编辑临时 `.md` 文件，保存退出后清洗控制符并回填输入框。
+- **Wave 3 · 会话代码块与改动索引（`/code` / `/changes`）**：带 `/` 过滤的浮层列出本会话代码块（语言 + 首行预览 + 轮次，`Enter` 复制、`g` 跳转）与 Agent 修改过的文件（`Enter`/`d` 一键联动 `/git` 看 Diff、`s` 分屏 Diff、`i` 插入 `@路径`）。
+- **Wave 3 · 会话 Pin 与快速轮切（`/pin` / `/pins` / `Ctrl+B p` / `P` / `[` / `]`）**：支持置顶最多 8 个核心会话并在 `/sessions`、`/recent`、`/monitor` 中置顶优先显示与快速前后轮切。
+
+### 内部与工程
+
+- **新增模块**：`src/ui/pending-inbox.mjs`、`src/ui/desktop-notify.mjs`、`src/session/monitor-tree.mjs`、`src/ui/monitor-store.mjs`、`src/ui/monitor-panel.mjs`、`src/ui/external-editor.mjs`、`src/ui/cmd-code-changes.mjs`、`src/ui/pin-store.mjs`；`src/ui/pane.mjs` 新增 `onError` 钩子以捕获 `turn/error` / `agent/error` 中断；`src/ui/raw-screen.mjs` 新增 `withSuspendedScreen`；`src/ui/git-panel.mjs` 新增 `openDiffForPath`。
+- **流量克制与只读边界**：`/monitor` 严格只读且复用现有 `Pane` / `panel-base` / `PaneManager` 接缝（无 4 宫格/无限分屏）；`monitor-store` 对非当前 Pane 的轻量 `/api/remote.mux` 摘要追踪受控上限 `<= 8` 路，走实时流绕过 daemon 缓存回放污染；`selectRecentActivity` 沿用 `WeakMap` 水位缓存，Git 状态采用异步 stale-while-revalidate 探测。
+- **红线与双语一致性**：`dsh-trail/core` 及 `src/session/monitor-tree.mjs`、`src/render/code-blocks.mjs` 保持零 UI/daemon/`smol-toml` 依赖；高风险符号统一携带 `U+FE0E`；所有新增文案完整覆盖 `zh-CN` / `en` 双语 `i18n` 与 4 级色彩 / `NO_COLOR` / 窄屏降级。
+
+### 兼容性
+
+- `openSession` / SDK / `types/*.d.ts` 保持兼容，仅在 `TrailConfig`、`OpenSessionOptions` 与 `config.toml` 新增可选 `notifyOnBlur`、`notifyTurnThresholdMs`、`notifyProtocol`（`NotifyProtocol`）。
+- Bundle 体积（`npm run build`）：`dist/core.mjs` 364668 字节（约 356 KB，零越层）、`dist/dsh-trail.mjs` 1638766 字节、`dist/dsh-trail.cjs` 1649216 字节、`dist/api.mjs` 1415254 字节。
+
 ## [0.6.0] - 2026-12-11
 
 0.5.6 之后的第一个功能版本，合入 `plan/plan.md` 第 6 波之前已落在 `dev` 上的全部内容：宽屏抽屉、双语界面、列表过滤、256 色抖动，外加连接层与内部结构的一轮重构。对外 `openSession` / SDK / `types/*.d.ts` 保持兼容，不需要改调用方。

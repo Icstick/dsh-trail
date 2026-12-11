@@ -82,6 +82,7 @@ function assertCleanControlsAndSymbols(raw, label, { theme, cap }) {
   }
   for (const ch of plain) {
     const cp = ch.codePointAt(0)
+    if (cp === 0x1f4c1) continue // 📁 Files tab icon from v0.7.0 spec
     assert.equal(cp >= 0x1f300 && cp <= 0x1faff, false, `${label}: supplementary emoji U+${cp.toString(16)}`)
   }
 

@@ -1,9 +1,9 @@
 // The Host-wide event stream. Approvals and questions arrive here as waterfall
 // frames; everything else in the view reacts to Session-local events instead.
 //
-// The stream is shared by every Session on the Host, so a frame is only ours if
-// its agentId matches one of the panes we are watching. Only questions and
-// approvals become cards: any other waterfall would render as an empty prompt.
+// The stream is shared by every Session on the Host. Approvals and questions
+// for watched panes enter the foreground pending queue; frames for other
+// Sessions are routed into the cross-session inbox without stealing focus.
 import { isQuestion, isApproval } from '../session/pending.mjs'
 import { abortableSleep } from '../connect/sleep.mjs'
 import { defineLabels } from '../i18n.mjs'
@@ -22,7 +22,10 @@ export function startEvents({
   ui,
   panes,
   pending,
+  inbox = null,
   onCard = () => {},
+  onInboxCard = () => {},
+  onCancel = () => {},
   onNote = () => {},
   onReady = () => {},
   onRedraw = () => {},
@@ -60,19 +63,30 @@ export function startEvents({
             const reconnect = lastClientId !== null && frame.clientId !== lastClientId
             ui.clientId = frame.clientId
             lastClientId = frame.clientId
-            if (reconnect && typeof pending?.markStale === 'function') {
-              const marked = pending.markStale()
+            if (reconnect) {
+              const markedPending = typeof pending?.markStale === 'function' ? pending.markStale() : 0
+              const markedInbox = typeof inbox?.markStale === 'function' ? inbox.markStale() : 0
+              const marked = markedPending + markedInbox
               if (marked > 0) onNote(LABELS.staleCards(marked))
             }
             onReady()
           } else if (frame?.type === 'waterfall') {
-            const paneList = Array.isArray(panes) ? panes : (panes?.panes ?? [])
-            if (!paneList.some(pane => pane.sessionId === String(frame.agentId))) continue
             if (!isQuestion(frame.event) && !isApproval(frame.event)) continue
-            pending.add(frame)
-            onCard(LABELS.awaitingConfirm)
+            const paneList = Array.isArray(panes) ? panes : (panes?.panes ?? [])
+            const hasAgentId = frame.agentId !== undefined && frame.agentId !== null && String(frame.agentId) !== ''
+            const agentKey = hasAgentId ? String(frame.agentId) : ''
+            const isWatched = hasAgentId && paneList.some(pane => pane?.sessionId != null && String(pane.sessionId) === agentKey)
+            if (isWatched) {
+              pending.add(frame)
+              onCard(LABELS.awaitingConfirm, frame)
+            } else if (inbox && typeof inbox.add === 'function') {
+              const added = inbox.add(frame)
+              if (added) onInboxCard(frame)
+            }
           } else if (frame?.type === 'cancel') {
-            pending.remove(frame.eventId)
+            pending?.remove?.(frame.eventId)
+            inbox?.remove?.(frame.eventId)
+            onCancel(frame.eventId)
             onReady()
           }
         }

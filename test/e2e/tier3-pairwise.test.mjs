@@ -29,7 +29,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 function makeTempDir(t, prefix = 'dsh-e2e-t3-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
   t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   return dir
 }

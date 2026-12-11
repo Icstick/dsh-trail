@@ -267,8 +267,8 @@ test('sidepanel and sidepanel-drawer switch dynamically while preserving SECTION
 
   const tabsZh = stripAnsi(renderDrawerTabBar(38, null, { tab: 'status', focused: true }).join('\n'))
   const tabsEn = withLocale('en', () => stripAnsi(renderDrawerTabBar(38, null, { tab: 'status', focused: true }).join('\n')))
-  assert.match(tabsZh, /\[◎进展\].*📁文件.*⎇Git/)
-  assert.match(tabsEn, /\[◎Status\].*📁Files.*⎇Git/)
+  assert.match(tabsZh, /\[◎总览\].*◉并行.*📁文件.*⎇Git/)
+  assert.match(tabsEn, /\[◎Overview\].*◉Agents.*📁Files.*⎇Git/)
 })
 
 test('status-bar switches dynamically between zh-CN and en', () => {

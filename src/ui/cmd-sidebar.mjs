@@ -1,12 +1,12 @@
 // Slash command `/sidebar` (alias `/drawer`) for controlling the wide-screen
-// sidepanel workbench drawer (`status` / `files` / `git` / `next` / `focus` / `close`).
+// sidepanel workbench drawer (`status` / `monitor` / `files` / `git` / `next` / `focus` / `close`).
 import { notifyNote } from './cmd-helpers.mjs'
 import { breakpoint } from './responsive.mjs'
 import { drawerTabLabel } from './sidepanel-drawer.mjs'
 import { defineLabels } from '../i18n.mjs'
 
 const LABELS = defineLabels('cmdSidebar', {
-  usageSidebar: '用法：/sidebar [status|files|git|next|focus|close]',
+  usageSidebar: '用法：/sidebar [status|monitor|files|git|next|focus|close]',
   unsupported: '当前视图不支持侧边栏抽屉',
   narrowScreen: '当前终端宽度不足 120 列，未显示侧边栏',
   splitActive: '分屏模式下未显示侧边栏（可用 Ctrl+B z 切回单窗格）',
@@ -14,10 +14,10 @@ const LABELS = defineLabels('cmdSidebar', {
   closed: '已关闭侧边栏抽屉',
   unfocused: '已退出侧边栏焦点，回到输入框',
   switchedStatus: '侧边栏已切换至：进展',
-  focusedTab: label => '侧边栏已聚焦：' + label + '（1/2/3 切页 · Esc 返回输入）',
+  focusedTab: label => '侧边栏已聚焦：' + label + '（1-4 切页 · Esc 返回输入）',
 })
 
-const VALID_SUBS = new Set(['', 'status', 'files', 'git', 'next', 'focus', 'close'])
+const VALID_SUBS = new Set(['', 'status', 'monitor', 'files', 'git', 'next', 'focus', 'close'])
 
 function resolveUnavailableReason(ctx, drawer) {
   const fromDrawer = typeof drawer?.checkAvailability === 'function' ? drawer.checkAvailability() : null
@@ -98,7 +98,7 @@ export async function runSidebar(text, ctx) {
   } else if (arg === 'status') {
     drawer.setTab('status', { focus: false })
     notify(ctx, LABELS.switchedStatus, { level: 'info' })
-  } else if (arg === 'files' || arg === 'git') {
+  } else if (arg === 'monitor' || arg === 'files' || arg === 'git') {
     drawer.setTab(arg, { focus: true })
     notify(ctx, LABELS.focusedTab(drawerTabLabel(arg)), { level: 'info' })
   } else if (arg === 'next') {

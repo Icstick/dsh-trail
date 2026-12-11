@@ -11,6 +11,8 @@ import {
   MAX_PANEL_PREVIEW_LINES,
   cleanPanelLine,
   cleanPanelMultiline,
+  toPosixPath,
+  foldPathCase,
   resolveSafePanelPath,
   readSafeTextFile,
   normalizePanelKey,
@@ -58,6 +60,7 @@ const LABELS = defineLabels('gitPanel', {
   noMatch: '无匹配项（Esc 清除筛选）',
   hintDiff: 'j/k 滚动 · PgUp/PgDn 翻页 · Backspace/h 返回 · i 插入@ · y 复制 · q 关闭',
   hintList: 'Tab 切页 · j/k 移动 · Enter Diff · / 筛选 · i 插入@ · y 复制 · r 刷新 · s 分屏',
+  noDiffForPath: p => '该文件暂无未提交变更: ' + p,
 })
 
 const READ_ONLY_GIT_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'show'])
@@ -357,6 +360,8 @@ export function createGitPanel(options = {}) {
   let stopped = false
   let refreshEpoch = 0
   let diffEpoch = 0
+  let activeRefreshPromise = null
+  let hasLoadedOnce = false
   let pane = null
 
   const listViewport = createScrollViewport(16)
@@ -472,51 +477,60 @@ export function createGitPanel(options = {}) {
     return LABELS.statusSummary(groups.staged.length, groups.unstaged.length, groups.untracked.length)
   }
 
-  const refresh = async () => {
-    if (stopped) return
+  const refresh = () => {
+    if (stopped) return Promise.resolve()
     if (!isLocal) {
       notifyUpdate()
-      return
+      return Promise.resolve()
     }
     const myEpoch = ++refreshEpoch
     loading = true
-    const [statusRes, logRes] = await Promise.allSettled([
-      execGit(['status', '--porcelain=v2', '--branch']),
-      execGit(['log', '-n', '20', '--pretty=format:%h%x1f%cr%x1f%an%x1f%s']),
-    ])
-    if (stopped || myEpoch !== refreshEpoch) return
+    const task = (async () => {
+      try {
+        const [statusRes, logRes] = await Promise.allSettled([
+          execGit(['status', '--porcelain=v2', '--branch']),
+          execGit(['log', '-n', '20', '--pretty=format:%h%x1f%cr%x1f%an%x1f%s']),
+        ])
+        if (stopped || myEpoch !== refreshEpoch) return
 
-    loading = false
-    if (statusRes.status === 'rejected') {
-      notGitRepo = isNotGitRepoError(statusRes.reason)
-      error = notGitRepo ? '' : (formatErrorMessage(statusRes.reason) || LABELS.statusFailed)
-      branch = { head: '', oid: '', upstream: '', ahead: 0, behind: 0 }
-      staged = []
-      unstaged = []
-      untracked = []
-      commits = []
-      clampCursors()
-      notifyUpdate()
-      return
-    }
+        loading = false
+        hasLoadedOnce = true
+        if (statusRes.status === 'rejected') {
+          notGitRepo = isNotGitRepoError(statusRes.reason)
+          error = notGitRepo ? '' : (formatErrorMessage(statusRes.reason) || LABELS.statusFailed)
+          branch = { head: '', oid: '', upstream: '', ahead: 0, behind: 0 }
+          staged = []
+          unstaged = []
+          untracked = []
+          commits = []
+          clampCursors()
+          notifyUpdate()
+          return
+        }
 
-    notGitRepo = false
-    error = ''
-    const parsedStatus = parsePorcelainV2(statusRes.value)
-    branch = parsedStatus.branch
-    staged = parsedStatus.staged
-    unstaged = parsedStatus.unstaged
-    untracked = parsedStatus.untracked
+        notGitRepo = false
+        error = ''
+        const parsedStatus = parsePorcelainV2(statusRes.value)
+        branch = parsedStatus.branch
+        staged = parsedStatus.staged
+        unstaged = parsedStatus.unstaged
+        untracked = parsedStatus.untracked
 
-    if (logRes.status === 'fulfilled') {
-      commits = parseGitLog(logRes.value)
-    } else if (isEmptyHistoryError(logRes.reason)) {
-      commits = []
-    } else {
-      commits = []
-    }
-    clampCursors()
-    notifyUpdate()
+        if (logRes.status === 'fulfilled') {
+          commits = parseGitLog(logRes.value)
+        } else if (isEmptyHistoryError(logRes.reason)) {
+          commits = []
+        } else {
+          commits = []
+        }
+        clampCursors()
+        notifyUpdate()
+      } finally {
+        if (activeRefreshPromise === task) activeRefreshPromise = null
+      }
+    })()
+    activeRefreshPromise = task
+    return task
   }
 
   const loadUntrackedDiff = entry => {
@@ -690,6 +704,97 @@ export function createGitPanel(options = {}) {
     diffViewport.reset()
     notifyUpdate()
     return true
+  }
+
+  const normalizeMatchPath = value =>
+    foldPathCase(toPosixPath(String(value ?? '')).replace(/^\.\//u, '').replace(/\/+$/u, ''))
+
+  const openDiffForPath = async targetPath => {
+    if (stopped) return { ok: false, reason: 'stopped' }
+    if (!isLocal) {
+      emitNotice(LABELS.remoteOnlyLocal, 'warn')
+      return { ok: false, reason: 'remote' }
+    }
+
+    const raw = String(targetPath ?? '').trim()
+    if (!raw) {
+      emitNotice(LABELS.noDiffForPath(''), 'info')
+      return { ok: false, reason: 'no-diff' }
+    }
+
+    const safe = resolveSafePanelPath(cwd, toPosixPath(raw))
+    if (!safe) {
+      emitNotice(LABELS.pathOutside, 'warn')
+      return { ok: false, reason: 'outside' }
+    }
+
+    const normTarget = normalizeMatchPath(safe.rel)
+    if (!normTarget) {
+      emitNotice(LABELS.noDiffForPath(cleanPanelLine(raw)), 'info')
+      return { ok: false, reason: 'no-diff' }
+    }
+
+    let didRefresh = false
+    while (activeRefreshPromise) {
+      await activeRefreshPromise.catch(() => {})
+      didRefresh = true
+    }
+    if (!hasLoadedOnce) {
+      await refresh()
+      didRefresh = true
+      while (activeRefreshPromise) {
+        await activeRefreshPromise.catch(() => {})
+      }
+    }
+    if (stopped) return { ok: false, reason: 'stopped' }
+
+    if (notGitRepo) {
+      emitNotice(LABELS.notRepoBody, 'warn')
+      return { ok: false, reason: 'not-repo' }
+    }
+    if (error) {
+      emitNotice(error, 'warn')
+      return { ok: false, reason: 'error' }
+    }
+
+    const findMatch = () => {
+      const searchOrder = [...unstaged, ...staged, ...untracked]
+      return searchOrder.find(entry => normalizeMatchPath(entry.path) === normTarget)
+        ?? searchOrder.find(entry => entry.origPath && normalizeMatchPath(entry.origPath) === normTarget)
+        ?? null
+    }
+
+    let matched = findMatch()
+    if (!matched && !didRefresh) {
+      await refresh()
+      while (activeRefreshPromise) {
+        await activeRefreshPromise.catch(() => {})
+      }
+      if (stopped) return { ok: false, reason: 'stopped' }
+      if (notGitRepo) {
+        emitNotice(LABELS.notRepoBody, 'warn')
+        return { ok: false, reason: 'not-repo' }
+      }
+      if (error) {
+        emitNotice(error, 'warn')
+        return { ok: false, reason: 'error' }
+      }
+      matched = findMatch()
+    }
+
+    if (!matched) {
+      emitNotice(LABELS.noDiffForPath(cleanPanelLine(safe.rel)), 'info')
+      return { ok: false, reason: 'no-diff' }
+    }
+
+    tab = 'status'
+    filter = ''
+    filtering = false
+    listViewport.reset()
+    const idx = statusEntries().indexOf(matched)
+    statusCursor = idx >= 0 ? idx : 0
+    await openDiff()
+    return { ok: true, entry: matched }
   }
 
   const moveSelection = delta => {
@@ -1099,6 +1204,7 @@ export function createGitPanel(options = {}) {
     mode = 'list'
     diff = null
     diffEpoch += 1
+    hasLoadedOnce = false
     filter = ''
     filtering = false
     statusCursor = 0
@@ -1173,6 +1279,7 @@ export function createGitPanel(options = {}) {
     getSubtitle: currentSubtitle,
     refresh,
     openDiff,
+    openDiffForPath,
     leaveDiff,
     renderLines,
     handleKey,

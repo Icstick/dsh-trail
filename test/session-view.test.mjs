@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openSession } from '../src/ui/session-view.mjs'
 import { clearGitBranchCache, refreshGitBranch } from '../src/ui/status-bar.mjs'
+import { clearGitStatusCache, refreshGitStatusSummary } from '../src/ui/session-metrics.mjs'
 import { SPIN_FRAMES } from '../src/ui/spin.mjs'
 import { stripAnsi } from '../src/ui/width.mjs'
 import { paletteOf } from '../src/ui/palette.mjs'
@@ -1153,8 +1154,10 @@ test('openSession initializes safeConfig.processStyle from runtime override for 
       await done
     }
   } finally {
+    await refreshGitStatusSummary(root).catch(() => {})
     clearGitBranchCache()
-    rmSync(root, { recursive: true, force: true })
+    clearGitStatusCache()
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 

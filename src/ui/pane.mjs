@@ -54,6 +54,7 @@ export function createPane({
   rpc,
   onUpdate = () => {},
   onTurnEnd = null,
+  onError = null,
   wait,
   onTrim = null,
   maxEvents,
@@ -194,7 +195,12 @@ export function createPane({
         }
         pane.extra.turnStartedAt = null
         turnStartEventTime = null
-        if (wasRunning) onTurnEnd?.(pane, outcome.event)
+        if (wasRunning && (typeof onError !== 'function' || type !== 'turn/error')) {
+          onTurnEnd?.(pane, outcome.event)
+        }
+      }
+      if (type === 'turn/error' || type === 'agent/error') {
+        onError?.(pane, outcome.event)
       }
       if (REFRESH_PROJECTION_EVENTS.has(type)) {
         refreshProjections({ immediate: type !== 'step/end' })
