@@ -10,7 +10,8 @@ DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与
 
 - **直连 DSH Host**：走 HTTP RPC 与 WebSocket 流，不依赖 DSH 内部包。
 - **自动发现本机端口**：无参启动优先连 `127.0.0.1:3080`，无响应时自动探测本机监听端口。
-- **全屏 TUI**：主菜单、会话搜索、左右/上下分屏、宽屏右侧信息栏（`>=120` 列）、命令与文件补全、审批与提问卡片、6 套主题（`theme = "auto"` 时按终端底色自动选）。
+- **全屏 TUI**：主菜单、会话搜索、左右/上下分屏、宽屏右侧信息栏与 `/sidebar` 三页签抽屉（进展 / Files / Git，`>=120` 列）、命令与文件补全、审批与提问卡片、6 套主题（`theme = "auto"` 时按终端底色自动选）、`zh-CN` / `en` 双语界面（`/lang` 切换，默认 `zh-CN`）。
+- **列表实时过滤**：`/sessions`、`/model`、`/help`、`/trajectory`、`/split` 的列表里按 `/` 输入关键词即时过滤。
 - **顶栏与过程展示**：顶栏布局 `B`（双层工作台）/ `C`（单行静态身份）可选，过程事件 `1`（左轨）/ `2`（聚合步骤树）/ `3`（语义微胶囊）三档风格，Truecolor 分级配色与行级差分渲染。
 - **管道友好**：`list` / `tail` / `copy` / `export` / `send` / `doctor` 均可在非 TTY 下运行，支持 `--json`。
 - **离线帧缓存**：`dsh-trail serve` 后台记录事件帧到 `~/.dsh-trail/cache`，重开终端时先回放再续传。
@@ -160,9 +161,12 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | 命令 | 说明 |
 |---|---|
 | `/home` | 返回主菜单 |
-| `/sessions [关键词]` | 列出并切换会话（面板内按 `s` 分屏打开） |
+| `/sessions [关键词]` | 列出并切换会话（面板内按 `s` 分屏打开，按 `/` 实时过滤） |
 | `/recent` | 最近会话快捷切换 |
-| `/split [new\|vertical\|horizontal\|关键词]` | 分屏打开会话 |
+| `/split [new\|vertical\|horizontal\|关键词]` | 分屏打开会话（列表内按 `/` 过滤） |
+| `/files` / `/git` | 文件树 / Git 面板；`/git` 内 `Tab` 切页、`/` 过滤、`i` 把选中路径作为 `@路径` 插入输入框 |
+| `/sidebar [status\|files\|git\|next\|focus\|close]`（别名 `/drawer`） | 宽屏侧边栏抽屉：进展 / Files / Git 三个页签 |
+| `/lang [zh-CN\|en]`（别名 `/locale`） | 切换界面语言 |
 | `/new [工作区序号\|目录]` | 新建会话 |
 | `/find <关键词>` | 搜索已加载消息并跳转 |
 | `/details [类别] [档位]` | 调整消息详细度（如 `/details system hidden\|collapsed\|full`） |
@@ -172,7 +176,7 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/artpack [default\|engineering\|atelier]` | 切换内置视觉风格（`default` 基线 / `engineering` 工程风 / `atelier` 画室风）；代码块里的 `diff` 会按增删着色并强调改动片段 |
 | `/mascot [auto\|idle\|slacking\|working\|duo\|preview]` | 看板娘姿态（`preview` 一次看全部） |
 | `/border [on\|off]` | 开关全屏外边框 |
-| `/model [序号 \| global <序号>]` | 查看或切换模型 |
+| `/model [序号 \| global <序号>]` | 查看或切换模型（列表内按 `/` 过滤） |
 | `/rename <标题>` / `/fork [atSeq]` | 重命名 / 分叉会话 |
 | `/archive` / `/unarchive` | 归档 / 恢复会话 |
 | `/workspace [序号 \| new \| rename \| delete \| up \| down]` | 管理工作区 |
@@ -181,8 +185,8 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/fold` / `/unfold` | 折叠选中消息 / 全部展开 |
 | `/copy [code [序号]]` | 通过 OSC52 复制消息或代码块 |
 | `/export [文件] [--format md\|html\|json] [--tools]` | 导出当前会话（Markdown / HTML / JSON） |
-| `/trajectory` | 查看本轮轨迹并跳转 |
-| `/help` / `/quit` | 帮助 / 退出 |
+| `/trajectory` | 查看本轮轨迹并跳转（列表内按 `/` 过滤） |
+| `/help` / `/quit` | 帮助（可按 `/` 过滤） / 退出 |
 
 ## 作为 MCP 服务端
 
@@ -229,6 +233,7 @@ base = "http://127.0.0.1:3080"
 # allow_insecure = false
 
 # theme = "midnight"   # 或 "auto"：启动时查询终端底色，亮底自动用 paper-light
+# locale = "zh-CN"            # 界面语言：zh-CN（默认）/ en；也可在主菜单偏好或 /lang 里切换
 # artPack = "default"
 # statusBarLayout = "C"        # 顶栏布局：B（双层工作台）/ C（单行静态身份 + 输入分割线瞬态）
 # processStyle = 2             # 过程事件风格：1（左轨）/ 2（聚合步骤树）/ 3（语义微胶囊）
@@ -242,7 +247,7 @@ base = "http://127.0.0.1:3080"
 # orientation = "vertical"
 ```
 
-常用环境变量：`DSH_HOME`、`DSH_TRAIL_CONFIG`、`DSH_TRAIL_CACHE`、`DSH_TRAIL_BASE`、`DSH_TRAIL_COOKIE_FILE`、`DSH_TRAIL_DSH`。
+常用环境变量：`DSH_HOME`、`DSH_TRAIL_CONFIG`、`DSH_TRAIL_CACHE`、`DSH_TRAIL_BASE`、`DSH_TRAIL_COOKIE_FILE`、`DSH_TRAIL_DSH`。界面语言另可用 `DSH_TRAIL_LANG` / `DSH_TRAIL_LOCALE` 指定（优先于配置文件）；不读宿主的 `LANG`。
 
 ## 系统服务模板
 

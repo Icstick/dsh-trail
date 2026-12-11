@@ -2,6 +2,39 @@
 
 All notable changes to `dsh-trail` are documented in this file.
 
+## [0.6.0] - 2026-12-11
+
+0.5.6 之后的第一个功能版本，合入 `plan/plan.md` 第 6 波之前已落在 `dev` 上的全部内容：宽屏抽屉、双语界面、列表过滤、256 色抖动，外加连接层与内部结构的一轮重构。对外 `openSession` / SDK / `types/*.d.ts` 保持兼容，不需要改调用方。
+
+### 用户可见
+
+- **宽屏侧边栏抽屉（`a5f5f85`）**：宽屏下 `/sidebar`（别名 `/drawer`）打开三页签抽屉——进展 / Files / Git，`/sidebar [status|files|git|next|focus|close]` 切页与焦点。
+- **双语界面（`0dd2e83`）**：`/lang`（别名 `/locale`）在 `zh-CN` 与 `en` 之间切换。默认 `zh-CN`，**不读宿主的 `LANG`**——终端环境是英文不代表用户想要英文界面；要改就用环境变量 `DSH_TRAIL_LANG` / `DSH_TRAIL_LOCALE`（优先于配置）、`config.toml` 的 `locale`，或 Home 偏好里切。新增可选 `locale` 字段，缺省行为不变。
+- **列表按 `/` 实时过滤**：`/sessions`、`/model`、`/help`、`/trajectory`、`/split` 共用同一个可过滤列表层（`0755cc0`）。`/git` 面板补 `i` 把选中项作为 `@路径` 插入输入框、`/` 过滤（`a391288`）。
+- **256 色终端的立绘与 Logo（`d50a985`）**：不再硬量化到最近的 256 色格，改用 OKLab 空间 + Bayer 抖动；Logo B 的渐变随主题与 artPack 配色。立绘改为 Q 版，Logo B 为 10px（`2ee035d`）。
+
+### 连接与性能
+
+- **单连接多路复用（`0c32293`）**：`/api/remote.mux` 把多个会话流合到一条连接上。背压按逻辑流隔离，一个慢流不再暂停共享 socket、拖住其他流。
+- **端到端 `AbortSignal`**：取消信号从调用方一路传到底层请求，不再停在中间层。
+- **异步 `probe`**：端口探测不再同步阻塞，消除 Windows 上的启动卡顿。
+- **`--boot` 的 Host 输出改写文件（`e8d624c`）**：Host 原先把输出写到管道，客户端一退出管道断开，Host 就吃 `EPIPE` 死掉；写文件后两者生命周期解耦。
+- **热点优化（`d563ac5`）**：`syntax`、`width`、`markdown`、`export`、`sanitize`、`cache`。
+
+### 内部与工程
+
+- **回合与事件**：`TurnTracker` 状态机取代 `promptAndWait` 里散落的竞态判断（0.5.5 已点名要留给它做结构性根治）；事件流 `$events` 封装（`1d3de2a`）。
+- **daemon / doctor / MCP（`5999f1c`）**：`daemon` 拆成 `pid` / `lock` / `ipc`；`doctor` 分 5 个检查域；MCP 以 `TOOL_SPECS` 单表声明工具，带 `annotations`，并支持断线重连。
+- **UI 结构**：`AppearanceStore`、`PaneManager`（`6dfda2b`）、`panel-base` 与封闭的 Pane 接缝（`a391288`）、显式 `FoldState`、带缓存的 `session-metrics`、共享 `ansi.mjs`（`3fe2052`）、共享 `input-editor` / raw-screen / card（`0755cc0`）。
+- **净化与文案**：R7 三档净化并保留 `Tab`；R9 文案表收口，布局与文案解耦（`0dd2e83`）。`dsh-trail/core` 零越层（`a6c9f33`），由 `test/core-entry.test.mjs` 传递闭包守卫。
+- **缺陷修复（`1c921e0`）**：状态栏分支异步查到后没有重绘，顶栏停在旧值；Linux 上临时仓里的 `node_modules` 符号链接被当成工作区内容，已排除。
+- **测试与 CI**：测试 1302 条（本机 1300 通过、2 skip）；CI 纳入 harness 与 tier3/4。`checkout` 升到 v7.0.1、`setup-node` 升到 v7.2.0。
+
+### 兼容性
+
+- `openSession` / SDK / `types/*.d.ts` 不变，仅新增可选 `locale`。
+- `dist/core.mjs`：`npm run build` 实际输出 357309 字节（约 349 KB），0.5.6 计划文档里记的是约 264 KB，增加主要是新进核心闭包的内容，没有越层。`dist/dsh-trail.mjs` 1481667、`dist/dsh-trail.cjs` 1491208、`dist/api.mjs` 1258148 字节。
+- 内部模块已删除：`src/cli/home-menu.mjs`、`src/ui/file-pane.mjs`、`src/ui/git-pane.mjs`、`src/session/{prompt,turn-events,turn-recorder}.mjs`，对应单测一并移除。直接深引这些路径的代码需要改；公开入口不受影响。
 ## [0.5.6] - 2026-12-07
 
 0.5.5 没发出来：release 在六个平台的单元测试上全红。红的是测试自己的假设，不是产品代码——修的是三条断言，产品行为一行没动。
