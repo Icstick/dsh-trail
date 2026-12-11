@@ -47,6 +47,7 @@ export function createScreenView(ctx) {
     isLocalHost = true,
     version = '0.4.0',
     hasPendingFor = null,
+    onBranchUpdate = null,
   } = ctx
 
   const details = appearance.details
@@ -285,6 +286,7 @@ export function createScreenView(ctx) {
       showBranch: isShowBranchOn(),
       showSparkline: isShowSparklineOn(),
       isLocalHost: isLocalHostOn(),
+      onBranchUpdate,
       now,
     })
     const divider = renderBottomDivider(statusState, statusExtra, columns, {

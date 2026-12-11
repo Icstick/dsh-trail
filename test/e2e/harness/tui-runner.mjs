@@ -1364,7 +1364,7 @@ export function createTempArtPackWorkspace(options = {}) {
 
     const excludePath = path.join(dir, '.git', 'info', 'exclude')
     fs.mkdirSync(path.dirname(excludePath), { recursive: true })
-    fs.appendFileSync(excludePath, '\nnode_modules/\n.e2e-home/\n', 'utf8')
+    fs.appendFileSync(excludePath, '\nnode_modules\n.e2e-home/\n', 'utf8')
 
     git(['add', '-A'])
     git(['commit', '-q', '-m', 'baseline'])

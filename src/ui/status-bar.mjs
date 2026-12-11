@@ -176,7 +176,7 @@ const resolveSharedTokens = (state, extra = {}, width = 0, opts = {}) => {
     ? (opts?.branch !== undefined
       ? (opts.branch ? cleanInline(opts.branch) : null)
       : (cleanInline(state?.header?.gitBranch ?? state?.projections?.gitBranch ?? state?.projections?.values?.gitBranch ?? '')
-        || resolveGitBranch(rawCwd, { isLocal: isLocalHost, now })))
+        || resolveGitBranch(rawCwd, { isLocal: isLocalHost, now, onUpdate: opts?.onBranchUpdate })))
     : null
 
   let dirPart = ''

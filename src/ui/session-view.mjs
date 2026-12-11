@@ -567,6 +567,8 @@ export async function openSession({
     cursor: () => bottom.cursor,
     getUnitCache: pane => paneCaches.get(pane),
     isLocalHost: resolvedIsLocalHost,
+    // Async branch lookup finished after the first paint: repaint so the header shows it.
+    onBranchUpdate: () => requestUrgentRedraw(),
     hasPendingFor: sid => {
       const target = String(sid)
       return pending.first?.agentId !== undefined && String(pending.first.agentId) === target
