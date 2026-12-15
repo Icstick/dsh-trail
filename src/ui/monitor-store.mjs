@@ -7,6 +7,7 @@ import { buildSessionIndex, cleanInline } from '../session/session-index.mjs'
 import { buildMonitorTree, flattenMonitorTree, DEFAULT_RECENT_DONE_MS } from '../session/monitor-tree.mjs'
 import { selectSessionMetrics } from './session-metrics.mjs'
 import { eventText } from '../render/text.mjs'
+import { turnVerdictOf } from '../session/turn-tracker.mjs'
 
 const previewOf = event => cleanInline(eventText(event)).slice(0, 160)
 
@@ -42,6 +43,18 @@ const extractErrorMessage = ev => {
     ?? data.reason
     ?? ''
   return cleanInline(raw, 'error')
+}
+
+// Older Hosts used flat flags; newer ones encode the outcome under reason.kind.
+const turnOutcome = ev => {
+  const verdict = turnVerdictOf(ev)
+  if (verdict?.status === 'error') return { status: 'error', message: cleanInline(verdict.error) }
+  if (verdict?.status === 'cancelled') return { status: 'cancelled', message: '' }
+  const data = ev.data
+  if (data?.isError === true || data?.status === 'error' || data?.error) {
+    return { status: 'error', message: extractErrorMessage(ev) }
+  }
+  return { status: 'done', message: '' }
 }
 
 const extractToolName = ev => {
@@ -144,14 +157,10 @@ const derivePaneSummary = (pane, now) => {
     if (!hitTurnBoundary && (type === 'turn/end' || type === 'turn/completed')) {
       hitTurnBoundary = true
       if (!running) {
-        const isErr = ev.data?.isError === true || ev.data?.status === 'error' || Boolean(ev.data?.error)
-        if (isErr) {
-          lastStatus = 'error'
-          lastError = extractErrorMessage(ev)
-        } else {
-          lastStatus = 'done'
-          seekResult = true
-        }
+        const outcome = turnOutcome(ev)
+        lastStatus = outcome.status
+        lastError = outcome.message
+        seekResult = lastStatus === 'done'
         completedAt = isFiniteNumber(ev.time) ? ev.time : null
       }
       continue
@@ -381,19 +390,20 @@ export function createMonitorStore(options = {}) {
       } else if (isFiniteNumber(data.durationMs)) {
         durationMs = Math.max(0, data.durationMs)
       }
-      const isErr = data.isError === true || data.status === 'error' || Boolean(data.error)
-      const errMsg = isErr ? extractErrorMessage(ev) : ''
+      const outcome = turnOutcome(ev)
+      const isErr = outcome.status === 'error'
+      const errMsg = outcome.message
       summary.running = false
       summary.currentTool = ''
       openTools.clear()
-      summary.lastStatus = isErr ? 'error' : 'done'
+      summary.lastStatus = outcome.status
       summary.lastError = errMsg
       summary.completedAt = isLive ? endTs : (isFiniteNumber(ev.time) ? ev.time : endTs)
       if (durationMs !== null) summary.lastTurnDurationMs = durationMs
       summary.turnStartedAt = null
       watcher.turnStartEventTime = null
       changed = true
-      if (isLive) {
+      if (isLive && outcome.status !== 'cancelled') {
         try {
           onTurnEvent?.({
             sessionId: watcher.sessionId,

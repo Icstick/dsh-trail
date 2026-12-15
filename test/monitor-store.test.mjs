@@ -26,6 +26,11 @@ test('task preview shows only the latest completed turn and expires after a minu
   assert.equal(store.getRows()[0].node.resultPreview, '')
   now += 61000
   assert.equal(store.getRows()[0].node.status, 'idle')
+  events.push({ type: 'turn/end', time: now, data: { reason: { kind: 'error', error: { message: 'missing key' } } } })
+  assert.equal(store.getRows()[0].node.status, 'error')
+  assert.equal(store.getRows()[0].node.lastError, 'missing key')
+  events.push({ type: 'turn/end', time: now, data: { reason: { kind: 'cancelled' } } })
+  assert.equal(store.getRows()[0].node.status, 'idle')
 })
 
 test('createMonitorStore enforces MAX_MONITOR_WATCHERS = 8, skips open panes, and never calls replayFollow', async t => {
@@ -218,6 +223,11 @@ test('createMonitorStore fires onTurnEvent only on live event frames (never init
   assert.equal(summary[0].status, 'error')
   assert.equal(summary[0].lastError, 'fatal crash')
   assert.equal('events' in summary[0], false, 'summary must not retain transcript events')
+  queue.push({ type: 'event', event: { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'missing key' } } } } })
+  notifyNext?.()
+  await flush()
+  assert.equal(turnEvents[2].isError, true)
+  assert.equal(turnEvents[2].errorMessage, 'missing key')
 })
 
 test('createMonitorStore supports refcounted setActive(bool, holderId), periodic pollTimer, and refreshNow RPC error handling', async t => {

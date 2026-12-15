@@ -414,6 +414,26 @@ test('command palette searches commands, sessions and file references without se
   assert.ok(!host.getRequests().some(r => ['session/prompt', 'session/rename'].includes(r.rpcMethod)))
 })
 
+test('/usage aggregates listed sessions and opens model details without sending a prompt', async t => {
+  const host = await createLoopbackHost({ authMode: 'hmac' })
+  t.after(() => host.close())
+  host.seedSession({ sessionId: 'first', title: 'Main Desk' })
+  host.seedSession({ sessionId: 'second', title: 'Worker Desk', origin: 'subagent',
+    projections: { tokenUsage: { inputTokens: 32, outputTokens: 14 } } })
+  const tui = await spawnTui(['open', 'first'], {
+    base: host.url, secret: host.secret, columns: 120, rows: 26, configToml: 'showBranch = false\n',
+  })
+  t.after(() => tui.close())
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('Main Desk')))
+  tui.sendKeys('/usage\r')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('输入 832') && r.includes('输出 414')))
+  tui.sendKeys('/worker')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('输入 32 (1/1)')))
+  tui.sendKeys('\r')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('最近使用 deepseek-official/deepseek-chat')))
+  assert.ok(!host.getRequests().some(r => r.rpcMethod === 'session/prompt'))
+})
+
 test('/tasks opens running sessions from the task center without sending a prompt', async t => {
   const host = await createLoopbackHost({ authMode: 'hmac' })
   t.after(() => host.close())

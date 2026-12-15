@@ -181,6 +181,7 @@ export const EN_LABELS = Object.freeze({
     cmdInbox: 'Cross-session pending inbox',
     cmdMonitor: 'Read-only parallel monitor radar',
     cmdTasks: 'Parallel tasks, pending and errors first',
+    cmdUsage: 'Session tokens, context and last used model',
     cmdFiles: 'Read-only file browser [subpath]',
     cmdGit: 'Read-only Git status & commits panel',
     cmdCode: 'Session code blocks index [query]',
@@ -304,7 +305,13 @@ export const EN_LABELS = Object.freeze({
     doneClose: ' left)',
   }),
 
+  usageList: Object.freeze({
+    title: 'Usage', input: 'In', output: 'Out', context: 'Context',
+    model: 'Last used', next: 'Next model', hint: 'Enter details · Esc close',
+    back: 'Enter back · Esc close',
+  }),
   cmdSession: Object.freeze({
+    usageFailed: 'Unable to load usage',
     usageRename: 'Usage: /rename <new title>',
     renamed: 'Renamed: ',
     renameFailed: 'Rename failed: ',
@@ -449,6 +456,7 @@ export const EN_LABELS = Object.freeze({
     helpMonitorKey: 'Ctrl+B m',
     helpMonitor: 'Open read-only parallel monitor (/monitor)',
     helpTasks: 'View pending, failed, running and recently completed tasks',
+    helpUsage: 'View session tokens, context and last used model',
     helpPinKey: 'Ctrl+B p / P',
     helpPin: 'Toggle pin / open pinned list (/pin · /pins)',
     helpPinCycleKey: 'Ctrl+B [ / ]',

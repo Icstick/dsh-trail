@@ -7,6 +7,7 @@ import { cleanInline, normPath } from '../render/text-utils.mjs'
 import { stripTerminalControls } from '../render/sanitize.mjs'
 import { clipFlat, clipWithEllipsis } from './width.mjs'
 import { openList, closeList } from './list-layer.mjs'
+import { openUsageList } from './usage-list.mjs'
 import { resolveExportFormat, formatSession } from './export-format.mjs'
 import { buildSessionIndex, filterSessions, groupByWorkspace } from '../session/session-index.mjs'
 import { formatNoteError, notifyNote } from './cmd-helpers.mjs'
@@ -51,6 +52,7 @@ const LABELS = defineLabels('cmdSession', {
   jumpedSuffix: ' 轮',
   turnNotLoaded: '这一轮不在已加载的历史里（往上翻会拉更早）',
   noMatchingSessions: '没有匹配的会话',
+  usageFailed: '无法获取用量信息',
   withSubagents: '含子代理',
   archiveUnknown: '归档未知',
   archivedCountSuffix: ' 条归档',
@@ -347,6 +349,20 @@ export async function runSessionCommand(text, ctx) {
       })),
     })
     if (typeof ctx?.toast?.show !== 'function') noteTimer?.()
+    redraw(); return true
+  }
+
+  if (text === '/usage') {
+    try {
+      const result = await rpc('session/list', { _request: {} })
+      const items = Array.isArray(result) ? result : result?.items
+      if (!Array.isArray(items)) throw new Error('session/list')
+      if (!openUsageList(ui, items, panes?.panes ?? [], registry)) {
+        notify(ctx, LABELS.noMatchingSessions, { level: 'info' })
+      }
+    } catch (error) {
+      notify(ctx, fmtError(LABELS.usageFailed, error, 50), { level: 'error' })
+    }
     redraw(); return true
   }
 

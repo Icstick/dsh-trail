@@ -2,7 +2,7 @@
 
 DeepSeek Harness (DSH) 的终端客户端，直连正在运行的 DSH Host，与桌面版 / Web 共享同一份会话和事件流。
 
-[![Version](https://img.shields.io/badge/version-0.7.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-0.8.0-blue.svg)](package.json)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.19.0-339933.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -173,6 +173,7 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/inbox` | 全局跨会话待答收件箱（`y`/`n` 原地审批、`Enter` 跳转、`s` 分屏） |
 | `/monitor` | 只读并行监控雷达（活跃会话与子代理父子树，`Enter` 切格、`s` 分屏、`p` 置顶、`/` 过滤） |
 | `/tasks` | 并行任务中心，按待答、报错、运行中、刚完成排序。按 `Enter` 进入会话，`s` 分屏，`i` 打开待答收件箱 |
+| `/usage` | 查看会话 Token 用量、上下文占用和最近使用的模型，按 `/` 筛选，按 `Enter` 查看详情 |
 | `/files` / `/git` | 只读文件树 / Git 面板；`/git` 内 `Tab` 切页、`/` 过滤、`i` 把选中路径作为 `@路径` 插入输入框 |
 | `/code` / `/changes` | 本会话代码块索引（Enter 复制 / `g` 跳转）与 Agent 改动文件索引（Enter/`d` 联动 `/git` 看 Diff、`s` 分屏 Diff、`i` 插入 `@`） |
 | `/pin [list\|next\|prev\|clear]` / `/pins` | 置顶核心会话（最多 8 个）、查看置顶列表与前后快速轮切 |
@@ -220,6 +221,14 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 - **写操作 `ask` / Elicitation 逐次审批**：在 `"read-only"` 模式下调用写工具时，服务端先生成剥离终端控制序列的单行摘要，并检查客户端在 `initialize` 时声明的 `capabilities.elicitation`。若客户端不支持 elicitation（或拒绝 `elicitation/create`），直接返回 `ERR_WRITE_DENIED_NO_ELICITATION` 并拒绝执行；若支持，则通过 `elicitation/create` 请求人工逐次确认（默认超时 30s，需返回 `action: "accept"` 且 `approved: true`），拒绝、未勾选、取消或超时均拦截执行。
 - **stdio `stdout` JSON-RPC 纯净性**：进程仅走 `stdin` / `stdout` 换行分隔的 JSON-RPC 2.0，不监听任何网络端口。`dsh-trail mcp` 启动时将 `console.log` / `console.info` / `console.debug` 与连接警告统一重定向到 `stderr`，`doctor` 工具使用独立内存接收器隔离输出，确保 `stdout` 仅写 JSON-RPC 协议帧，不被日志或诊断文本污染；远程传输仍受非回环明文 `http:` / `ws:` 策略拦截保护。
 - **禁止任意 Shell 执行**：MCP 服务端仅暴露上述 8 个结构化会话与诊断工具，不提供任意 shell 命令执行、任意本地文件读写或任意 HTTP/RPC 透传接口。
+
+## 用量统计
+
+输入 `/usage` 读取当前 Host 的会话列表，包含子代理，排除已知归档会话。同一会话只统计一次。列表缺少某组数据时，会尝试从已打开的分屏补充。重新打开即可刷新。
+
+标题中 `输入 832 (2/3)` 表示当前筛选的 3 个会话里，2 个提供了输入用量，合计 832 Token。优先使用 Host 的输入总数。Host 仅提供分项时，需同时取得未缓存输入、缓存读取和缓存写入三项才求和。输出独立统计，`—` 表示缺少数据。按 `/` 可按标题、ID、目录、最近使用的模型或提供商筛选，合计会同步更新。
+
+按 `Enter` 查看上下文占用、最近使用和下次配置的模型，再按一次返回原筛选。模型筛选汇总的是匹配会话的用量。会话中途可能切换过模型，因此合计不能用作分模型账单。
 
 ## 并行任务中心
 

@@ -31,7 +31,7 @@ const LABELS = defineLabels('commandPalette', {
 // Only navigation commands run immediately. Anything with side effects or
 // required arguments goes through the normal composer and a second Enter.
 const navigation = new Set([
-  '/help', '/inbox', '/monitor', '/tasks', '/pins', '/code', '/changes', '/files',
+  '/help', '/inbox', '/monitor', '/tasks', '/usage', '/pins', '/code', '/changes', '/files',
   '/git', '/trajectory', '/sessions', '/recent', '/details', '/queue', '/workspace',
 ])
 
