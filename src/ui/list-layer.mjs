@@ -92,7 +92,7 @@ export { clampViewport }
 const applyListFilter = list => {
   const all = Array.isArray(list.allRows) ? list.allRows : (Array.isArray(list.rows) ? list.rows : [])
   const needle = cleanInline(list.filter ?? '').trim().toLowerCase()
-  list.rows = needle
+  list.rows = list.filterRows ? list.filterRows(needle) : needle
     ? all.filter(row => rowSearchText(row).toLowerCase().includes(needle))
     : all
   list.index = 0
@@ -143,6 +143,7 @@ export function listLines(ui, options = {}) {
   const rows = Array.isArray(list.rows) ? list.rows : []
   const filterActive = Boolean(list.filterable && (list.filtering || list.filter))
   const needle = list.filterable ? cleanInline(list.filter ?? '').trim() : ''
+  const highlight = list.highlightQuery?.(needle) ?? needle
   const maxTotal = maxRows != null ? Math.max(3, Math.floor(Number(maxRows) || 10)) : Infinity
   const showFilterBar = filterActive && maxTotal >= 4
 
@@ -194,9 +195,8 @@ export function listLines(ui, options = {}) {
 
   const bodyRows = []
   if (showFilterBar) {
-    const rawFilter = list.filter
-      ? LABELS.filterPrompt + cleanInline(list.filter)
-      : LABELS.filterPrompt + LABELS.filterPlaceholder
+    const rawFilter = (list.filterPrompt ?? LABELS.filterPrompt)
+      + (list.filter ? cleanInline(list.filter) : LABELS.filterPlaceholder)
     const clippedFilter = clipWithEllipsis(rawFilter, innerWidth)
     const filterCol = list.filter ? accent : dim
     bodyRows.push(filterCol ? filterCol + clippedFilter + reset : clippedFilter)
@@ -217,7 +217,7 @@ export function listLines(ui, options = {}) {
     : (artPackOf(palette) === 'atelier' ? '\u25c8' : '\u25b8')
 
   if (rows.length === 0 && showFilterBar) {
-    bodyRows.push(dim + clipWithEllipsis(LABELS.noMatches, innerWidth) + reset)
+    bodyRows.push(dim + clipWithEllipsis(list.emptyText ?? LABELS.noMatches, innerWidth) + reset)
   }
 
   visible.forEach((row, idx) => {
@@ -241,7 +241,7 @@ export function listLines(ui, options = {}) {
       text = prefix + clippedParts
     } else if (textBudget > 0) {
       const clippedLabel = clipWithEllipsis(cleanLabel, textBudget)
-      text = prefix + (needle ? paint(clippedLabel, needle) : clippedLabel)
+      text = prefix + (highlight ? paint(clippedLabel, highlight) : clippedLabel)
     } else {
       text = clipWithEllipsis(cleanLabel || prefix, innerWidth)
     }
@@ -269,7 +269,7 @@ export function listLines(ui, options = {}) {
     : (rows.length > viewSize ? (list.index + 1) + '/' + rows.length : '')
   const baseHint = list.hint ?? ''
   const hint = list.filtering
-    ? LABELS.filteringHint
+    ? (list.filteringHint || LABELS.filteringHint)
     : (list.filterable && baseHint && !baseHint.includes('/') ? baseHint + LABELS.filterHintTag : baseHint)
 
   return renderCard({

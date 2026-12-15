@@ -77,5 +77,5 @@ export function createCompletions(ui, opts = {}) {
     clampIndex()
   }
 
-  return { refresh }
+  return { refresh, invalidate: () => { reqCounter++ } }
 }

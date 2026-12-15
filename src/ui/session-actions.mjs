@@ -307,6 +307,57 @@ export function createActions(ctx) {
     return null
   }
 
+  const executeCommand = text => {
+    const targetSessionPane = panes.activeSessionPane()
+    return runCommand(text, {
+      state: panes.state,
+      extra: panes.extra,
+      panes,
+      appearance,
+      rpc,
+      ui,
+      noteTimer,
+      redraw,
+      toast: ctx.toast,
+      sessionId: targetSessionPane?.sessionId,
+      paneIndex: panes.focus,
+      workspaces,
+      keymap,
+      jumpToSeq,
+      jumpSearch,
+      openSplit: ctx.openSplit,
+      openSplitPicker: ctx.openSplitPicker,
+      openSplitNew: ctx.openSplitNew,
+      openRecentSwitcher: ctx.openRecentSwitcher,
+      openInbox,
+      openMonitor,
+      openMonitorSplit,
+      togglePin,
+      openPins,
+      cyclePin,
+      clearPins,
+      pinStore: ctx.pinStore,
+      isPinned: id => Boolean(ctx.pinStore?.has?.(id) ?? ctx.isPinned?.(id)),
+      openFilesView: ctx.openFilesView,
+      openGitView: ctx.openGitView,
+      openFilesSplit: ctx.openFilesSplit,
+      openGitSplit: ctx.openGitSplit,
+      openChangesGitDiff,
+      openChangesGitSplit,
+      insertMention: ctx.insertMention,
+      getWidth: ctx.getWidth,
+      copy: ctx.copy,
+      stream: ctx.stream,
+      osc52Available: ctx.osc52Available,
+      clipboardWrite: ctx.clipboardWrite,
+      clipboardExec: ctx.clipboardExec,
+      writeFile: ctx.writeFile,
+      goHome: ctx.onHome,
+      exit: exitHandler,
+      onExit: exitHandler,
+    })
+  }
+
   const submit = async () => {
     // Enter while editing a queued item replaces that item instead of sending a
     // prompt: the composer was borrowed to type the replacement.
@@ -369,54 +420,7 @@ export function createActions(ctx) {
       redraw(); return
     }
     if (raw.startsWith('/steer ')) { mode = 'steer'; text = raw.slice(7).trim() }
-    const targetSessionPane = panes.activeSessionPane()
-    if (await runCommand(text, {
-      state: panes.state,
-      extra: panes.extra,
-      panes,
-      appearance,
-      rpc,
-      ui,
-      noteTimer,
-      redraw,
-      toast: ctx.toast,
-      sessionId: targetSessionPane?.sessionId,
-      paneIndex: panes.focus,
-      workspaces,
-      keymap,
-      jumpToSeq,
-      jumpSearch,
-      openSplit: ctx.openSplit,
-      openSplitPicker: ctx.openSplitPicker,
-      openSplitNew: ctx.openSplitNew,
-      openRecentSwitcher: ctx.openRecentSwitcher,
-      openInbox,
-      openMonitor,
-      openMonitorSplit,
-      togglePin,
-      openPins,
-      cyclePin,
-      clearPins,
-      pinStore: ctx.pinStore,
-      isPinned: id => Boolean(ctx.pinStore?.has?.(id) ?? ctx.isPinned?.(id)),
-      openFilesView: ctx.openFilesView,
-      openGitView: ctx.openGitView,
-      openFilesSplit: ctx.openFilesSplit,
-      openGitSplit: ctx.openGitSplit,
-      openChangesGitDiff,
-      openChangesGitSplit,
-      insertMention: ctx.insertMention,
-      getWidth: ctx.getWidth,
-      copy: ctx.copy,
-      stream: ctx.stream,
-      osc52Available: ctx.osc52Available,
-      clipboardWrite: ctx.clipboardWrite,
-      clipboardExec: ctx.clipboardExec,
-      writeFile: ctx.writeFile,
-      goHome: ctx.onHome,
-      exit: exitHandler,
-      onExit: exitHandler,
-    })) return
+    if (await executeCommand(text)) return
     if (mode === 'steer') ui.steer = false
     redraw()
     const targetPane = panes.activeSessionPane()
@@ -451,6 +455,7 @@ export function createActions(ctx) {
 
   return {
     submit,
+    executeCommand,
     cancel,
     openInbox,
     openMonitor,

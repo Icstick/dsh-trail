@@ -22,6 +22,7 @@ import {
 } from './config.mjs'
 import { parseArgs, formatUsage, KNOWN_COMMANDS } from './cli/args.mjs'
 import { createCli } from './cli/commands.mjs'
+import { workspaceState, restoreLayout } from './cli/workspace-state.mjs'
 import { cacheLines } from './cli/cache.mjs'
 import { runDoctor } from './cli/doctor.mjs'
 import { runMcp } from './cli/mcp-cmd.mjs'
@@ -39,6 +40,7 @@ import { defineLabels, resolveLocale, setLocale } from './i18n.mjs'
 
 // Wording the entry path prints: startup, arguments, and connection.
 const LABELS = defineLabels('main', {
+  saveWorkspaceFailed: '未能保存工作现场，当前草稿未保存。',
   configUnreadable: file => '配置文件读不出来：' + file,
   configFixHint: '修复配置或通过 DSH_TRAIL_CONFIG 指定其他文件（dsh-trail where 可查当前路径）。',
   initRefused: file => 'config exists: ' + file + ' (use --force to overwrite)',
@@ -437,12 +439,17 @@ async function main() {
       saveConfig: prefs => saveUserPreferences(prefs, CONFIG_PATH),
     })
 
-    const open = async (id, secondId, initialPrompt) => {
+    const workspace = config.restoreWorkspace && process.stdout.isTTY ? workspaceState({
+      cacheRoot: CACHE_ROOT, configPath: CONFIG_PATH, cwd: process.cwd(),
+      base: conn.base, host: conn.hostEntry, profile: bootProfile,
+    }) : null
+    const open = async (id, secondId, initialPrompt, saved) => {
       const activeBase = conn.base
       let listed = null
       try {
         listed = await conn.rpc('session/list', { _request: {} })
       } catch (error) {
+        if (saved) return { action: 'home' }
         printError('dsh-trail: ' + LABELS.hostUnreachable(activeBase))
         printError('  ' + String(error?.message ?? error).slice(0, 120))
         printError('  ' + LABELS.hostSettingsHint)
@@ -451,9 +458,12 @@ async function main() {
       }
       // Hiding subagents is a display default, not an access rule: a subagent
       // Session is still openable by the id someone pasted in.
-      const known = buildSessionIndex(listed?.items ?? [], { includeSubagents: true })
-        .entries.some(entry => entry.id === id)
-      if (!known) {
+      const known = new Set(buildSessionIndex(listed?.items ?? [], { includeSubagents: true })
+        .entries.map(entry => entry.id))
+      const layout = saved ? restoreLayout(saved, known) : null
+      if (saved && !layout) return { action: 'home' }
+      if (layout) [id, secondId] = layout.ids
+      if (!known.has(id)) {
         printError('dsh-trail: ' + LABELS.noSuchSession(id))
         printError('  ' + LABELS.sessionListHint)
         process.exitCode = 1
@@ -472,6 +482,11 @@ async function main() {
           sessionId: id,
           secondId,
           initialPrompt,
+          cacheRoot: CACHE_ROOT,
+          layout,
+          saveWorkspace: workspace ? snapshot => {
+            try { workspace.save(snapshot) } catch { printError('dsh-trail: ' + LABELS.saveWorkspaceFailed) }
+          } : null,
           BASE: activeBase,
           cookie: conn.cookie,
           authority: conn.authority,
@@ -597,7 +612,11 @@ async function main() {
         const res = await open(rest[0], rest[1])
         if (res?.action === 'home' && process.stdout.isTTY) await runHomeMenu()
       } else if (command === undefined) {
-        if (process.stdout.isTTY) await runHomeMenu()
+        const saved = workspace?.read()
+        if (saved) {
+          const res = await open(undefined, undefined, undefined, saved)
+          if (res?.action === 'home') await runHomeMenu()
+        } else if (process.stdout.isTTY) await runHomeMenu()
         else await cli.home()
       } else if (command === 'resume') {
         let res = null

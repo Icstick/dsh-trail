@@ -104,6 +104,7 @@ export interface TrailConfig {
   bellOnPending: boolean
   bellOnTurnEnd: boolean
   notifyOnBlur?: boolean
+  restoreWorkspace?: boolean
   notifyTurnThresholdMs?: number
   notifyProtocol?: NotifyProtocol
   mcpPermission?: McpPermission

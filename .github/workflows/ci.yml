@@ -73,6 +73,10 @@ jobs:
       - name: Build bundles
         run: npm run build
 
+      - name: Workbench E2E (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: node --test test/e2e/tier4-v07.test.mjs
+
   e2e:
     name: E2E harness + tier1-tier4 (ubuntu)
     runs-on: ubuntu-latest
@@ -123,7 +127,8 @@ jobs:
             test/e2e/tier3-appearance.test.mjs \
             test/e2e/tier3-pairwise.test.mjs \
             test/e2e/tier4-appearance.test.mjs \
-            test/e2e/tier4-scenarios.test.mjs
+            test/e2e/tier4-scenarios.test.mjs \
+            test/e2e/tier4-v07.test.mjs
 
   pressure:
     name: Pressure bench (ubuntu)

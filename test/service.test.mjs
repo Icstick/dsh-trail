@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import {
   pidFile,
@@ -479,40 +479,34 @@ test('UT-SEC-05: acquireServeLock 8-process concurrent race on simultaneous stal
   }
 })
 
-test('UT-SEC-05: acquireServeLock propagates persistent EPERM/EACCES instead of converting to ELOCKED', () => {
+test('UT-SEC-05: acquireServeLock propagates persistent EPERM/EACCES instead of converting to ELOCKED', t => {
   if (process.platform === 'win32') {
-    const principal = execFileSync('whoami', [], { encoding: 'utf8' }).trim()
-
-    // 1. stale_deny_w: stale serve.lock inside write-denied directory
-    const dirWriteDenied = tmp()
-    const lockWriteDenied = lockFile(dirWriteDenied)
-    fs.writeFileSync(lockWriteDenied, JSON.stringify({ pid: 99999999, token: 'stale-token', at: 1 }))
-    execFileSync('icacls', [dirWriteDenied, '/deny', `${principal}:(W)`], { stdio: 'pipe' })
-    try {
-      assert.throws(
-        () => acquireServeLock(lockWriteDenied, { isAlive: () => false }),
-        err => (err?.code === 'EPERM' || err?.code === 'EACCES') && err?.code !== 'ELOCKED',
-        'stale_deny_w must throw EPERM/EACCES, not ELOCKED',
-      )
-    } finally {
-      try { execFileSync('icacls', [dirWriteDenied, '/remove:d', principal], { stdio: 'pipe' }) } catch { /* ignore */ }
-      fs.rmSync(dirWriteDenied, { recursive: true, force: true })
-    }
-
-    // 2. lock_deny_delete: stale serve.lock with delete denied on the lock file itself
-    const dirLockDenied = tmp()
-    const lockFileDenied = lockFile(dirLockDenied)
-    fs.writeFileSync(lockFileDenied, JSON.stringify({ pid: 99999999, token: 'stale-token', at: 1 }))
-    execFileSync('icacls', [lockFileDenied, '/deny', `${principal}:(D)`], { stdio: 'pipe' })
-    try {
-      assert.throws(
-        () => acquireServeLock(lockFileDenied, { isAlive: () => false }),
-        err => (err?.code === 'EPERM' || err?.code === 'EACCES') && err?.code !== 'ELOCKED',
-        'lock_deny_delete must throw EPERM/EACCES, not ELOCKED',
-      )
-    } finally {
-      try { execFileSync('icacls', [lockFileDenied, '/remove:d', principal], { stdio: 'pipe' }) } catch { /* ignore */ }
-      fs.rmSync(dirLockDenied, { recursive: true, force: true })
+    // ACLs depend on the runner token and parent directory rights. Fail only
+    // the two operations being exercised, keeping the real stale-lock retries.
+    for (const [method, code] of [['openSync', 'EACCES'], ['renameSync', 'EPERM']]) {
+      const dir = tmp()
+      const lock = lockFile(dir)
+      const stale = JSON.stringify({ pid: 99999999, token: 'stale-token', at: 1 })
+      fs.writeFileSync(lock, stale)
+      const original = fs[method]
+      const denied = Object.assign(new Error('access denied'), { code })
+      let attempts = 0
+      const mock = t.mock.method(fs, method, (file, ...args) => {
+        if (file === (method === 'openSync' ? lock + '.reclaim' : lock)) {
+          attempts++
+          throw denied
+        }
+        return original(file, ...args)
+      })
+      try {
+        assert.throws(() => acquireServeLock(lock, { isAlive: () => false }), err => err === denied)
+        assert.ok(attempts > 1)
+        assert.equal(fs.readFileSync(lock, 'utf8'), stale)
+        assert.deepEqual(fs.readdirSync(dir), ['serve.lock'])
+      } finally {
+        mock.mock.restore()
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
     }
     return
   }

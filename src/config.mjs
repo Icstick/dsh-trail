@@ -405,6 +405,7 @@ export function validateConfig(parsed) {
     'bellOnPending',
     'bellOnTurnEnd',
     'notifyOnBlur',
+    'restoreWorkspace',
   ]) {
     if (parsed[flagName] !== undefined && typeof parsed[flagName] !== 'boolean') {
       throw new Error('config: ' + flagName + ' must be a boolean')
@@ -506,6 +507,7 @@ export function validateConfig(parsed) {
     bellOnPending: parsed.bellOnPending ?? DEFAULTS.bellOnPending,
     bellOnTurnEnd: parsed.bellOnTurnEnd ?? DEFAULTS.bellOnTurnEnd,
     ...(parsed.notifyOnBlur !== undefined ? { notifyOnBlur: parsed.notifyOnBlur } : {}),
+    ...(parsed.restoreWorkspace !== undefined ? { restoreWorkspace: parsed.restoreWorkspace } : {}),
     ...(notifyTurnThresholdMs !== undefined ? { notifyTurnThresholdMs } : {}),
     ...(notifyProtocol !== undefined ? { notifyProtocol } : {}),
     mcpPermission,
@@ -577,6 +579,7 @@ export function sampleConfig() {
     '# asciiArt = true              # 主菜单与空会话 ASCII 图',
     '# bellOnPending = true         # 待审批/提问时响铃',
     '# bellOnTurnEnd = false        # 回合结束时响铃',
+    '# restoreWorkspace = false     # 正常退出时在本地保存布局及明文草稿，下次无参数启动时恢复',
     '# notifyOnBlur = true          # 终端失焦时发送桌面通知（OSC 9 / OSC 777）',
     '# notifyTurnThresholdMs = 10000 # 失焦长回合完成通知阈值（毫秒，0 表示每轮都通知）',
     '# notifyProtocol = "auto"      # 桌面通知协议：auto / osc9 / osc777 / both / off',

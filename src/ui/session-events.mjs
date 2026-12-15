@@ -76,6 +76,13 @@ export function startEvents({
             const hasAgentId = frame.agentId !== undefined && frame.agentId !== null && String(frame.agentId) !== ''
             const agentKey = hasAgentId ? String(frame.agentId) : ''
             const isWatched = hasAgentId && paneList.some(pane => pane?.sessionId != null && String(pane.sessionId) === agentKey)
+            // A replay after ready confirms that this request is still live.
+            // Replace only stale copies, leaving same-connection settle locks intact.
+            for (const queue of [pending, inbox]) {
+              if (queue?.items?.some(item => item.stale && item.eventId === frame.eventId)) {
+                queue.remove(frame.eventId)
+              }
+            }
             if (isWatched) {
               pending.add(frame)
               onCard(LABELS.awaitingConfirm, frame)

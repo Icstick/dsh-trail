@@ -63,6 +63,7 @@ export function attachKeys(ctx, input = process.stdin) {
     historyPrev,
     historyNext,
     focusTracker = null,
+    palette = null,
     openInbox = null,
     openMonitor = null,
     togglePin = null,
@@ -316,6 +317,20 @@ export function attachKeys(ctx, input = process.stdin) {
       else { restore?.(); process.exit(0) }
       return 'quit'
     }
+    if (palette?.isOpen()) {
+      palette.handleKey(norm)
+      return 'continue'
+    }
+    const paletteChord = panes.prefix && norm === 'k'
+    if (palette && (paletteChord || (!global && norm === '\u000b' && ui.cursor === ui.input.length))) {
+      panes.prefix = false
+      if (!(layers.all ?? []).some(layer => layer.modal && layer.isOpen?.())) {
+        clearBurstRefreshTimer()
+        ui.ctrlXPrefix = false
+        palette.open()
+      }
+      return 'continue'
+    }
     if (appearance?.splitKeys === 'alt' && /^\u001b\[1;3[ABCD]$/u.test(norm)) {
       panes.focusNext()
       scheduleRedraw()
@@ -469,6 +484,17 @@ export function attachKeys(ctx, input = process.stdin) {
 
   const processEvents = (events, stateFlags, { fromFlush = false } = {}) => {
     for (const ev of events) {
+      // Keep paste boundaries and the watchdog in Bottom, even when the
+      // palette consumes the body across several stdin chunks.
+      if (palette?.isOpen() && ev.type === 'paste') {
+        palette.handleKey(ev.text.replace(/[\x00-\x1f\x7f-\x9f]/gu, ' '))
+        continue
+      }
+      if (palette?.isOpen() && ev.type === 'paste-end') {
+        bottom.endPaste?.({ silent: true })
+        syncUiFlags()
+        continue
+      }
       if (ev.type === 'paste-start') {
         bottom.handleKey(PASTE_START, bottomCtx)
         syncUiFlags()

@@ -9,6 +9,7 @@ import { defineLabels } from '../i18n.mjs'
 
 // Toast wording for pane and split management.
 const LABELS = defineLabels('sessionView', {
+  missingHit: '未能定位这条消息，缓存可能已更新或消息已隐藏',
   otherPaneDone: '另一格已完成本轮',
   noSplit: '当前未开启分屏',
   tooNarrow: '终端尺寸过小，无法继续调整分屏比例',
@@ -42,6 +43,8 @@ import { createScreenView } from './session-screen.mjs'
 import { startEvents } from './session-events.mjs'
 import { attachKeys } from './session-keys.mjs'
 import { createActions } from './session-actions.mjs'
+import { createCommandPalette } from './command-palette.mjs'
+import { messageHit } from './history-search.mjs'
 import { createCompletions } from './session-completions.mjs'
 import { startWorkspaces } from '../session/workspaces.mjs'
 import { createListLayer } from './list-layer.mjs'
@@ -89,6 +92,9 @@ export async function openSession({
   sessionId,
   secondId,
   initialPrompt,
+  cacheRoot = null,
+  layout = null,
+  saveWorkspace = null,
   BASE,
   cookie,
   authority,
@@ -346,10 +352,10 @@ export async function openSession({
 
   panes = createPaneManager({
     initialPanes,
-    orientation: appearance.orientation,
-    splitRatio: typeof safeConfig.splitRatio === 'number' && Number.isFinite(safeConfig.splitRatio)
+    orientation: layout?.orientation ?? appearance.orientation,
+    splitRatio: layout?.ratio ?? (typeof safeConfig.splitRatio === 'number' && Number.isFinite(safeConfig.splitRatio)
       ? safeConfig.splitRatio
-      : DEFAULT_SPLIT_RATIO,
+      : DEFAULT_SPLIT_RATIO),
     createPaneFor,
     onClearCache: pane => paneCaches.get(pane)?.clear(),
     onCleanup: ({
@@ -780,9 +786,39 @@ export async function openSession({
       return pending.items.some(item => item?.agentId !== undefined && String(item.agentId) === target)
     },
   })
+  // Retarget starts an asynchronous replay. Wait for the exact event and
+  // fresh viewport metrics before scrolling, never a nearby sequence number.
+  let pendingJump = null
+  const cancelJump = () => {
+    clearTimeout(pendingJump?.timer)
+    pendingJump = null
+  }
+  const jumpToMessage = (hit, query) => {
+    cancelJump()
+    const timer = setTimeout(() => {
+      cancelJump()
+      toast.show(LABELS.missingHit, { level: 'warn' })
+    }, 5000)
+    pendingJump = { hit, query, state: panes.state, timer }
+    requestUrgentRedraw()
+  }
   const redraw = () => {
     scheduler.markDrawn()
     screenView.draw()
+    if (!pendingJump) return
+    const { hit, query, state } = pendingJump
+    if (state !== panes.focusedPane?.state || panes.focusedPane.sessionId !== hit.id) return cancelJump()
+    if (!state.events.some(event => event.seq === hit.seq)) return
+    cancelJump()
+    const needle = query.toLowerCase()
+    const matches = state.events.map(event => messageHit(event, needle)).filter(Boolean)
+    const index = matches.findIndex(match => match.seq === hit.seq)
+    if (index < 0 || !screenView.jumpToUnit(hit.unitId)) {
+      toast.show(LABELS.missingHit, { level: 'warn' })
+      return
+    }
+    ui.search = { sessionId: hit.id, query, matches, index }
+    requestUrgentRedraw()
   }
 
   // A turn in flight is the only thing on this screen that moves by itself, so it
@@ -991,7 +1027,14 @@ export async function openSession({
     getWorkspaces: () => workspaces?.state?.items,
     onUpdate: requestUrgentRedraw,
   })
-  const refreshCompletions = completions.refresh
+  const palette = createCommandPalette({
+    cacheRoot, jumpToMessage,
+    ui, panes, rpc, monitorStore, workspaces, pinStore, toast,
+    executeCommand: actions.executeCommand, insertMention: insertMentionIntoComposer,
+    isLocal: resolvedIsLocalHost, redraw: requestUrgentRedraw,
+    invalidateCompletions: completions.invalidate,
+  })
+  const refreshCompletions = () => { if (!palette.isOpen()) completions.refresh() }
 
   // Draw order is by priority (10 < 20 < 30 < 40): trajectory -> list -> pending -> completion.
   // Key order is "whatever was opened last goes first", which layers.mjs derives from
@@ -1065,6 +1108,14 @@ export async function openSession({
   }
 
   screen.enter()
+  if (layout) {
+    if (layout.focus) panes.setFocus(layout.focus)
+    if (panes.split !== layout.split) panes.setSplit(layout.split)
+    if (layout.tab && getDrawerAvailability().ok) drawer.setTab(layout.tab, { focus: false })
+    // A restored draft must never use the auto-submit timer for Home prompts.
+    ui.input = layout.draft
+    ui.cursor = layout.draft.length
+  }
   screen.onResize = () => {
     if (drawer?.focused && !getDrawerAvailability().ok) drawer.unfocus()
     requestUrgentRedraw()
@@ -1106,6 +1157,7 @@ export async function openSession({
 
   // All key handling lives in its own module; it only needs the state below.
   const detachKeys = attachKeys({
+    palette,
     panes,
     appearance,
     ui,
@@ -1216,10 +1268,21 @@ export async function openSession({
     onNote: note => { toast.show(note, { level: 'warn', paneIndex: panes.focus }) },
   })
 
+  let snapshot
   try {
     redraw()
     // Every pane owns its own stream; the viewport lives until a key or signal exits.
-    return (await exitPromise) ?? { action: 'quit' }
+    const result = await exitPromise
+    if (saveWorkspace && panes.activeSessionPane()) {
+      snapshot = {
+        ids: panes.panes.filter(isSessionPane).map(p => p.sessionId),
+        active: panes.activeSessionPane().sessionId,
+        split: panes.split, orientation: panes.orientation, ratio: panes.splitRatio,
+        tab: drawer.active ? drawer.tab : null,
+        draft: ui.editing || initialPromptTimer ? '' : ui.input,
+      }
+    }
+    return result ?? { action: 'quit' }
   } finally {
     finished = true
     unsubscribeAppearance()
@@ -1231,6 +1294,8 @@ export async function openSession({
     }
     clearInterval(liveTick)
     try { detachKeys?.() } catch {}
+    palette.close()
+    cancelJump()
     try { eventsHandle?.abort?.() } catch {}
     try { workspaces?.stop?.() } catch {}
     try { monitorStore?.stop?.() } catch {}
@@ -1241,5 +1306,6 @@ export async function openSession({
     toast.dispose()
     scheduler.dispose()
     restore()
+    if (snapshot) saveWorkspace(snapshot)
   }
 }

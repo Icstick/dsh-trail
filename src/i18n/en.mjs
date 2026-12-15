@@ -54,6 +54,7 @@ export const EN_LABELS = Object.freeze({
 
   main: Object.freeze({
     configUnreadable: file => 'Cannot read config file: ' + file,
+    saveWorkspaceFailed: 'Could not save the workspace or current draft.',
     configFixHint: 'Fix the config or pass DSH_TRAIL_CONFIG (run `dsh-trail where` to inspect paths).',
     initRefused: file => 'config exists: ' + file + ' (use --force to overwrite)',
     initWrote: file => 'wrote ' + file,
@@ -440,6 +441,7 @@ export const EN_LABELS = Object.freeze({
     helpCtrlBKey: 'Ctrl+B prefix',
     helpAtPathKey: '@path',
     helpCtrlXKey: 'Ctrl+X Ctrl+E',
+    helpPalette: 'Command palette at end of input, or split prefix then k',
     helpExternalEditor: 'Edit long prompt in external editor ($VISUAL/$EDITOR)',
     helpInboxKey: 'Ctrl+B i',
     helpInbox: 'Open cross-session pending inbox (/inbox)',
@@ -782,6 +784,27 @@ export const EN_LABELS = Object.freeze({
     submitFailedNth: failures => 'Submit failed (' + failures + 'x): ',
   }),
 
+  commandPalette: Object.freeze({
+    title: 'Command palette',
+    loading: '  Searching files…',
+    hint: '/ commands · # sessions · @ files · ? text · ↑↓ select · Enter pick · Esc close',
+    historyPrompt: '  Search loaded and cached messages',
+    searching: '  Searching local messages…',
+    historyTitle: (n, total) => 'Message search · ' + n + '/' + total + ' sessions searched',
+    partial: ' · Partial data',
+    limited: ' · First 100 hits',
+    noHistory: '  No local messages to search',
+    noHits: '  No matches in the messages searched',
+    historyFailed: '  Could not read local messages',
+    user: 'User',
+    assistant: 'Assistant',
+    command: 'Command',
+    fill: 'Insert',
+    session: 'Session',
+    file: 'Mention',
+    draft: 'Finish the draft before switching sessions or inserting a command',
+    failed: 'Could not open the selected command',
+  }),
   listLayer: Object.freeze({
     aboveMore: n => '\u25b2 ' + n + ' more above',
     belowMore: n => '\u25bc ' + n + ' more below',
@@ -959,6 +982,7 @@ export const EN_LABELS = Object.freeze({
   }),
 
   sessionView: Object.freeze({
+    missingHit: 'Could not locate the message. It may be hidden or the cache may have changed.',
     otherPaneDone: 'Other pane finished turn',
     noSplit: 'Split mode is not active',
     tooNarrow: 'Terminal too narrow to resize split further',

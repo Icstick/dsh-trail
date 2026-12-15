@@ -1,9 +1,25 @@
-# 当前状态（2026-12-11 · v0.6.0）
+# 当前状态（2026-12-15 · v0.7.0）
 
 `dsh-trail` —— 连到**正在运行**的 DSH Host 的终端客户端，
 和桌面版 / Web 看到的是同一批会话、同一份 journal。
 
-Phase 2（安全/内存补强 `M-SEC`、TUI 视觉与交互重塑 `M-TUI`、独立产品化与跨平台分发 `M-PROD`）、`v0.5.5` Phase 0 止血发版、`v0.5.6` 六平台发布验收，以及 `plan/plan.md` 第 1–5 波架构深化与收口均已落地。
+`v0.7.0` 已交付待答收件箱、失焦桌面通知、并行监控雷达、四页签侧栏、外置编辑器、代码/改动索引和会话 Pin。v0.5–v0.6 的架构深化、测试补盲与跨平台发布工作均已落地；当前工作转入 v0.7 稳定性验证与体验收口。
+
+## 开发中 · 工作现场恢复与稳定性
+
+- [工作现场恢复](../README.md#恢复工作现场) 通过 `restoreWorkspace` 显式启用。跨进程验证覆盖分屏、焦点和草稿回填，确认不会自动发出 prompt。
+- 重连后，Host 重新下发的待答请求替换同 ID 的过期卡。监控回归检查 Host 端实际订阅数、主会话切换和退出清理。
+- Windows 本机使用隔离的 DSH Home 启动真实 web Host，`npm run test:live` 8/8 通过。审批重连、失焦通知和监控切换由回环 Host 驱动，通知验证止于终端输出序列。CI 已配置三平台工作台 E2E，远端结果待确认。
+- [命令面板](../README.md#命令面板) 已接入会话视图，支持命令、会话和文件查询。输入 `?关键词` 可跨会话搜索已加载和本地缓存的消息，按 Enter 跳到原文。下一步评估并行任务中心和用量统计。
+
+## v0.7.0 – TUI 工作台扩展（2026-12-11）
+
+- **跨会话响应**：`/inbox` 汇总非焦点 Pane 的审批与提问，支持原地批准/拒绝、丢弃和跳转；终端失焦时可按配置发桌面通知，恢复焦点即静音。
+- **并行监控**：`/monitor` 与 `/split monitor` 展示活跃会话、子代理关系、当前工具、待答与上下文水位。旁路追踪有 `<= 8` 路上限且只读。
+- **侧栏工作台**：`/sidebar` 增加 Monitor 页签、近期文件活动、并行与待答摘要，并按 `maxRows` 优先级裁剪。
+- **工作流快捷功能**：`Ctrl+X Ctrl+E` 外置编辑，`/code` 与 `/changes` 查询本会话内容，`/pin` 固定并轮切常用会话。
+- **已知外部依赖**：D5 服务端会话搜索、D6 删除会话 RPC、D9 真 Host 集成测试均等待 DSH Host 能力或环境支持，见 [backlog.md](backlog.md)。
+- **验证收口重点**：v0.7 已有专属 `test/e2e/tier4-v07.test.mjs`，现纳入 CI E2E；本机与跨平台执行结果以本轮记录和 CI 为准。
 
 ---
 
@@ -167,7 +183,7 @@ npm run test:pressure # 200 MB 缓存扫描 & 10 万帧压力基准
 npm run test:live     # 8 个集成测试（live.test.mjs 6 + daemon.test.mjs 2），需要 DSH_TRAIL_BASE
 ```
 
-### 单元测试套件清单（118 个测试文件，随 P3D 增至 119 个）
+### 历史测试套件清单（2026-12-09）
 
 `test/` 顶层 102 个 `.test.mjs`（含第 5 波新增 `args`、`daemon-control`、`doctor-domains`、`mcp-tools-schema`；`feat/i18n-locale-pack` 另含 `i18n.test.mjs`）、`test/e2e/` 15 个分层套件、`test/e2e/harness/` 1 个自检套件，合计 118 个测试文件（2026-12-09 实测）。`.github/workflows/ci.yml` 的 `e2e` job 已显式纳入 `harness.self.test.mjs` 及 `tier1`–`tier4` 全部分层套件。
 

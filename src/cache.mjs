@@ -231,7 +231,7 @@ function scanFileLinesSync(file, onLine, onOversized) {
   }
 }
 
-async function scanFileLinesAsync(file, onLine, onOversized) {
+async function scanFileLinesAsync(file, onLine, onOversized, signal) {
   let fh
   try {
     fh = await fs.promises.open(file, 'r')
@@ -244,6 +244,7 @@ async function scanFileLinesAsync(file, onLine, onOversized) {
 
   try {
     while (true) {
+      signal?.throwIfAborted()
       const { bytesRead } = await fh.read(buf, 0, buf.length, null)
       if (bytesRead === 0) break
       scanner.pushChunk(buf, bytesRead)
@@ -277,6 +278,18 @@ export function scanCacheSync(file, onEntry) {
   )
   if (missing) return { total: 0, bad: 0, missing: true }
   return { total, bad, missing: false }
+}
+
+/** Same line limits as replay, yielding between chunks for interactive searches. */
+export async function scanCacheAsync(file, onEntry, signal) {
+  let bad = 0
+  const { missing } = await scanFileLinesAsync(file, line => {
+    if (isAsciiWhitespaceOnly(line)) return
+    const entry = decodeLine(line)
+    if (entry) onEntry(entry)
+    else bad++
+  }, () => { bad++ }, signal)
+  return { missing, bad }
 }
 
 /** Append one frame; creates the directory when needed. Returns the path. */

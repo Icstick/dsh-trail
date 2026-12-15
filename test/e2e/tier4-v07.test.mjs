@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { createClient } from 'dsh-trail'
+import { appendFrame, cachePath } from '../../src/cache.mjs'
 import { createLoopbackHost } from './harness/loopback-host.mjs'
 import { spawnTui } from './harness/tui-runner.mjs'
 import {
@@ -134,6 +135,11 @@ test('v0.7 E2E Wave 1: background waterfall inbox, cancel clearing, /inbox in-pl
   assert.equal(badgeFrame.plainRows.join('\n').includes('[授权]'), false, 'must NOT hijack main pane with pending card')
   assertSymbolSafety(badgeFrame.plainRows.join('\n'), { label: 'w1-badge-frame' })
 
+  const [oldClient] = host.state.clients.values()
+  oldClient.socket.destroy()
+  await pollUntil(() => [...host.state.clients.keys()].some(id => id !== oldClient.clientId),
+    { label: 'fresh events client after mux disconnect' })
+
   // Trigger a background prompt with pendingOnPrompt on s-w1-parent, verify ⚖︎ 2, then cancel it -> drops back to ⚖︎ 1
   const dshHome = path.join(tui.tmpDir, '.dsh')
   const prevHome = process.env.DSH_HOME
@@ -174,6 +180,7 @@ test('v0.7 E2E Wave 1: background waterfall inbox, cancel clearing, /inbox in-pl
     { fromSeq: inboxSeq, timeoutMs: 6000, label: 'w1-inbox-modal' },
   )
   assertSymbolSafety(inboxFrame.plainRows.join('\n'), { label: 'w1-inbox-modal' })
+  assert.ok(!inboxFrame.plainRows.join('\n').includes('[已重连]'), 'replayed request is live')
 
   const settleSeq = tui.getUpdateSeq()
   tui.sendKeys('y')
@@ -287,7 +294,8 @@ test('v0.7 E2E Wave 2: /monitor, /split monitor Master-Detail switch/filter, and
     secret: host.secret,
     columns: 120,
     rows: 34,
-    configToml: 'outerBorder = false\n',
+    // Keep the session title visible even when the local/CI git branch name is long.
+    configToml: 'outerBorder = false\nshowBranch = false\n',
   })
 
   t.after(async () => {
@@ -313,11 +321,9 @@ test('v0.7 E2E Wave 2: /monitor, /split monitor Master-Detail switch/filter, and
   assert.ok(monFrame.plainRows.join('\n').includes('╰─'), 'subagent child renders tree branch under parent')
   assertSymbolSafety(monFrame.plainRows.join('\n'), { label: 'w2-monitor-frame' })
 
-  await sleep(150)
-  const followOpens = host.getRequests().filter(
-    r => r.kind === 'ws-open' && r.endpoint === 'session/follow' && r.args?.request?.address?.sessionId !== 's-m-main',
-  )
-  assert.ok(followOpens.length <= 8, `background monitor watchers must stay <= 8, got ${followOpens.length}`)
+  const followers = () => [...host.state.sessions.values()].reduce((n, s) => n + s.followers.size, 0)
+  await pollUntil(() => followers() >= 9, { label: 'main session and eight monitor subscriptions' })
+  assert.equal(followers(), 9)
 
   // Filter with '/' preserving parent Alpha Parent when child Beta Child matches
   const filtSeq = tui.getUpdateSeq()
@@ -329,8 +335,14 @@ test('v0.7 E2E Wave 2: /monitor, /split monitor Master-Detail switch/filter, and
     },
     { fromSeq: filtSeq, timeoutMs: 6000, label: 'w2-filter-preserves-parent' },
   )
-  tui.sendKeys('\x1b') // clear filter
+  const clearSeq = tui.getUpdateSeq()
+  tui.sendKeys('\x1b') // wait for standalone Esc before q can become Alt+q
+  await tui.waitForScreenFrame(f => f.plainRows.some(row => row.includes('Extra Run 0')),
+    { fromSeq: clearSeq, label: 'monitor filter cleared' })
+  const closeSeq = tui.getUpdateSeq()
   tui.sendKeys('q') // close fullscreen /monitor
+  await tui.waitForScreenFrame(f => !f.plainRows.join('\n').includes('并行监控'),
+    { fromSeq: closeSeq, label: 'monitor closed' })
 
   // Open /split monitor -> Master-Detail Enter switches paired session pane while keeping monitor open
   const splitMonSeq = tui.getUpdateSeq()
@@ -341,17 +353,149 @@ test('v0.7 E2E Wave 2: /monitor, /split monitor Master-Detail switch/filter, and
   )
 
   // Filter to Alpha Parent, confirm filter input, then press Enter to retarget paired pane
+  const filterSeq = tui.getUpdateSeq()
   tui.sendKeys('/Alpha Parent\r')
-  await sleep(60)
+  await tui.waitForScreenFrame(f => f.plainRows.join('\n').includes('Alpha Parent')
+    && !f.plainRows.join('\n').includes('Extra Run 0'), { fromSeq: filterSeq, label: 'parent selected' })
   const switchSeq = tui.getUpdateSeq()
   tui.sendKeys('\r')
   await tui.waitForScreenFrame(
     frame => frame.plainRows.join('\n').includes('Alpha Parent') && frame.plainRows.join('\n').includes('并行监控'),
     { fromSeq: switchSeq, timeoutMs: 6000, label: 'w2-master-detail-switch' },
   )
+  await pollUntil(() => {
+    assert.deepEqual([host.state.sessions.get('s-m-main').followers.size,
+      host.state.sessions.get('s-m-parent').followers.size, followers()], [0, 1, 9],
+    tui.getScreenFrame().plainRows.slice(0, 5).join('\n'))
+    return true
+  }, { label: 'release old pane and avoid duplicate parent watcher' })
+  tui.sendKeys('\x04')
+  await tui.waitForExit(5000)
+  await pollUntil(() => followers() === 0, { label: 'release all subscriptions on exit' })
 })
 
 // ---------------------------------------------------------------------------
+test('command palette searches commands, sessions and file references without sending the draft', async t => {
+  const host = await createLoopbackHost({ authMode: 'hmac' })
+  host.seedSession({ sessionId: 'palette-a', title: 'FirstPane' })
+  host.seedSession({ sessionId: 'palette-b', title: 'SecondPane' })
+  host.setBehavior({
+    onRpc: (method, args) => {
+      if (method === 'fileReferences/list' && args.query === 'deep') {
+        return [{ path: 'src/deep file.js', kind: 'file' }]
+      }
+    },
+  })
+  const tui = await spawnTui(['open', 'palette-a'], {
+    base: host.url, secret: host.secret, columns: 140, rows: 36, configToml: 'showBranch = false\n',
+  })
+  t.after(async () => {
+    await tui.close()
+    await host.close()
+  })
+  const expectScreen = (label, match) => tui.waitForScreenFrame(
+    f => match(f.plainRows.join('\n')), { label, timeoutMs: 4000 })
+  await expectScreen('initial pane', s => s.includes('FirstPane'))
+  tui.sendKeys('\x0b#ScndPn')
+  await expectScreen('fuzzy session', s => s.includes('命令面板') && s.includes('SecondPane'))
+  tui.sendKeys('\r')
+  await expectScreen('retarget', s => !s.includes('命令面板') && s.includes('SecondPane'))
+  tui.sendKeys('\x0b/rename\r')
+  await expectScreen('insert command', s => s.includes('❯ /rename'))
+  tui.sendKeys('\x03')
+  tui.sendKeys('draftX\x1b[D\x0b')
+  await expectScreen('kill to end', s => s.includes('❯ draft') && !s.includes('draftX') && !s.includes('命令面板'))
+  tui.sendKeys('\x02k@deep')
+  await expectScreen('file result', s => s.includes('命令面板') && s.includes('src/deep file.js'))
+  tui.sendKeys('\r')
+  await expectScreen('quoted mention', s => s.includes('draft @"src/deep file.js"'))
+  tui.sendKeys('\x0b/hlp\r')
+  await expectScreen('direct help', s => s.includes('帮助') && s.includes('draft @"src/deep file.js"'))
+  assert.ok(!host.getRequests().some(r => ['session/prompt', 'session/rename'].includes(r.rpcMethod)))
+})
+
+test('palette searches local history and jumps to a cached message above the viewport', async t => {
+  const host = await createLoopbackHost({ authMode: 'hmac' })
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-search-'))
+  const events = Array.from({ length: 70 }, (_, i) => ({
+    seq: i + 1, type: 'user/message',
+    data: { role: 'user', content: [{ type: 'text', text: i === 2 ? '历史暗号 Pine42' : 'line ' + i }] },
+  }))
+  host.seedSession({ sessionId: 'from-a', title: 'Launch' })
+  host.seedSession({ sessionId: 'to-b', title: 'Research', events })
+  appendFrame(cachePath(cacheDir, 'to-b'), {
+    type: 'snapshot', header: { id: 'to-b', title: 'Research' }, cursor: 70, records: events.map(event => ({ event })),
+  })
+  const tui = await spawnTui(['open', 'from-a'], {
+    base: host.url, secret: host.secret, cacheDir, columns: 125, rows: 28,
+    configToml: 'showBranch = false\n',
+  })
+  t.after(async () => {
+    await tui.close()
+    await host.close()
+    fs.rmSync(cacheDir, { recursive: true, force: true })
+  })
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('Launch')))
+  tui.sendKeys('\x0b?pine42')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('Research #3') && r.includes('历史暗号')))
+  tui.sendKeys('\r')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('Research'))
+    && !f.plainRows.join('\n').includes('全文搜索') && f.plainRows.some(r => r.includes('历史暗号 Pine42')))
+  assert.ok(!host.getRequests().some(r => r.rpcMethod === 'fileReferences/list' || r.rpcMethod === 'session/prompt'))
+})
+
+test('workspace restart restores both panes, focus and unsent draft without submitting it', async t => {
+  const host = await createLoopbackHost({ authMode: 'hmac' })
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-restore-'))
+  t.after(async () => {
+    await host.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  host.seedSession({ sessionId: 'left1', title: 'LeftSide' })
+  host.seedSession({ sessionId: 'right2', title: 'RightSide' })
+  const options = {
+    base: host.url, secret: host.secret, columns: 150, rows: 36,
+    configPath: path.join(dir, 'config.toml'), cacheDir: path.join(dir, 'cache'),
+    configToml: 'restoreWorkspace = true\nshowBranch = false\n',
+  }
+  const first = await spawnTui(['open', 'left1', 'right2'], options)
+  t.after(() => first.close())
+  await first.waitForScreenFrame(f => f.plainRows.some(r => r.includes('LeftSide') && r.includes('RightSide')))
+  first.sendKeys('\x02w')
+  await first.waitForScreenFrame(f => f.plainRows.some(r => /RightSide.*\[焦点\]/.test(r)))
+  first.sendKeys('未发送 draft42')
+  await first.waitForScreenFrame(f => f.plainRows.join('\n').includes('draft42'))
+  first.sendKeys('\x04')
+  await first.waitForExit(5000)
+
+  const next = await spawnTui([], options)
+  t.after(() => next.close())
+  await next.waitForScreenFrame(f => f.plainRows.some(r => /LeftSide.*RightSide.*\[焦点\]/.test(r))
+    && f.plainRows.join('\n').includes('未发送 draft42'))
+  await sleep(800) // past the Home prompt's 600 ms auto-submit timer
+  next.sendKeys('\x04')
+  await next.waitForExit(5000)
+  assert.equal(host.getRequests().some(r => r.rpcMethod === 'session/prompt'), false)
+
+  // An explicit open takes priority over the saved split. Its sidebar is
+  // restored on the subsequent implicit launch, with the composer focused.
+  const single = await spawnTui(['open', 'left1'], options)
+  t.after(() => single.close())
+  await single.waitForScreenFrame(f => f.plainRows.some(row => row.includes('LeftSide')))
+  single.sendKeys('/sidebar monitor\r')
+  await single.waitForScreenFrame(f => f.plainRows.join('\n').includes('[◉并行]'))
+  single.sendKeys('\x04')
+  await single.waitForExit(5000)
+  const sidebar = await spawnTui([], options)
+  t.after(() => sidebar.close())
+  await sidebar.waitForScreenFrame(f => f.plainRows.some(row => row.includes('LeftSide'))
+    && f.plainRows.join('\n').includes('[◉并行]'))
+  sidebar.sendKeys('composer42')
+  await sidebar.waitForScreenFrame(f => f.plainRows.join('\n').includes('composer42'))
+  sidebar.sendKeys('\x04')
+  await sidebar.waitForExit(5000)
+})
+
 // Scenario 3 — Right Sidebar: 4-tab bar, dynamic blocks, elastic maxRows & narrow resize
 // ---------------------------------------------------------------------------
 test('v0.7 E2E Sidebar: 4-tab header, pending/parallel/recent/git dirty, elastic maxRows pruning & narrow hide', async t => {
