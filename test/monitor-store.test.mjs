@@ -7,6 +7,27 @@ const flush = async (rounds = 16) => {
   for (let i = 0; i < rounds; i += 1) await new Promise(resolve => setImmediate(resolve))
 }
 
+test('task preview shows only the latest completed turn and expires after a minute', async t => {
+  let now = 100000
+  const events = [
+    { type: 'turn/start', time: now - 500 },
+    { type: 'assistant/message', data: { content: [{ type: 'text', text: 'Done\nwith tests' }] } },
+    { type: 'turn/end', time: now },
+  ]
+  const store = createMonitorStore({
+    rpc: async () => ({ items: [{ sessionId: 's', title: 'Worker', updatedAt: now }] }),
+    panes: [{ sessionId: 's', state: { events }, extra: { running: false } }],
+    now: () => now,
+  })
+  t.after(() => store.stop())
+  await store.refreshNow()
+  assert.equal(store.getRows()[0].node.resultPreview, 'Done with tests')
+  events.push({ type: 'turn/start', time: now }, { type: 'turn/end', time: now })
+  assert.equal(store.getRows()[0].node.resultPreview, '')
+  now += 61000
+  assert.equal(store.getRows()[0].node.status, 'idle')
+})
+
 test('createMonitorStore enforces MAX_MONITOR_WATCHERS = 8, skips open panes, and never calls replayFollow', async t => {
   assert.equal(MAX_MONITOR_WATCHERS, 8)
   const openedWatchers = []

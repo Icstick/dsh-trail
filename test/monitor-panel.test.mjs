@@ -85,6 +85,25 @@ const makeRows = () => [
   },
 ]
 
+test('tasks prioritize attention, hide idle sessions and follow selection on reorder', () => {
+  const rows = makeRows()
+  rows.push({ node: { id: 'idle', status: 'idle' } })
+  rows[3].node.resultPreview = 'Ready to ship'
+  rows[3].node.lastTurnDurationMs = 4200
+  let opened
+  const panel = createMonitorPanel({ tasks: true, getRows: () => rows, onSwitchSession: id => { opened = id } })
+  assert.deepEqual(panel.rows.map(r => r.node.status), ['pending', 'error', 'running', 'done'])
+  assert.match(panel.renderLines(110).lines.join('\n'), /4\.2s Ready to ship/u)
+  panel.handleKey('down')
+  rows[2].node.status = 'running'
+  rows[2].node.updatedAt = 0
+  panel.handleKey('enter')
+  assert.equal(opened, 's-err')
+  panel.handleKey('/')
+  panel.handleKey('ship', 'ship')
+  assert.deepEqual(panel.rows.map(r => r.node.id), ['s-done'])
+})
+
 test('createMonitorPanel implements read-only Pane seam (kind: monitor, acceptsPrompt: false)', () => {
   const panel = createMonitorPanel({ getRows: () => makeRows() })
   assert.equal(panel.kind, 'monitor')

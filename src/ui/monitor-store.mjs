@@ -6,6 +6,9 @@ import { isApproval, isQuestion } from '../session/pending.mjs'
 import { buildSessionIndex, cleanInline } from '../session/session-index.mjs'
 import { buildMonitorTree, flattenMonitorTree, DEFAULT_RECENT_DONE_MS } from '../session/monitor-tree.mjs'
 import { selectSessionMetrics } from './session-metrics.mjs'
+import { eventText } from '../render/text.mjs'
+
+const previewOf = event => cleanInline(eventText(event)).slice(0, 160)
 
 export const MAX_MONITOR_WATCHERS = 8
 export const POLL_INTERVAL_MS = 4000
@@ -101,12 +104,19 @@ const derivePaneSummary = (pane, now) => {
   let lastError = ''
   let completedAt = null
   let hitTurnBoundary = false
+  let resultPreview = ''
+  let seekResult = false
 
   const startFloor = Math.max(0, events.length - REPLAY_SCAN_TAIL)
   for (let i = events.length - 1; i >= startFloor; i -= 1) {
     const ev = events[i]
     if (!ev || typeof ev !== 'object') continue
     const type = ev.type
+
+    if (seekResult) {
+      if (type === 'assistant/message') resultPreview = previewOf(ev)
+      if (resultPreview || /^turn\/(start|started|end|completed)$/u.test(type) || type === 'user/message') seekResult = false
+    }
 
     if (type === 'tool/result') {
       const cid = extractCallId(ev)
@@ -140,6 +150,7 @@ const derivePaneSummary = (pane, now) => {
           lastError = extractErrorMessage(ev)
         } else {
           lastStatus = 'done'
+          seekResult = true
         }
         completedAt = isFiniteNumber(ev.time) ? ev.time : null
       }
@@ -165,6 +176,7 @@ const derivePaneSummary = (pane, now) => {
     currentTool: running ? currentTool : '',
     lastTool,
     lastStatus: running ? null : lastStatus,
+    resultPreview,
     lastError: running ? '' : lastError,
     contextPercent: metrics.contextPressure?.percent ?? null,
     turnStartedAt: isFiniteNumber(extra?.turnStartedAt) ? extra.turnStartedAt : null,
@@ -321,7 +333,11 @@ export function createMonitorStore(options = {}) {
         summary.contextPercent = Math.max(0, Math.round((watcher.projectedTokens / data.contextWindow) * 100))
         changed = true
       }
+    } else if (type === 'assistant/message') {
+      summary.resultPreview = previewOf(ev)
+      changed = true
     } else if (type === 'turn/start' || type === 'turn/started') {
+      summary.resultPreview = ''
       summary.running = true
       summary.lastStatus = null
       summary.lastError = ''
@@ -445,6 +461,7 @@ export function createMonitorStore(options = {}) {
       if (titleText) watcher.sessionTitle = cleanInline(titleText)
 
       watcher.openTools.clear()
+      watcher.summary.resultPreview = ''
       const records = Array.isArray(frame.records) ? frame.records : []
       const tailStart = Math.max(0, records.length - REPLAY_SCAN_TAIL)
       for (let i = tailStart; i < records.length; i += 1) {

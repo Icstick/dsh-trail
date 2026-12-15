@@ -13,6 +13,7 @@ const LABELS = defineLabels('commands', {
   cmdRecent: '最近会话快捷切换',
   cmdInbox: '跨会话待答收件箱',
   cmdMonitor: '只读并行监控雷达',
+  cmdTasks: '并行任务中心，优先查看待答和报错',
   cmdFiles: '只读文件浏览 [子路径]',
   cmdGit: '只读 Git 状态与提交面板',
   cmdCode: '本会话代码块索引 [关键词]',
@@ -119,6 +120,7 @@ export const COMMANDS = [
   { name: '/recent', get description() { return LABELS.cmdRecent } },
   { name: '/inbox', get description() { return LABELS.cmdInbox } },
   { name: '/monitor', get description() { return LABELS.cmdMonitor } },
+  { name: '/tasks', get description() { return LABELS.cmdTasks } },
   { name: '/files', get description() { return LABELS.cmdFiles } },
   { name: '/git', get description() { return LABELS.cmdGit } },
   { name: '/code', get description() { return LABELS.cmdCode } },
@@ -163,6 +165,7 @@ export const NO_ARG_COMMANDS = new Set([
   '/recent',
   '/inbox',
   '/monitor',
+  '/tasks',
   '/pins',
   '/git',
 ])

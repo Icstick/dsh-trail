@@ -649,8 +649,9 @@ export async function openSession({
     settleTimeoutMs: settleDeadlineMs,
   })
 
-  const makeMonitorPane = () => {
+  const makeMonitorPane = (tasks = false) => {
     const p = createMonitorPanel({
+      tasks,
       store: monitorStore,
       compact: false,
       onUpdate: () => requestUrgentRedraw(),
@@ -675,9 +676,9 @@ export async function openSession({
     return p
   }
 
-  const openMonitor = () => {
+  const openMonitor = mode => {
     drawer?.unfocus?.()
-    panes.openPanel(makeMonitorPane())
+    panes.openPanel(makeMonitorPane(mode === '/tasks'))
     requestUrgentRedraw()
   }
 

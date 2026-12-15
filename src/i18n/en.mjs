@@ -180,6 +180,7 @@ export const EN_LABELS = Object.freeze({
     cmdRecent: 'Quick-switch recent session',
     cmdInbox: 'Cross-session pending inbox',
     cmdMonitor: 'Read-only parallel monitor radar',
+    cmdTasks: 'Parallel tasks, pending and errors first',
     cmdFiles: 'Read-only file browser [subpath]',
     cmdGit: 'Read-only Git status & commits panel',
     cmdCode: 'Session code blocks index [query]',
@@ -447,6 +448,7 @@ export const EN_LABELS = Object.freeze({
     helpInbox: 'Open cross-session pending inbox (/inbox)',
     helpMonitorKey: 'Ctrl+B m',
     helpMonitor: 'Open read-only parallel monitor (/monitor)',
+    helpTasks: 'View pending, failed, running and recently completed tasks',
     helpPinKey: 'Ctrl+B p / P',
     helpPin: 'Toggle pin / open pinned list (/pin · /pins)',
     helpPinCycleKey: 'Ctrl+B [ / ]',
@@ -739,6 +741,9 @@ export const EN_LABELS = Object.freeze({
   }),
 
   monitorPanel: Object.freeze({
+    tasksTitle: 'Parallel tasks',
+    tasksEmpty: 'No active or recently completed tasks',
+    taskCounts: (p, e, r, d) => 'Pending ' + p + ' · Errors ' + e + ' · Running ' + r + ' · Done ' + d,
     title: 'Parallel Monitor',
     titleCompact: 'Agents',
     empty: 'No active or recent sessions',

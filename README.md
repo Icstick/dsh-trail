@@ -172,6 +172,7 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 | `/split [monitor\|files\|git\|new\|vertical\|horizontal\|关键词]` | 分屏打开面板或会话（列表内按 `/` 过滤） |
 | `/inbox` | 全局跨会话待答收件箱（`y`/`n` 原地审批、`Enter` 跳转、`s` 分屏） |
 | `/monitor` | 只读并行监控雷达（活跃会话与子代理父子树，`Enter` 切格、`s` 分屏、`p` 置顶、`/` 过滤） |
+| `/tasks` | 并行任务中心，按待答、报错、运行中、刚完成排序。按 `Enter` 进入会话，`s` 分屏，`i` 打开待答收件箱 |
 | `/files` / `/git` | 只读文件树 / Git 面板；`/git` 内 `Tab` 切页、`/` 过滤、`i` 把选中路径作为 `@路径` 插入输入框 |
 | `/code` / `/changes` | 本会话代码块索引（Enter 复制 / `g` 跳转）与 Agent 改动文件索引（Enter/`d` 联动 `/git` 看 Diff、`s` 分屏 Diff、`i` 插入 `@`） |
 | `/pin [list\|next\|prev\|clear]` / `/pins` | 置顶核心会话（最多 8 个）、查看置顶列表与前后快速轮切 |
@@ -219,6 +220,12 @@ dsh-trail init            # 生成 ~/.dsh-trail/config.toml
 - **写操作 `ask` / Elicitation 逐次审批**：在 `"read-only"` 模式下调用写工具时，服务端先生成剥离终端控制序列的单行摘要，并检查客户端在 `initialize` 时声明的 `capabilities.elicitation`。若客户端不支持 elicitation（或拒绝 `elicitation/create`），直接返回 `ERR_WRITE_DENIED_NO_ELICITATION` 并拒绝执行；若支持，则通过 `elicitation/create` 请求人工逐次确认（默认超时 30s，需返回 `action: "accept"` 且 `approved: true`），拒绝、未勾选、取消或超时均拦截执行。
 - **stdio `stdout` JSON-RPC 纯净性**：进程仅走 `stdin` / `stdout` 换行分隔的 JSON-RPC 2.0，不监听任何网络端口。`dsh-trail mcp` 启动时将 `console.log` / `console.info` / `console.debug` 与连接警告统一重定向到 `stderr`，`doctor` 工具使用独立内存接收器隔离输出，确保 `stdout` 仅写 JSON-RPC 协议帧，不被日志或诊断文本污染；远程传输仍受非回环明文 `http:` / `ws:` 策略拦截保护。
 - **禁止任意 Shell 执行**：MCP 服务端仅暴露上述 8 个结构化会话与诊断工具，不提供任意 shell 命令执行、任意本地文件读写或任意 HTTP/RPC 透传接口。
+
+## 并行任务中心
+
+输入 `/tasks` 查看当前需要处理的会话和子代理，每个会话占一行。按 `/` 筛选标题、工具、错误或结果摘要，按 `p` 在同一状态内置顶，按 `r` 刷新。需要查看父子关系时用 `/monitor`。
+
+任务中心与监控面板共享最多 8 路后台跟踪。收到回合详情时，运行中的任务可显示当前工具和耗时，成功结束后保留 60 秒，并在有助手回复时预览正文。未跟踪的会话可能只有运行状态，完整结果请进入会话查看。
 
 ## 命令面板
 

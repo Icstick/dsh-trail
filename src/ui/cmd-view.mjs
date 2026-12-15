@@ -50,6 +50,7 @@ const LABELS = defineLabels('cmdView', {
   helpInbox: '打开跨会话待答收件箱（/inbox）',
   helpMonitorKey: 'Ctrl+B m',
   helpMonitor: '打开只读并行监控雷达（/monitor）',
+  helpTasks: '按待答、报错、运行中、刚完成查看并行任务',
   helpPinKey: 'Ctrl+B p / P',
   helpPin: '置顶当前会话 / 打开置顶列表（/pin · /pins）',
   helpPinCycleKey: 'Ctrl+B [ / ]',
@@ -241,6 +242,7 @@ export async function runViewCommand(text, ctx) {
       { label: padTo('Ctrl+K', 16) + LABELS.helpPalette },
       { label: padTo(LABELS.helpInboxKey, 16) + LABELS.helpInbox },
       { label: padTo(LABELS.helpMonitorKey, 16) + LABELS.helpMonitor },
+      { label: padTo('/tasks', 16) + LABELS.helpTasks },
       { label: padTo(LABELS.helpPinKey, 16) + LABELS.helpPin },
       { label: padTo(LABELS.helpPinCycleKey, 16) + LABELS.helpPinCycle },
     ]

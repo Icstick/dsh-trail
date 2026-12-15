@@ -3,6 +3,7 @@
 // navigation and pin toggles to injected host callbacks.
 import { CHECK, S } from '../render/symbols.mjs'
 import { shortAge } from '../render/text.mjs'
+import { formatDuration } from '../render/text-utils.mjs'
 import { spinGlyph, spinPhase } from './spin.mjs'
 import { clipFlat, clipTo, visibleWidth } from './width.mjs'
 import {
@@ -17,6 +18,9 @@ import { defineLabels } from '../i18n.mjs'
 
 const LABELS = defineLabels('monitorPanel', {
   title: '并行监控',
+  tasksTitle: '并行任务中心',
+  tasksEmpty: '暂无活跃或刚完成的任务',
+  taskCounts: (p, e, r, d) => '待答 ' + p + ' · 报错 ' + e + ' · 运行中 ' + r + ' · 刚完成 ' + d,
   titleCompact: '并行',
   empty: '暂无活跃或历史会话',
   noMatch: '无匹配会话（Esc 清除筛选）',
@@ -35,6 +39,7 @@ const LABELS = defineLabels('monitorPanel', {
 })
 
 let nextMonitorPaneSeq = 0
+const taskOrder = ['pending', 'error', 'running', 'done']
 
 /**
  * Create a read-only parallel monitor Pane (`kind: 'monitor'`, `acceptsPrompt: false`).
@@ -46,6 +51,7 @@ export function createMonitorPanel(options = {}) {
     monitorStore = null,
     getRows: injectedGetRows = null,
     compact = false,
+    tasks = false,
     now = Date.now,
     onUpdate = () => {},
     onSwitchSession = null,
@@ -80,19 +86,37 @@ export function createMonitorPanel(options = {}) {
     try { onUpdate(pane) } catch {}
   }
 
-  const currentRows = () => {
+  const monitorRows = query => {
     if (store && typeof store.getRows === 'function') {
-      const rows = store.getRows(filter)
+      const rows = store.getRows(query)
       return Array.isArray(rows) ? rows : []
     }
     if (typeof injectedGetRows === 'function') {
-      const rows = injectedGetRows(filter)
+      const rows = injectedGetRows(query)
       return Array.isArray(rows) ? rows : []
     }
     return []
   }
 
+  let selectedTaskId = null
+  const currentRows = () => {
+    if (!tasks) return monitorRows(filter)
+    const needle = filter.trim().toLowerCase()
+    return monitorRows('').filter(({ node, filterText }) =>
+      taskOrder.includes(node.status) && (!needle ||
+        [filterText, node.title, node.id, node.resultPreview].join(' ').toLowerCase().includes(needle)))
+      .sort(({ node: a }, { node: b }) => taskOrder.indexOf(a.status) - taskOrder.indexOf(b.status)
+        || Number(b.isPinned) - Number(a.isPinned) || b.updatedAt - a.updatedAt)
+  }
+
   const clampCursor = (rows = currentRows()) => {
+    if (tasks && selectedTaskId) {
+      const index = rows.findIndex(row => row.node.id === selectedTaskId)
+      if (index >= 0 && index !== cursor) {
+        cursor = index
+        listViewport.requestFollowCursor()
+      }
+    }
     if (rows.length === 0) {
       cursor = 0
       return 0
@@ -111,6 +135,7 @@ export function createMonitorPanel(options = {}) {
 
   const moveCursor = delta => {
     const rows = currentRows()
+    clampCursor(rows)
     if (rows.length === 0) {
       cursor = 0
       listViewport.reset()
@@ -119,6 +144,7 @@ export function createMonitorPanel(options = {}) {
     listViewport.pendingBottom = false
     listViewport.requestFollowCursor()
     cursor = Math.max(0, Math.min(rows.length - 1, cursor + Math.trunc(Number(delta) || 0)))
+    if (tasks) selectedTaskId = rows[cursor].node.id
     listViewport.syncListWindow({
       totalRows: rows.length,
       viewportRows: listViewport.lastViewportRows,
@@ -126,16 +152,15 @@ export function createMonitorPanel(options = {}) {
     })
   }
 
-  const getTitle = () => {
-    const rows = currentRows()
-    const base = compact ? LABELS.titleCompact : LABELS.title
+  const getTitle = (rows = currentRows()) => {
+    const base = tasks ? LABELS.tasksTitle : compact ? LABELS.titleCompact : LABELS.title
     return rows.length > 0 ? `${base} (${rows.length})` : base
   }
 
-  const getSubtitle = () => {
+  const getSubtitle = (rows = currentRows()) => {
     if (store?.error) return LABELS.loadError + cleanPanelLine(store.error)
-    const rows = currentRows()
     if (rows.length === 0 && store?.loading) return LABELS.loading
+    if (tasks) return LABELS.taskCounts(...taskOrder.map(status => rows.filter(row => row.node.status === status).length))
     let runningCount = 0
     let pendingCount = 0
     for (const row of rows) {
@@ -161,6 +186,7 @@ export function createMonitorPanel(options = {}) {
     if (key === 'esc') {
       filtering = false
       filter = ''
+      selectedTaskId = null
       cursor = 0
       listViewport.reset()
       touch()
@@ -174,6 +200,7 @@ export function createMonitorPanel(options = {}) {
     if (key === 'backspace') {
       if (filter.length > 0) {
         filter = popLastGrapheme(filter)
+        selectedTaskId = null
         cursor = 0
         listViewport.reset()
         touch()
@@ -203,6 +230,7 @@ export function createMonitorPanel(options = {}) {
     const clean = extractPrintableFilterInput(key, rawKey)
     if (clean) {
       filter += clean
+      selectedTaskId = null
       cursor = 0
       listViewport.reset()
       touch()
@@ -241,6 +269,7 @@ export function createMonitorPanel(options = {}) {
       return true
     }
     if (key === 'g' || key === 'home') {
+      selectedTaskId = null
       cursor = 0
       listViewport.reset()
       touch()
@@ -250,6 +279,7 @@ export function createMonitorPanel(options = {}) {
       const rows = currentRows()
       if (rows.length > 0) {
         cursor = rows.length - 1
+        if (tasks) selectedTaskId = rows[cursor].node.id
         listViewport.requestFollowCursor()
         listViewport.syncListWindow({
           totalRows: rows.length,
@@ -261,6 +291,7 @@ export function createMonitorPanel(options = {}) {
       return true
     }
     if (key === '/') {
+      selectedTaskId = null
       filtering = true
       touch()
       return true
@@ -299,6 +330,7 @@ export function createMonitorPanel(options = {}) {
     if (key === 'esc' || key === 'q') {
       if (filter) {
         filter = ''
+        selectedTaskId = null
         filtering = false
         cursor = 0
         listViewport.reset()
@@ -368,8 +400,8 @@ export function createMonitorPanel(options = {}) {
     const rows = currentRows()
     clampCursor(rows)
 
-    const title = getTitle()
-    const subtitle = getSubtitle()
+    const title = getTitle(rows)
+    const subtitle = getSubtitle(rows)
     const headerLines = [frame.header(title, headingCol)]
 
     if (filtering || filter) {
@@ -395,7 +427,7 @@ export function createMonitorPanel(options = {}) {
     const query = filter.trim()
 
     if (rows.length === 0) {
-      let emptyText = '  ' + LABELS.empty
+      let emptyText = '  ' + (tasks ? LABELS.tasksEmpty : LABELS.empty)
       if (store?.error) emptyText = '  ' + LABELS.loadError + cleanPanelLine(store.error)
       else if (filter) emptyText = '  ' + LABELS.noMatch
       else if (store?.loading) emptyText = '  ' + LABELS.loading
@@ -414,18 +446,26 @@ export function createMonitorPanel(options = {}) {
         const node = row.node
         const isSelected = i === cursor
         const marker = isSelected ? (focused ? '▸ ' : '› ') : '  '
-        const treePrefix = cleanPanelLine(row.treePrefix)
+        const treePrefix = tasks ? '' : cleanPanelLine(row.treePrefix)
         const { glyph, col: statusCol } = statusGlyphFor(node, colors, nowTs)
         const pinText = node.isPinned ? '★ ' : ''
         const watchText = !isCompactMode && node.isWatched ? `[${LABELS.watchedTag}] ` : ''
         const titleText = cleanPanelLine(node.title || '#' + node.id.slice(0, 6))
 
         const meta = detailMetaFor(node, isCompactMode)
+        if (tasks) {
+          const elapsed = node.status === 'running' && Number.isFinite(node.turnStartedAt)
+            ? Math.max(0, nowTs - node.turnStartedAt)
+            : node.status === 'done' || node.status === 'error' ? node.lastTurnDurationMs : null
+          meta.text = [node.status === 'running' && node.currentTool ? LABELS.runningTag : '',
+            meta.text, Number.isFinite(elapsed) ? formatDuration(elapsed) : '', node.resultPreview].filter(Boolean).join(' ')
+        }
         const ctxPart = node.contextPercent !== null ? `${node.contextPercent}%` : ''
         const agePart = shortAge(node.updatedAt)
 
         const suffixParts = []
-        if (meta.text) suffixParts.push(clipFlat(meta.text, isCompactMode ? 12 : 24))
+        const detailWidth = tasks ? Math.floor(safeW * 0.45) : isCompactMode ? 12 : 24
+        if (meta.text) suffixParts.push(clipFlat(meta.text, detailWidth))
         if (!isCompactMode && ctxPart) suffixParts.push(`ctx ${ctxPart}`)
         else if (isCompactMode && !meta.text && ctxPart) suffixParts.push(ctxPart)
         if (agePart) suffixParts.push(agePart)
@@ -454,7 +494,7 @@ export function createMonitorPanel(options = {}) {
                   : mutedCol
 
         const styledSuffixParts = []
-        if (meta.text) styledSuffixParts.push(paint(metaColor, clipFlat(meta.text, isCompactMode ? 12 : 24)))
+        if (meta.text) styledSuffixParts.push(paint(metaColor, clipFlat(meta.text, detailWidth)))
         if (!isCompactMode && ctxPart) styledSuffixParts.push(paint(mutedCol, `ctx ${ctxPart}`))
         else if (isCompactMode && !meta.text && ctxPart) styledSuffixParts.push(paint(mutedCol, ctxPart))
         if (agePart) styledSuffixParts.push(paint(mutedCol, agePart))

@@ -414,6 +414,25 @@ test('command palette searches commands, sessions and file references without se
   assert.ok(!host.getRequests().some(r => ['session/prompt', 'session/rename'].includes(r.rpcMethod)))
 })
 
+test('/tasks opens running sessions from the task center without sending a prompt', async t => {
+  const host = await createLoopbackHost({ authMode: 'hmac' })
+  t.after(() => host.close())
+  host.seedSession({ sessionId: 'home', title: 'Quiet Home' })
+  host.seedSession({ sessionId: 'worker', title: 'Build Worker', running: true })
+  const tui = await spawnTui(['open', 'home'], {
+    base: host.url, secret: host.secret, columns: 110, rows: 26, configToml: 'showBranch = false\n',
+  })
+  t.after(() => tui.close())
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('Quiet Home')))
+  tui.sendKeys('/tasks\r')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('并行任务中心 (1)'))
+    && f.plainRows.some(r => r.includes('Build Worker') && r.includes('运行中')))
+  tui.sendKeys('\r')
+  await tui.waitForScreenFrame(f => f.plainRows.some(r => r.includes('Build Worker'))
+    && !f.plainRows.join('\n').includes('并行任务中心'))
+  assert.ok(!host.getRequests().some(r => r.rpcMethod === 'session/prompt'))
+})
+
 test('palette searches local history and jumps to a cached message above the viewport', async t => {
   const host = await createLoopbackHost({ authMode: 'hmac' })
   const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-search-'))

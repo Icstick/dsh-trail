@@ -118,8 +118,8 @@ export function createActions(ctx) {
     return false
   }
 
-  const openMonitor = () => {
-    if (typeof ctx.openMonitor === 'function') return ctx.openMonitor()
+  const openMonitor = mode => {
+    if (typeof ctx.openMonitor === 'function') return ctx.openMonitor(mode)
     showNote(LABELS.noMonitorSupport, 'warn')
     redraw?.()
     return false

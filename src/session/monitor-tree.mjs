@@ -171,6 +171,7 @@ export function buildMonitorTree(rawSessions, options = {}) {
       status,
       contextPercent,
       lastError,
+      resultPreview: status === 'done' ? cleanInline(summary?.resultPreview ?? '') : '',
       turnStartedAt: isFiniteNumber(summary?.turnStartedAt) ? summary.turnStartedAt : null,
       lastTurnDurationMs: isFiniteNumber(summary?.lastTurnDurationMs) ? summary.lastTurnDurationMs : null,
       children: [],

@@ -468,8 +468,8 @@ export async function runSessionCommand(text, ctx) {
     redraw(); return true
   }
 
-  if (text === '/monitor') {
-    if (typeof ctx.openMonitor === 'function') await ctx.openMonitor()
+  if (text === '/monitor' || text === '/tasks') {
+    if (typeof ctx.openMonitor === 'function') await ctx.openMonitor(text)
     else notify(ctx, LABELS.noMonitorSupport, { level: 'warn' })
     redraw(); return true
   }
